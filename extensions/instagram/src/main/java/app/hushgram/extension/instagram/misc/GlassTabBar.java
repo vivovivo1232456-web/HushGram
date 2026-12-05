@@ -963,6 +963,11 @@ public final class GlassTabBar {
 
     /** Liquid look (#65): the clear gap between the pill and Search's circle beside it. */
     static final int SEARCH_GAP_DP = 8;
+    /**
+     * Whether the liquid look puts Search in a circle of its own beside the pill. Off, every tab stays in the one pill
+     * in the order Instagram lays them out, as the bar on an iPhone has it. Swapped in tests.
+     */
+    static volatile boolean searchInOwnCircle = false;
     /** How long the liquid bar takes to shrink to its compact row, and to grow back. */
     static final long COMPACT_MS = 260;
     /** How small the standard pill gets as a list scrolls down (#638), against its full size. */
@@ -1694,6 +1699,12 @@ public final class GlassTabBar {
         private long footerRedrawAt = Long.MIN_VALUE / 2;
         /** Whether a Reels viewer's margin changed in this frame's look, so the frame is laid out again before it's drawn. */
         private boolean reelsMoved;
+        /**
+         * Whether this frame's look gave the bar a new height or new padding, so the frame is laid out again before it's
+         * drawn. Instagram puts its own back as a screen opens, and a frame drawn before the bar is laid out by ours
+         * shows the pill and the tabs where neither is meant to be.
+         */
+        private boolean barReshaped;
         /** When a frame was last held back for a layout ({@link #HOLD_BACK_MS}). */
         private long heldBackAt = Long.MIN_VALUE / 2;
         /**
@@ -1829,7 +1840,7 @@ public final class GlassTabBar {
         @Override public boolean onPill(float x, float y) {
             // The compact row has no tabs to slide across, and a drag on a reel's seek bar strip is the seek bar's.
             // A shrunk standard pill's tabs aren't where the unscaled bounds say until it's full size again.
-            return compact <= 0f && scaling == null && bar.getScaleX() == 1f && pill.pillBounds(touchArea) && touchArea.contains(x, y) && stripAt(x, y) == null;
+            return compact <= 0f && scaling == null && bar.getScaleX() == pill.leanScale && pill.pillBounds(touchArea) && touchArea.contains(x, y) && stripAt(x, y) == null;
         }
 
         @Nullable
@@ -1849,7 +1860,7 @@ public final class GlassTabBar {
             if (on) {
                 if (!liquidNow()) return false;
                 View selected = selectedTab();
-                if (selected == null || selected == searchTab()) return false;
+                if (selected == null || (searchInOwnCircle && selected == searchTab())) return false;
             }
             float target = on ? 1f : 0f;
             ValueAnimator running = compacting;
@@ -1932,12 +1943,13 @@ public final class GlassTabBar {
 
         /**
          * Works out the liquid look's shapes for the pill [pillArea] into {@link #holder} and {@link #circle}:
-         * Search's circle beside the pill holding the other tabs when [search] shows and there's room, or the
-         * whole pill holding every tab. Says whether Search got its circle.
+         * with {@link #searchInOwnCircle} on, Search's circle beside the pill holding the other tabs when [search]
+         * shows and there's room, or else the whole pill holding every tab. Says whether Search got its circle.
          */
         private boolean liquidShapes(RectF pillArea, @Nullable View search) {
             boolean rtl = bar.getLayoutDirection() == View.LAYOUT_DIRECTION_RTL;
-            if (search != null && splitOffSearch(pillArea, dp(SEARCH_GAP_DP), rtl, holder, circle)) return true;
+            if (searchInOwnCircle && search != null
+                    && splitOffSearch(pillArea, dp(SEARCH_GAP_DP), rtl, holder, circle)) return true;
             holder.set(pillArea);
             circle.setEmpty();
             return false;
@@ -2273,6 +2285,7 @@ public final class GlassTabBar {
                 if (params.height != wanted) {
                     params.height = wanted;
                     bar.setLayoutParams(params);
+                    barReshaped = true;
                 }
             }
 
@@ -2291,6 +2304,7 @@ public final class GlassTabBar {
             if (left != bar.getPaddingLeft() || right != bar.getPaddingRight()
                     || above != bar.getPaddingTop() || under != bar.getPaddingBottom()) {
                 bar.setPadding(left, above, right, under);
+                barReshaped = true;
             }
             lastLeft = left;
             lastRight = right;
@@ -2649,7 +2663,11 @@ public final class GlassTabBar {
                 stepAside();
                 footerMoved = false;
                 reelsMoved = false;
+                barReshaped = false;
                 keep();
+                // Laid out at the height or padding Instagram just gave it, the bar would show for a frame as it is
+                // about to stop being: held back, it is first laid out as the glass has it.
+                if (barReshaped) layOutAgain = true;
                 if (footerMoved) {
                     // Instagram laid this frame out with the reel shrunk over the footer (#260). Hold the
                     // frame back for the layout the footer's new margin asks for, so the shrunk reel never shows.
@@ -2740,6 +2758,8 @@ public final class GlassTabBar {
             if (scrollHide != null) scrollHide.restoreNow();
             showAgain();
             bar.getViewTreeObserver().removeOnPreDrawListener(this);
+            // A lean in the middle of its spring would be carried to wherever Instagram mounts the bar next.
+            pill.dropLean();
             // A catch-up waiting in the queue would hold this bar after it's gone; the next frame
             // after it comes back arranges another.
             pill.cancelCatchUp();
@@ -2756,6 +2776,7 @@ public final class GlassTabBar {
             scaling = null;
             if (shrinking != null) shrinking.cancel();
             if (!liquid) scaleTo(1f);
+            pill.dropLean();
             pill.discard();
         }
 
@@ -2815,6 +2836,9 @@ public final class GlassTabBar {
             private float lean, leanSpeed, leanLimit = 1f;
             private long leanAt;
             private boolean leanMoving;
+            /** What the lean has put on the bar itself: how far it moved and how much it stretched. Nothing but this is undone. */
+            private float leanShiftPx;
+            float leanScale = 1f;
             /**
              * The light under a finger on the pill: how strong it is, 0 to 1, where it sits, in the bar's pixels, when it was
              * last moved, and whether it still is. Its paints, and its gradients, made once for each shade.
@@ -2966,6 +2990,53 @@ public final class GlassTabBar {
                 }
             }
 
+            /** Ends the lean at once and lets the bar go back to where Instagram has it. */
+            void dropLean() {
+                lean = 0f;
+                leanSpeed = 0f;
+                leanAt = 0;
+                leanMoving = false;
+                carryLean(null);
+            }
+
+            /**
+             * Leans the whole bar, not only the pill drawn behind it, so the tabs go with the glass: from [pillArea]'s far
+             * end the bar is stretched and moved by the glass's lean, the end the finger is on most. The tabs, the pill,
+             * its light and its rim are all drawn on the unleaned bar and carried by it. Null, or no lean, lets the bar
+             * go back to where Instagram has it, unless something else has moved it since.
+             */
+            private void carryLean(@Nullable RectF pillArea) {
+                float shift = 0f;
+                float stretch = 1f;
+                float pivot = 0f;
+                if (pillArea != null && Math.abs(lean) > 0.05f && pillArea.width() > 1f) {
+                    float dir = lean > 0f ? 1f : -1f;
+                    float travel = Math.abs(lean);
+                    shift = dir * LEAN_FAR * travel;
+                    stretch = 1f + (LEAN_NEAR - LEAN_FAR) * travel / pillArea.width();
+                    pivot = dir > 0f ? pillArea.left : pillArea.right;
+                }
+                if (shift == leanShiftPx && stretch == leanScale) return;
+                // Instagram or another patch moved the bar since: it is theirs now, and left as it is.
+                if (bar.getTranslationX() != leanShiftPx || bar.getScaleX() != leanScale) {
+                    leanShiftPx = 0f;
+                    leanScale = 1f;
+                    return;
+                }
+                if (shift == 0f && stretch == 1f) {
+                    bar.setTranslationX(0f);
+                    bar.setScaleX(1f);
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) bar.resetPivot();
+                    else bar.setPivotX(bar.getWidth() / 2f);
+                } else {
+                    bar.setPivotX(pivot);
+                    bar.setScaleX(stretch);
+                    bar.setTranslationX(shift);
+                }
+                leanShiftPx = shift;
+                leanScale = stretch;
+            }
+
             /**
              * Moves the glass's lean on a spring toward where a finger sliding along the bar has it, or toward none
              * when no finger does: it follows the finger loosely and, let go of, snaps back past where the pill is and
@@ -3016,6 +3087,7 @@ public final class GlassTabBar {
                 }
                 stepPull(0L, 0f, false);
                 stepLean(0L, false);
+                carryLean(null);
                 long now = AnimationUtils.currentAnimationTimeMillis();
                 float mix = shadeMix(now);
                 stepGlow(now);
@@ -3070,17 +3142,10 @@ public final class GlassTabBar {
                 stepLuma(now);
                 drawn = true;
                 // A finger sliding along the bar pulls the glass toward it: the pill leans that way, its end by the
-                // finger moving most and the other end least, so it is stretched as well as moved.
+                // finger moving most and the other end least, so it is stretched as well as moved, and the tabs on it
+                // go with it, as the icons on an iPhone's bar do ({@link #carryLean}).
                 stepLean(now, compact <= 0f);
-                int leaned = -1;
-                if (Math.abs(lean) > 0.05f) {
-                    float dir = lean > 0f ? 1f : -1f;
-                    float travel = Math.abs(lean);
-                    leaned = canvas.save();
-                    canvas.translate(dir * LEAN_FAR * travel, 0f);
-                    canvas.scale(1f + (LEAN_NEAR - LEAN_FAR) * travel / Math.max(1f, rect.width()), 1f,
-                            dir > 0f ? rect.left : rect.right, 0f);
-                }
+                carryLean(rect);
                 float lit = lightShare(mix);
                 if (lit > 0.01f) {
                     shadow(canvas, shrunk, round, lit);
@@ -3131,7 +3196,6 @@ public final class GlassTabBar {
                         paintTouchRim(canvas, outline, outline.height() / 2f, fingerX, dark);
                     }
                 }
-                if (leaned >= 0) canvas.restoreToCount(leaned);
                 if (leanMoving || glowMoving || lumaMoving || mix < 1f) invalidateSelf();
             }
 
@@ -3361,8 +3425,8 @@ public final class GlassTabBar {
                 } else {
                     capsule.set(nowLeft, within.top + inset, nowRight, within.bottom - inset);
                 }
-                // The tabs stay where they are as the glass leans, so the tab the bubble is over is by where it is drawn.
-                tick(leanedX((nowLeft + nowRight) / 2f, lean, rect.left, rect.right));
+                // The tabs lean with the glass, so the tab the bubble is over is where it is on the unleaned bar.
+                tick((nowLeft + nowRight) / 2f);
                 // The bubble stretches along its way and gives up a little height, as a drop of liquid does
                 // when it's pulled: the faster it is really moving, whether a finger drags it or the spring
                 // carries it, the more, and more at the edge it leads with. At rest it's as it was.

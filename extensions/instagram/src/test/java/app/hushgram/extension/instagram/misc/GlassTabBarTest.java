@@ -76,6 +76,7 @@ public class GlassTabBarTest {
 
     @After public void resetGlassSettings() {
         GlassTabBar.animationsOnForTests = null;
+        GlassTabBar.searchInOwnCircle = false;
         Settings.GLASS_TAB_BAR.resetToDefault();
         Settings.GLASS_TAB_BAR_BLUR.resetToDefault();
         Settings.GLASS_TAB_BAR_FLOAT.resetToDefault();
@@ -1436,6 +1437,125 @@ public class GlassTabBarTest {
     }
 
     /**
+     * Instagram puts the bar's own height back as a screen opens. The frame that has it is held back for the layout the
+     * glass asks for, so the pill and the tabs are never shown for a frame at a bar that is about to be taller.
+     */
+    @Test
+    @GraphicsMode(GraphicsMode.Mode.NATIVE)
+    @Config(sdk = 29, qualifiers = "en-rUS-w411dp-h891dp-xhdpi")
+    public void aFrameWithTheBarAtInstagramsOwnHeightIsHeldBackForTheGlassHeight() {
+        GlassTabBar.animationsOnForTests = false;
+        try (GlassHost host = new GlassHost(Color.BLACK, true, GlassHeight.STANDARD, false, false)) {
+            Settings.GLASS_TAB_BAR_LIQUID.save(true);
+            GlassTabBar.apply(host.activity);
+            host.frame();
+            host.frame();
+            host.frame();
+            ViewGroup.LayoutParams params = host.bar.getLayoutParams();
+            int glassHeight = params.height;
+            params.height = host.dp(30);
+            host.bar.setLayoutParams(params);
+            assertTrue("a bar at Instagram's height waits for its layout", host.bar.getViewTreeObserver().dispatchOnPreDraw());
+            assertEquals("and the glass's height is asked for again", glassHeight, host.bar.getLayoutParams().height);
+        }
+    }
+
+    /**
+     * The liquid look keeps Search in the one pill, in the order Instagram lays the tabs out, as the bar on an iPhone
+     * has it: no circle of its own, every tab where Instagram put it. Only when asked for does it split Search off.
+     */
+    @Test
+    @GraphicsMode(GraphicsMode.Mode.NATIVE)
+    @Config(sdk = 29, qualifiers = "en-rUS-w411dp-h891dp-xhdpi")
+    public void theLiquidLookKeepsSearchInTheOnePillInInstagramsOrder() throws Exception {
+        GlassTabBar.animationsOnForTests = false;
+        for (boolean rtl : new boolean[]{false, true}) {
+            try (GlassHost host = new GlassHost(Color.BLACK, true, GlassHeight.STANDARD, rtl, false)) {
+                host.nameSearch(1);
+                Settings.GLASS_TAB_BAR_LIQUID.save(true);
+                assertTrue(host.bar.getChildAt(0).performClick());
+                GlassTabBar.apply(host.activity);
+                host.frame();
+                host.frame();
+                String where = rtl ? "rtl" : "ltr";
+                Object glass = host.glass();
+                RectF circle = new RectF(ReflectionHelpers.<RectF>getField(glass, "circle"));
+                assertTrue(where + ": no circle of its own for Search", circle.isEmpty());
+                for (int i = 0; i < host.bar.getChildCount(); i++) {
+                    assertEquals(where + ": tab " + i + " stays where Instagram put it", 0f, host.bar.getChildAt(i).getTranslationX(), 0f);
+                }
+            }
+        }
+    }
+
+    /**
+     * A finger sliding along the bar leans the bar itself, not only the glass drawn behind it, so the tabs go with the
+     * glass: the end the finger is on moves the most and the far end the least, each tab by where it sits on the pill.
+     * Settled, the bar is back where Instagram has it, and a bar that someone else moved is left alone.
+     */
+    @Test
+    @GraphicsMode(GraphicsMode.Mode.NATIVE)
+    @Config(sdk = 29, qualifiers = "en-rUS-w411dp-h891dp-xhdpi")
+    public void aLeaningGlassCarriesTheWholeBarSoTheTabsGoWithIt() throws Exception {
+        GlassTabBar.animationsOnForTests = false;
+        try (GlassHost host = new GlassHost(Color.BLACK, true, GlassHeight.STANDARD, false, false)) {
+            Settings.GLASS_TAB_BAR_LIQUID.save(true);
+            assertTrue(host.bar.getChildAt(0).performClick());
+            GlassTabBar.apply(host.activity);
+            host.frame();
+            host.frame();
+            Object glass = host.glass();
+            Object pill = host.bar.getBackground();
+            host.recordBackground();
+            assertEquals("not leaning, not moved", 0f, host.bar.getTranslationX(), 0f);
+            assertEquals("and not stretched", 1f, host.bar.getScaleX(), 0f);
+            RectF rect = new RectF(ReflectionHelpers.<RectF>getField(pill, "rect"));
+
+            float lean = 20f;
+            ReflectionHelpers.setField(pill, "lean", lean);
+            ReflectionHelpers.setField(pill, "leanAt", 0L);
+            host.recordBackground();
+            assertTrue("moved toward the finger", host.bar.getTranslationX() > 0f);
+            assertTrue("and stretched", host.bar.getScaleX() > 1f);
+            for (float x : new float[]{rect.left, (rect.left + rect.right) / 2f, rect.right}) {
+                assertEquals("a point at " + x + " is carried as the glass is", GlassTabBar.leanedX(x, lean, rect.left, rect.right),
+                        carried(host.bar, x), 0.01f);
+            }
+            float tabMiddle = (host.bar.getChildAt(2).getLeft() + host.bar.getChildAt(2).getRight()) / 2f;
+            assertTrue("a tab goes with it", carried(host.bar, tabMiddle) > tabMiddle);
+            assertTrue("a slide can still start on the leaning pill",
+                    (boolean) ReflectionHelpers.callInstanceMethod(glass, "onPill",
+                            ReflectionHelpers.ClassParameter.from(float.class, rect.centerX()),
+                            ReflectionHelpers.ClassParameter.from(float.class, rect.centerY())));
+
+            ReflectionHelpers.setField(pill, "lean", -lean);
+            ReflectionHelpers.setField(pill, "leanAt", 0L);
+            host.recordBackground();
+            assertTrue("and toward the other side", host.bar.getTranslationX() < 0f);
+            assertEquals("held from the other end", rect.right, host.bar.getPivotX(), 0.01f);
+
+            ReflectionHelpers.setField(pill, "lean", 0f);
+            ReflectionHelpers.setField(pill, "leanSpeed", 0f);
+            host.recordBackground();
+            assertEquals("settled, the bar is back", 0f, host.bar.getTranslationX(), 0f);
+            assertEquals(1f, host.bar.getScaleX(), 0f);
+
+            host.bar.setTranslationX(7f);
+            host.recordBackground();
+            assertEquals("a bar someone else moved stays as they left it", 7f, host.bar.getTranslationX(), 0f);
+            host.bar.setTranslationX(0f);
+
+            ReflectionHelpers.setField(pill, "lean", lean);
+            ReflectionHelpers.setField(pill, "leanAt", 0L);
+            host.recordBackground();
+            assertTrue(host.bar.getTranslationX() > 0f);
+            host.root.removeView(host.bar);
+            assertEquals("off the window, the lean goes", 0f, host.bar.getTranslationX(), 0f);
+            assertEquals(1f, host.bar.getScaleX(), 0f);
+        }
+    }
+
+    /**
      * #65: the liquid look puts Search in a round glass circle of its own at the pill's end (the left, right to
      * left), spreads the other tabs over the round pill beside it in their order, and leaves the gap between
      * the two clear. On dark and light glass. Opened, Search gets a round highlight inside its circle.
@@ -1445,6 +1565,7 @@ public class GlassTabBarTest {
     @Config(sdk = 29, qualifiers = "en-rUS-w411dp-h891dp-xhdpi")
     public void theLiquidLookPutsSearchInItsOwnCircleBesideARoundPill() throws Exception {
         GlassTabBar.animationsOnForTests = false;
+        GlassTabBar.searchInOwnCircle = true;
         for (int base : new int[]{Color.BLACK, Color.WHITE}) {
             for (boolean rtl : new boolean[]{false, true}) {
                 try (GlassHost host = new GlassHost(base, true, GlassHeight.STANDARD, rtl, false)) {
@@ -1512,6 +1633,7 @@ public class GlassTabBarTest {
     @Config(sdk = 29, qualifiers = "en-rUS-w411dp-h891dp-xhdpi")
     public void theCompactRowKeepsTheOpenTabAndSearchAndGrowsBackWhole() throws Exception {
         GlassTabBar.animationsOnForTests = false;
+        GlassTabBar.searchInOwnCircle = true;
         for (boolean rtl : new boolean[]{false, true}) {
             try (GlassHost host = new GlassHost(Color.BLACK, true, GlassHeight.STANDARD, rtl, false)) {
                 host.nameSearch(1);
@@ -1571,6 +1693,7 @@ public class GlassTabBarTest {
     @Config(sdk = 29, qualifiers = "en-rUS-w411dp-h891dp-xhdpi")
     public void offOrPausedTheLiquidLookLeavesEveryTabWhereItWas() {
         GlassTabBar.animationsOnForTests = false;
+        GlassTabBar.searchInOwnCircle = true;
         for (boolean on : new boolean[]{false, true}) {
             try (GlassHost host = new GlassHost(Color.BLACK, true, GlassHeight.STANDARD, false, false)) {
                 host.nameSearch(1);
@@ -1609,6 +1732,7 @@ public class GlassTabBarTest {
     @Config(sdk = 29, qualifiers = "en-rUS-w411dp-h891dp-xhdpi")
     public void keepThePillFullSizeLeavesTheScrollAlone() {
         GlassTabBar.animationsOnForTests = false;
+        GlassTabBar.searchInOwnCircle = true;
         for (boolean keep : new boolean[]{false, true}) {
             try (GlassHost host = new GlassHost(Color.BLACK, true, GlassHeight.STANDARD, false, false)) {
                 host.nameSearch(1);
@@ -1698,6 +1822,11 @@ public class GlassTabBarTest {
         ReflectionHelpers.setField(pill, "lastRecorded", android.os.SystemClock.uptimeMillis());
         ReflectionHelpers.callInstanceMethod(pill, "recordIfDue");
         assertTrue("no catch-up arranged", (boolean) ReflectionHelpers.getField(pill, "catchUpPending"));
+    }
+
+    /** Where the bar's own x, [x], is on its parent's screen once the bar is moved and stretched about its pivot. */
+    private static float carried(View bar, float x) {
+        return bar.getPivotX() + (x - bar.getPivotX()) * bar.getScaleX() + bar.getTranslationX();
     }
 
     /** A native host strip. The tab bar and its listeners remain the host's views. */
@@ -2283,6 +2412,7 @@ public class GlassTabBarTest {
     @Config(sdk = 33, qualifiers = "en-rUS-w411dp-h891dp-xhdpi")
     public void bendLightAtTheEdgesPaintsTheRimsOnlyWhenOn() {
         GlassTabBar.animationsOnForTests = false;
+        GlassTabBar.searchInOwnCircle = true;
         for (boolean refract : new boolean[]{true, false}) {
             try (GlassHost host = new GlassHost(Color.BLACK, true, GlassHeight.STANDARD, false, true)) {
                 FrameLayout feed = new FrameLayout(host.activity);
