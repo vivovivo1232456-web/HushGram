@@ -175,6 +175,14 @@ public final class ReelBlurBars {
      */
     @Nullable private static Controller stripOwner;
     @Nullable private static Bitmap stripFrame;
+    /** The tab bar the strip is under, and how bright the reel is there, 0 to 255, the black laid over it counted. */
+    @Nullable private static WeakReference<View> stripBarShown;
+    private static volatile float stripLuma = -1f;
+    private static int[] lumaPixels = new int[0];
+    /** How often, in ms, the strip under a bar is looked at again while a full-screen reel plays, so it follows the video. */
+    static final long LIVE_MILLIS = 160;
+    /** The Reels pager found inside each Reels viewer the glass tab bar handed over, so each is looked through once. */
+    private static final Map<View, WeakReference<ViewGroup>> PAGERS = new WeakHashMap<>();
     private static final Paint STRIP_PAINT = new Paint(Paint.FILTER_BITMAP_FLAG);
     private static final Paint STRIP_DIM = new Paint();
     private static final Paint STATUS_DIM = new Paint();
@@ -456,6 +464,104 @@ public final class ReelBlurBars {
         return Utils.settingsReady() && Settings.BLUR_REEL_BARS.get();
     }
 
+    /** Whether a floating glass pill is on, which needs the reel's blurred picture under it where its viewer stops. */
+    static boolean glassNeedsStrip() {
+        return Utils.settingsReady() && Settings.GLASS_TAB_BAR.get() && Settings.GLASS_TAB_BAR_FLOAT.get();
+    }
+
+    /**
+     * Takes the Reels pager inside [viewer], a Reels viewer the glass tab bar keeps above its pill's slot, and watches it
+     * for the strip under the pill, with the switch Blur the bars around Reels off and without that patch's hook. A
+     * floating pill leaves black under a reel that stops above it, where the reel should run on blurred, as on an iPhone.
+     * Never throws.
+     */
+    public static void adopt(@Nullable View viewer) {
+        try {
+            if (!(viewer instanceof ViewGroup) || !glassNeedsStrip()) return;
+            ViewGroup pager;
+            synchronized (PAGERS) {
+                WeakReference<ViewGroup> known = PAGERS.get(viewer);
+                pager = known == null ? null : known.get();
+                if (known == null) {
+                    pager = findPager((ViewGroup) viewer);
+                    PAGERS.put(viewer, new WeakReference<>(pager));
+                }
+            }
+            if (pager == null) return;
+            Controller controller;
+            synchronized (CONTROLLERS) {
+                controller = CONTROLLERS.get(pager);
+                if (controller == null) {
+                    controller = new Controller(pager, ReelBlurBars::stripWanted, ReelBlurBars::switchedOn);
+                    CONTROLLERS.put(pager, controller);
+                    controller.start();
+                    return;
+                }
+            }
+            controller.revive();
+        } catch (Throwable failure) {
+            HookStatus.threw(FamilyNames.REEL_BLUR_BARS, HAND_OVER, failure);
+        }
+    }
+
+    /** Whether the strip is wanted: the switch is on, or a floating glass pill is. */
+    static boolean stripWanted() {
+        return switchedOn() || glassNeedsStrip();
+    }
+
+    /** The first ViewPager2 under [root], looked for breadth first, or null. */
+    @Nullable
+    private static ViewGroup findPager(ViewGroup root) {
+        ArrayDeque<View> pending = new ArrayDeque<>();
+        pending.add(root);
+        int seen = 0;
+        while (!pending.isEmpty() && seen++ < MAX_VIEWS) {
+            View view = pending.poll();
+            if (view instanceof ViewGroup) {
+                if (view.getClass().getName().equals(PAGER_CLASS)) return (ViewGroup) view;
+                ViewGroup parent = (ViewGroup) view;
+                for (int i = 0; i < parent.getChildCount(); i++) pending.add(parent.getChildAt(i));
+            }
+        }
+        return null;
+    }
+
+    static final String PAGER_CLASS = "androidx.viewpager2.widget.ViewPager2";
+
+    /** Whether the reel's blurred picture is showing under [bar]: the bar the strip was last given to, in front. */
+    public static boolean stripShownUnder(@Nullable View bar) {
+        Controller owner = stripOwner;
+        Bitmap shown = stripFrame;
+        if (bar == null || owner == null || shown == null || shown.isRecycled()) return false;
+        WeakReference<View> under = stripBarShown;
+        return under != null && under.get() == bar && owner.inFrontNow();
+    }
+
+    /** How bright the reel behind [bar] is, 0 to 255, or -1 when no picture of it shows there. */
+    public static float stripLumaUnder(@Nullable View bar) {
+        return stripShownUnder(bar) ? stripLuma : -1f;
+    }
+
+    /**
+     * How bright the lower quarter of [frame] is, 0 to 255, the way the eye weighs red, green and blue, with the
+     * black the strip is drawn under counted: what the glass over it has to read against.
+     */
+    static float lumaBelow(Bitmap frame) {
+        int width = frame.getWidth();
+        int rows = Math.max(1, frame.getHeight() / 4);
+        if (width <= 0 || frame.getHeight() <= 0) return -1f;
+        if (lumaPixels.length < width * rows) lumaPixels = new int[width * rows];
+        frame.getPixels(lumaPixels, 0, width, 0, frame.getHeight() - rows, width, rows);
+        long sum = 0;
+        int count = width * rows;
+        for (int i = 0; i < count; i++) {
+            int c = lumaPixels[i];
+            sum += 2126 * ((c >> 16) & 0xff) + 7152 * ((c >> 8) & 0xff) + 722 * (c & 0xff);
+        }
+        float mean = sum / (10000f * count);
+        return mean * (255 - DIM_ALPHA) / 255f;
+    }
+
     /** Lets go of every pager and backdrop, for tests. */
     static void reset() {
         synchronized (CONTROLLERS) {
@@ -517,6 +623,14 @@ public final class ReelBlurBars {
             ViewTreeObserver.OnPreDrawListener, ViewTreeObserver.OnWindowFocusChangeListener {
         private final WeakReference<ViewGroup> pager;
         private final BooleanSupplier on;
+        /** Whether bars beside a reel and the bands under the system bars are wanted too, not only the strip under the tab bar. */
+        private final BooleanSupplier bars;
+        /** Whether the loop stopped for the switch being off. {@link #revive} starts it again once it is on. */
+        private boolean dormant;
+        /** The full-screen reel whose frame the strip shows, looked at again every {@link #LIVE_MILLIS} while it plays. */
+        @Nullable private WeakReference<TextureView> stripVideo;
+        private boolean liveRunning;
+        private final Runnable liveStrip = this::refreshStrip;
         /** Whether this controller is on the window's observer. Off while the pager is detached. */
         boolean listening;
         /** Whether this controller is on the window's pre-draw callbacks. Only while the loop is asleep. */
@@ -532,13 +646,26 @@ public final class ReelBlurBars {
         @Nullable private StripDrawable barBackground;
 
         Controller(ViewGroup pager, BooleanSupplier on) {
+            this(pager, on, on);
+        }
+
+        Controller(ViewGroup pager, BooleanSupplier on, BooleanSupplier bars) {
             this.pager = new WeakReference<>(pager);
             this.on = on;
+            this.bars = bars;
+        }
+
+        /** Starts the loop again if it stopped for the switch being off and it is on now. */
+        void revive() {
+            if (!dormant || !on.getAsBoolean()) return;
+            dormant = false;
+            start();
         }
 
         void start() {
             ViewGroup group = pager.get();
             if (group == null) return;
+            group.removeOnAttachStateChangeListener(this);
             group.addOnAttachStateChangeListener(this);
             listen(group);
             schedule(group, SETTLE_MILLIS);
@@ -689,6 +816,7 @@ public final class ReelBlurBars {
             rounds++;
             try {
                 if (!on.getAsBoolean()) {
+                    dormant = true;
                     releaseAll();
                     return;
                 }
@@ -711,9 +839,13 @@ public final class ReelBlurBars {
         private void scan(ViewGroup group) {
             List<View> kept = new ArrayList<>();
             View bar = stripBar(group);
-            Bands bands = bands(group, bar);
+            // Bars beside a reel and the bands under the system bars are the switch's own: a floating glass pill alone
+            // asks only for the strip under itself.
+            boolean full = bars.getAsBoolean();
+            Bands bands = full ? bands(group, bar) : null;
             boolean wanted = bar != null || bands != null;
             Bitmap strip = null;
+            TextureView live = null;
             for (TextureView video : videos(group)) {
                 if (video.getWidth() <= 0 || video.getHeight() <= 0) continue;
                 ViewGroup container = containerOf(video, group);
@@ -723,9 +855,12 @@ public final class ReelBlurBars {
                 }
                 if (!onScreen(container, group)) continue;
                 Rect picture = pictureIn(video, container);
-                if (picture == null || !hasBars(picture, container)) {
+                if (picture == null || !full || !hasBars(picture, container)) {
                     HookStatus.counted(FamilyNames.REEL_BLUR_BARS, FULL_SCREEN);
-                    if (wanted && strip == null) strip = stripCopy(video);
+                    if (wanted && strip == null) {
+                        strip = stripCopy(video);
+                        if (strip != null) live = video;
+                    }
                     continue;
                 }
                 if (paint(video, container)) {
@@ -737,7 +872,41 @@ public final class ReelBlurBars {
             for (View container : new ArrayList<>(backdrops.keySet())) {
                 if (!kept.contains(container)) release(container);
             }
+            stripVideo = live == null || strip == null ? null : new WeakReference<>(live);
             showStrip(bar, bands, strip);
+        }
+
+        /**
+         * Looks at the full-screen reel again for the strip, so the blur under the tab bar follows the video and not
+         * only the page it was last settled on. Quick and small: a sixteenth of the frame, a few thousand pixels.
+         */
+        private void refreshStrip() {
+            liveRunning = false;
+            try {
+                ViewGroup group = pager.get();
+                TextureView video = stripVideo == null ? null : stripVideo.get();
+                if (group == null || video == null || stripOwner != this || !on.getAsBoolean() || !inFront(group)
+                        || !video.isAttachedToWindow() || video.getWidth() <= 0 || video.getHeight() <= 0) {
+                    return;
+                }
+                Bitmap frame = stripCopy(video);
+                if (frame == null) return;
+                stripFrame = frame;
+                stripLuma = lumaBelow(frame);
+                View bar = barRef == null ? null : barRef.get();
+                if (bar != null) bar.invalidate();
+                View host = bandsHost == null ? null : bandsHost.get();
+                if (host != null) host.invalidate();
+                keepLive(group);
+            } catch (Throwable failure) {
+                HookStatus.threw(FamilyNames.REEL_BLUR_BARS, SCAN, failure);
+            }
+        }
+
+        private void keepLive(ViewGroup group) {
+            if (liveRunning || stripVideo == null || stripVideo.get() == null) return;
+            liveRunning = true;
+            group.postDelayed(liveStrip, LIVE_MILLIS);
         }
 
         /**
@@ -775,8 +944,9 @@ public final class ReelBlurBars {
 
         /**
          * Instagram's tab bar when the strip under the reel is this class's to fill: shown, and not a
-         * floating glass pill, which has the reel running on behind it (#221). A docked pill paints the
-         * strip round itself (#258).
+         * floating glass pill with the reel running on behind it (#221). A floating pill under a viewer that
+         * stops above it gets the strip as a docked one does, so the reel runs on there blurred, not black.
+         * A glass pill paints the strip round itself (#258).
          */
         @Nullable
         private View stripBar(ViewGroup group) {
@@ -786,8 +956,19 @@ public final class ReelBlurBars {
                 bar = id == 0 ? null : group.getRootView().findViewById(id);
                 barRef = bar == null ? null : new WeakReference<>(bar);
             }
-            if (bar == null || !bar.isShown() || floatingGlass.test(bar)) return null;
+            if (bar == null || !bar.isShown()) return null;
+            if (floatingGlass.test(bar) && !stopsAbove(group, bar)) return null;
             return bar;
+        }
+
+        /** Whether the pager ends where [bar] starts or above it, so nothing of the reel runs on behind the bar. */
+        private static boolean stopsAbove(View group, View bar) {
+            int[] pagerAt = new int[2];
+            int[] barAt = new int[2];
+            group.getLocationInWindow(pagerAt);
+            bar.getLocationInWindow(barAt);
+            float slack = 4f * group.getResources().getDisplayMetrics().density;
+            return pagerAt[1] + group.getHeight() <= barAt[1] + slack;
         }
 
         /** A blurred copy of a full-screen reel for the strip, in the bitmaps kept for it, or null with no frame yet. */
@@ -815,6 +996,8 @@ public final class ReelBlurBars {
             }
             stripOwner = this;
             stripFrame = frame;
+            stripLuma = lumaBelow(frame);
+            stripBarShown = bar == null ? null : new WeakReference<>(bar);
             if (bar != null) {
                 if (!wearsGlass.test(bar)) {
                     if (barBackground == null) barBackground = new StripDrawable();
@@ -829,6 +1012,7 @@ public final class ReelBlurBars {
                 restoreBar();
             }
             ViewGroup group = pager.get();
+            if (group != null) keepLive(group);
             if (bands != null && group != null) {
                 showBands(bandsHost(group, bands.top, bands.bottom), bands.top, bands.bottom, bands.anchor);
                 watchDraws(group, true);
@@ -845,9 +1029,14 @@ public final class ReelBlurBars {
          */
         void dropStrip() {
             View bar = barRef == null ? null : barRef.get();
+            ViewGroup live = pager.get();
+            if (live != null) live.removeCallbacks(liveStrip);
+            liveRunning = false;
             if (stripOwner == this) {
                 stripOwner = null;
                 stripFrame = null;
+                stripBarShown = null;
+                stripLuma = -1f;
                 if (bar != null) bar.invalidate();
                 dropBands();
                 ViewGroup group = pager.get();

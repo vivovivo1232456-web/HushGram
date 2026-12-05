@@ -722,6 +722,33 @@ public class ReelBlurBarsTest {
         assertNull(ReelBlurBars.stripFrame());
     }
 
+    /**
+     * A floating pill whose Reels viewer stops above it has nothing but black behind it, so it gets the strip, as a docked
+     * one does: the reel runs on under it blurred, and the glass can tell how bright that is.
+     */
+    @Test
+    public void aFloatingPillUnderAViewerThatStopsAboveItGetsTheStrip() {
+        twoToneReel();
+        fullScreenPage();
+        FrameLayout.LayoutParams params = (FrameLayout.LayoutParams) pager.getLayoutParams();
+        params.bottomMargin = 150;
+        pager.setLayoutParams(params);
+        View bar = tabBar();
+        ReelBlurBars.barInsets = view -> null;
+        ReelBlurBars.wearsGlass = view -> view == bar;
+        ReelBlurBars.floatingGlass = view -> view == bar;
+
+        ReelBlurBars.pager(pager);
+        advance(400);
+
+        assertSame("the pill stays the bar's background", barBlack, bar.getBackground());
+        assertTrue("the strip is under the pill", ReelBlurBars.stripShownUnder(bar));
+        assertFalse("and under no other view", ReelBlurBars.stripShownUnder(new View(activity)));
+        assertTrue("the reel's bottom is red, so a little light", ReelBlurBars.stripLumaUnder(bar) > 5f);
+        assertEquals("no light for a view it isn't under", -1f, ReelBlurBars.stripLumaUnder(null), 0f);
+        assertTrue(ReelBlurBars.drawStrip(canvas(), 0, 0, WIDTH, 150));
+    }
+
     @Test
     public void aReelWithBarsLendsTheStripItsOwnCopy() {
         View bar = tabBar();
@@ -1165,5 +1192,26 @@ public class ReelBlurBarsTest {
         assertEquals(1, ReelBlurBars.drawListenerCount());
         ((ViewGroup) pager.getParent()).removeView(pager);
         assertEquals("detached: nothing left on the window", 0, ReelBlurBars.drawListenerCount());
+    }
+    /** The strip's brightness is the lower quarter of the frame, weighed the way the eye does, less the black laid over it. */
+    @Test
+    public void aStripsBrightnessIsItsLowerQuarterLessTheBlackOverIt() {
+        Bitmap white = Bitmap.createBitmap(4, 8, Bitmap.Config.ARGB_8888);
+        white.eraseColor(android.graphics.Color.WHITE);
+        assertEquals(255f * (255 - ReelBlurBars.DIM_ALPHA) / 255f, ReelBlurBars.lumaBelow(white), 0.5f);
+        Bitmap black = Bitmap.createBitmap(4, 8, Bitmap.Config.ARGB_8888);
+        black.eraseColor(android.graphics.Color.BLACK);
+        assertEquals(0f, ReelBlurBars.lumaBelow(black), 0.01f);
+        // Bright above, dark below: only the lower quarter counts.
+        Bitmap split = Bitmap.createBitmap(4, 8, Bitmap.Config.ARGB_8888);
+        split.eraseColor(android.graphics.Color.WHITE);
+        for (int y = 6; y < 8; y++) for (int x = 0; x < 4; x++) split.setPixel(x, y, android.graphics.Color.BLACK);
+        assertEquals(0f, ReelBlurBars.lumaBelow(split), 0.01f);
+        // Green counts for more than blue, as the eye has it.
+        Bitmap green = Bitmap.createBitmap(4, 8, Bitmap.Config.ARGB_8888);
+        green.eraseColor(android.graphics.Color.GREEN);
+        Bitmap blue = Bitmap.createBitmap(4, 8, Bitmap.Config.ARGB_8888);
+        blue.eraseColor(android.graphics.Color.BLUE);
+        assertTrue(ReelBlurBars.lumaBelow(green) > 5f * ReelBlurBars.lumaBelow(blue));
     }
 }

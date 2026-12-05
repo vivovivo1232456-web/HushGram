@@ -21,6 +21,7 @@ import android.graphics.Outline;
 import android.graphics.Paint;
 import android.graphics.Path;
 import android.graphics.PixelFormat;
+import android.graphics.RadialGradient;
 import android.graphics.Rect;
 import android.graphics.RectF;
 import android.graphics.RenderEffect;
@@ -696,7 +697,20 @@ public final class GlassTabBar {
     static Throwable drawUnderBar(Canvas recording, int base, ViewGroup parent, int barIndex, float top, float tall,
             java.util.Set<View> paths, java.util.Set<View> skipped,
             @Nullable java.util.function.Function<View, android.graphics.Bitmap> frames, @Nullable ReelFrames reels) {
+        return drawUnderBar(recording, base, parent, barIndex, top, tall, paths, skipped, frames, reels, null);
+    }
+
+    /**
+     * {@link #drawUnderBar} with the reel's blurred picture ({@link #strip}) drawn over the colour in [strip], left, top,
+     * right and bottom in [parent]'s pixels, for a floating pill under a Reels viewer that stops above it.
+     */
+    @Nullable
+    static Throwable drawUnderBar(Canvas recording, int base, ViewGroup parent, int barIndex, float top, float tall,
+            java.util.Set<View> paths, java.util.Set<View> skipped,
+            @Nullable java.util.function.Function<View, android.graphics.Bitmap> frames, @Nullable ReelFrames reels,
+            @Nullable float[] stripRect) {
         recording.drawColor(base);
+        if (stripRect != null) strip.paint(recording, stripRect[0], stripRect[1], stripRect[2], stripRect[3]);
         Throwable failed = null;
         for (int i = 0; i < barIndex; i++) {
             View sibling = parent.getChildAt(i);
@@ -1614,6 +1628,15 @@ public final class GlassTabBar {
         private boolean stripWatched;
         /** Where a sliding finger holds the capsule's middle, in the bar's pixels, or NaN while none does. */
         private float dragX = Float.NaN;
+        /** Where a finger is down on the pill, in the bar's own pixels, and whether one is: the glass lights up under it. */
+        private float touchX, touchY;
+        private boolean touching;
+        /**
+         * The colour the glass had before it changed shade, and when it began to fade into [base] on the frame clock,
+         * 0 when it isn't changing. The glass goes from light to dark and back over {@link #SHADE_FADE_MS}, not at once.
+         */
+        private int fromBase;
+        private long fadeAt;
         private final RectF touchArea = new RectF();
         /** Whether this slide has had its tick: one tick for a change of tab, however many tabs the capsule crosses. */
         private boolean tickedThisSlide;
@@ -1737,6 +1760,7 @@ public final class GlassTabBar {
                             shrinkOnScroll ? this : null) : null;
             this.slide = new GlassTabSlide(bar, this, () -> !HushgramPause.isPaused(), Settings.GLASS_TAB_BAR_SLIDE.get());
             this.base = baseColor(bar.getBackground());
+            this.fromBase = base;
             this.originalLeft = bar.getPaddingLeft();
             this.originalRight = bar.getPaddingRight();
             this.originalTop = bar.getPaddingTop();
@@ -1776,12 +1800,12 @@ public final class GlassTabBar {
          * once a reel's seek bar strip turns up ({@link #watchTheStrip}), so a screen without one stays as it was.
          */
         void watchSlides(Window window) {
-            if (!slide.slides()) {
-                stripWindow = new WeakReference<>(window);
-                return;
-            }
+            stripWindow = new WeakReference<>(window);
             try {
+                // The window's touches go through the slide even with Slide across the tabs off: it lights the glass
+                // under a finger, and passes every touch on that isn't a slide, or a drag on a reel's seek bar strip.
                 GlassTabSlide.install(window, slide);
+                stripWatched = true;
                 HookStatus.counted(FamilyNames.GLASS_TAB_BAR, GlassTabSlide.COUNT_WATCHING);
             } catch (Throwable failure) {
                 HookStatus.threw(FamilyNames.GLASS_TAB_BAR, "tab slide", failure);
@@ -2015,6 +2039,48 @@ public final class GlassTabBar {
             bar.invalidate();
         }
 
+        @Override public void touch(float x, float y) {
+            touchX = x;
+            touchY = y;
+            touching = true;
+            bar.invalidate();
+        }
+
+        @Override public void touchEnd() {
+            touching = false;
+            bar.invalidate();
+        }
+
+        /**
+         * Takes [next] as the colour Instagram gave the bar. When that is the other shade, the glass fades over to it
+         * from what it shows now rather than flipping, as the glass on an iPhone does when what is behind it changes.
+         */
+        private void takeBase(int next) {
+            if (next == base) return;
+            long now = AnimationUtils.currentAnimationTimeMillis();
+            if (isDark(next) != isDark(base) && bar.isAttachedToWindow() && pill.drawn) {
+                float half = shadeMix(now);
+                fromBase = half >= 1f ? base : blend(fromBase, base, half);
+                fadeAt = now;
+            } else {
+                fromBase = next;
+                fadeAt = 0;
+            }
+            base = next;
+            bar.invalidate();
+        }
+
+        /** How far the glass is through changing shade at [now], 0 to 1, eased; 1 once it has settled. */
+        float shadeMix(long now) {
+            if (fadeAt == 0) return 1f;
+            float t = (now - fadeAt) / SHADE_FADE_MS;
+            if (t >= 1f) {
+                fadeAt = 0;
+                return 1f;
+            }
+            return shadeEase(t);
+        }
+
         /**
          * The bar's activity is in front again. Going to the background dropped the wait on Reels, and
          * a reel that plays on untouched would never start another.
@@ -2177,7 +2243,7 @@ public final class GlassTabBar {
         private void keep() {
             Drawable background = bar.getBackground();
             if (background != pill && background != null) {
-                base = baseColor(background);
+                takeBase(baseColor(background));
                 bar.setBackground(pill);
             }
             // Instagram's newer bar marks the selected tab with a dark capsule, that tab's own
@@ -2318,6 +2384,10 @@ public final class GlassTabBar {
             reelsSlot = slot;
             viewers.clear();
             int moved = reelsAboveTheBar(holder, bar, id(holder.getContext(), REELS_ROOT), wanted, lifted, viewers);
+            // A viewer that stops above the pill leaves black under it: Reels keeps the reel's blurred picture there.
+            if (keep && !behind) {
+                for (View viewer : viewers) ReelBlurBars.adopt(viewer);
+            }
             if (moved > 0) {
                 reelsMoved = true;
                 HookStatus.counted(FamilyNames.GLASS_TAB_BAR, COUNT_REELS_LIFTED);
@@ -2745,6 +2815,26 @@ public final class GlassTabBar {
             private float lean, leanSpeed, leanLimit = 1f;
             private long leanAt;
             private boolean leanMoving;
+            /**
+             * The light under a finger on the pill: how strong it is, 0 to 1, where it sits, in the bar's pixels, when it was
+             * last moved, and whether it still is. Its paints, and its gradients, made once for each shade.
+             */
+            private float touchGlow, glowX, glowY;
+            private long glowAt;
+            private boolean glowMoving;
+            private final Paint glowPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+            private final Paint glowRim = new Paint(Paint.ANTI_ALIAS_FLAG);
+            private final Matrix glowMatrix = new Matrix();
+            private final Path glowPath = new Path();
+            @Nullable private RadialGradient glowLight, glowDark, rimLight, rimDark;
+            /** What the reel behind the glass is lit like, 0 to 255, eased, or NaN while there is no picture of it to tell by. */
+            private float lumaSmooth = Float.NaN;
+            private long lumaAt;
+            private boolean lumaMoving;
+            /** Whether the pill has been drawn, so a change of shade fades from something and not from nothing. */
+            boolean drawn;
+            /** Where the reel's blurred picture goes in the backdrop of a floating pill: left, top, right, bottom. */
+            private final float[] underStrip = new float[4];
             /** When a finger took hold of the bubble, and how big it was then, so it swells up from there over the spring. */
             private long heldAt;
             private float heldFrom = 1f;
@@ -2926,26 +3016,39 @@ public final class GlassTabBar {
                 }
                 stepPull(0L, 0f, false);
                 stepLean(0L, false);
+                long now = AnimationUtils.currentAnimationTimeMillis();
+                float mix = shadeMix(now);
+                stepGlow(now);
+                stepLuma(now);
+                drawn = true;
                 float radius = cornerPx(corners, false, rect.height(), density);
                 boolean dark = isDark(base);
                 underlay(canvas);
                 // Light glass has nothing under it to stand out against, so it gets a soft shadow.
-                if (!dark) shadow(canvas, rect, radius);
+                float lit = lightShare(mix);
+                if (lit > 0.01f) shadow(canvas, rect, radius, lit);
                 boolean blurred = blurWanted && !tries.resting(SystemClock.uptimeMillis()) && drawBackdrop(canvas);
                 // The standard pill's rim bends too, round its own corners (#391). Paused, it's the plain pill.
                 if (blurred && refract && !HushgramPause.isPaused()) paintRim(canvas, rect, radius);
-                fill.setColor(tint(base, blurred, opacityScale()));
+                fill.setColor(fillNow(blurred, mix));
                 canvas.drawRoundRect(rect, radius, radius, fill);
 
                 keepSheen(dark);
                 canvas.drawRoundRect(rect, radius, radius, sheen);
+                if (touchGlow > 0f) {
+                    glowPath.rewind();
+                    glowPath.addRoundRect(rect, radius, radius, Path.Direction.CW);
+                    paintGlow(canvas, glowPath, rect, glowX, dark);
+                }
 
                 drawCapsule(canvas, rect, cornerPx(corners, true, rect.height() - 2 * dp(HIGHLIGHT_INSET_DP), density), 1f);
 
                 stroke.setStrokeWidth(Math.max(1f, density));
-                stroke.setColor(edge(base));
+                stroke.setColor(mixColor(edge(fromBase), edge(base), mix));
                 rect.inset(density / 2f, density / 2f);
                 canvas.drawRoundRect(rect, radius, radius, stroke);
+                if (touchGlow > 0f) paintTouchRim(canvas, rect, radius, glowX, dark);
+                if (glowMoving || lumaMoving || mix < 1f) invalidateSelf();
             }
 
             /**
@@ -2961,9 +3064,14 @@ public final class GlassTabBar {
                 shrunkHolder(holder, bar.getLayoutDirection() == View.LAYOUT_DIRECTION_RTL, compact, shrunk);
                 float round = shrunk.height() / 2f;
                 underlay(canvas);
+                long now = AnimationUtils.currentAnimationTimeMillis();
+                float mix = shadeMix(now);
+                stepGlow(now);
+                stepLuma(now);
+                drawn = true;
                 // A finger sliding along the bar pulls the glass toward it: the pill leans that way, its end by the
                 // finger moving most and the other end least, so it is stretched as well as moved.
-                stepLean(AnimationUtils.currentAnimationTimeMillis(), compact <= 0f);
+                stepLean(now, compact <= 0f);
                 int leaned = -1;
                 if (Math.abs(lean) > 0.05f) {
                     float dir = lean > 0f ? 1f : -1f;
@@ -2973,9 +3081,10 @@ public final class GlassTabBar {
                     canvas.scale(1f + (LEAN_NEAR - LEAN_FAR) * travel / Math.max(1f, rect.width()), 1f,
                             dir > 0f ? rect.left : rect.right, 0f);
                 }
-                if (!dark) {
-                    shadow(canvas, shrunk, round);
-                    if (apart) shadow(canvas, circle, circle.height() / 2f);
+                float lit = lightShare(mix);
+                if (lit > 0.01f) {
+                    shadow(canvas, shrunk, round, lit);
+                    if (apart) shadow(canvas, circle, circle.height() / 2f, lit);
                 }
                 shapes.rewind();
                 shapes.addRoundRect(shrunk, round, round, Path.Direction.CW);
@@ -2989,17 +3098,20 @@ public final class GlassTabBar {
                 }
                 blurShown = blurred;
                 if (blurred && refract) paintRims(canvas, apart);
-                fill.setColor(tint(base, blurred, opacityScale()));
+                fill.setColor(fillNow(blurred, mix));
                 canvas.drawPath(shapes, fill);
                 keepSheen(dark);
                 canvas.drawPath(shapes, sheen);
+                // The finger's light on the glass, in the pill's own coordinates, so the lean carries it along.
+                float fingerX = touchGlow > 0f ? unleanedX(glowX, lean, rect.left, rect.right) : 0f;
+                if (touchGlow > 0f) paintGlow(canvas, shapes, shrunk, fingerX, dark);
 
                 View selected = selectedTab();
                 RectF within = apart && selected != null && selected == search ? circle : shrunk;
                 drawCapsule(canvas, within, Math.max(0f, within.height() / 2f - dp(HIGHLIGHT_INSET_DP)), 1f - compact);
 
                 stroke.setStrokeWidth(Math.max(1f, density));
-                stroke.setColor(edge(base));
+                stroke.setColor(mixColor(edge(fromBase), edge(base), mix));
                 float half = density / 2f;
                 outline.set(shrunk);
                 outline.inset(half, half);
@@ -3009,8 +3121,18 @@ public final class GlassTabBar {
                     outline.inset(half, half);
                     canvas.drawOval(outline, stroke);
                 }
+                if (touchGlow > 0f) {
+                    outline.set(shrunk);
+                    outline.inset(half, half);
+                    paintTouchRim(canvas, outline, outline.height() / 2f, fingerX, dark);
+                    if (apart) {
+                        outline.set(circle);
+                        outline.inset(half, half);
+                        paintTouchRim(canvas, outline, outline.height() / 2f, fingerX, dark);
+                    }
+                }
                 if (leaned >= 0) canvas.restoreToCount(leaned);
-                if (leanMoving) invalidateSelf();
+                if (leanMoving || glowMoving || lumaMoving || mix < 1f) invalidateSelf();
             }
 
             /**
@@ -3020,19 +3142,130 @@ public final class GlassTabBar {
              */
             private void underlay(@NonNull Canvas canvas) {
                 // The content stops above the bar, so something has to fill round the pill. A floating
-                // pill has the screens running on behind it, all but Reels, which stop above its slot.
-                if (!floating && !strip.paint(canvas, 0, 0, bar.getWidth(), bar.getHeight())) {
+                // pill has the screens running on behind it, all but Reels, which stop above its slot: the
+                // reel runs on there, blurred, where it would be black.
+                if (floating) {
+                    if (stripUnder.test(bar)) strip.paint(canvas, 0, 0, bar.getWidth(), bar.getHeight());
+                    return;
+                }
+                if (!strip.paint(canvas, 0, 0, bar.getWidth(), bar.getHeight())) {
                     fill.setColor(base);
                     canvas.drawRect(0, 0, bar.getWidth(), bar.getHeight(), fill);
                     glow.paint(canvas, bar);
                 }
             }
 
-            /** The soft shadow light glass gets round [shape], whose corners are [radius]. */
-            private void shadow(@NonNull Canvas canvas, RectF shape, float radius) {
+            /** How much of the glass is light now, 0 to 1: the shade it is in, and the one it is leaving, by how far through it is. */
+            private float lightShare(float mix) {
+                return (isDark(base) ? 0f : mix) + (isDark(fromBase) ? 0f : 1f - mix);
+            }
+
+            /**
+             * The glass's fill now: the tint of the shade it left fading into the one it is in, each firmer where the
+             * reel behind it is the shade it has to read against ({@link #contrastBoost}).
+             */
+            private int fillNow(boolean blurred, float mix) {
+                float scale = opacityScale();
+                int to = tint(base, blurred, scale * contrastBoost(isDark(base), lumaSmooth));
+                if (mix >= 1f) return to;
+                int from = tint(fromBase, blurred, scale * contrastBoost(isDark(fromBase), lumaSmooth));
+                return mixColor(from, to, mix);
+            }
+
+            /** Eases how bright the reel behind the glass is, from the picture of it Reels keeps, or forgets it with none. */
+            private void stepLuma(long now) {
+                float target = backdropLuma.of(bar);
+                if (!(target >= 0f)) {
+                    lumaSmooth = Float.NaN;
+                    lumaAt = 0;
+                    lumaMoving = false;
+                    return;
+                }
+                if (Float.isNaN(lumaSmooth) || lumaAt == 0) {
+                    lumaSmooth = target;
+                } else {
+                    long gap = Math.min(64L, Math.max(0L, now - lumaAt));
+                    lumaSmooth += (target - lumaSmooth) * (1f - (float) Math.exp(-gap / LUMA_FOLLOW_MS));
+                }
+                lumaAt = now;
+                lumaMoving = Math.abs(target - lumaSmooth) > 1.5f;
+            }
+
+            /**
+             * Moves the light toward the finger on the pill and up or down to the strength it has: quick to come on, slow
+             * to fade, timed by the frame clock. It lands where the finger does, and stays where it was as it fades.
+             */
+            private void stepGlow(long now) {
+                long gap = glowAt == 0 ? 0L : Math.min(64L, Math.max(0L, now - glowAt));
+                glowAt = now;
+                if (touching) {
+                    if (touchGlow <= 0.001f) {
+                        glowX = touchX;
+                        glowY = touchY;
+                    } else {
+                        float follow = 1f - (float) Math.exp(-gap / GLOW_FOLLOW_MS);
+                        glowX += (touchX - glowX) * follow;
+                        glowY += (touchY - glowY) * follow;
+                    }
+                }
+                touchGlow = glowStep(touchGlow, touching ? 1f : 0f, gap);
+                glowMoving = touching || touchGlow > 0.002f;
+                if (!glowMoving) {
+                    touchGlow = 0f;
+                    glowAt = 0;
+                }
+            }
+
+            /**
+             * Lights [shape], the pill [box], with the finger's glow centred at [x] across and level with the finger: bright
+             * under it and falling away as a smoother step does, to nothing {@link #GLOW_RADIUS_H} pill heights out. Light
+             * on dark glass, a faint shade on light glass, which has no brighter to go.
+             */
+            private void paintGlow(Canvas canvas, Path shape, RectF box, float x, boolean dark) {
+                RadialGradient shader = dark ? glowDark : glowLight;
+                if (shader == null) {
+                    shader = new RadialGradient(0f, 0f, 1f, falloff(dark ? 0xffffff : 0x000000), FALLOFF_AT, Shader.TileMode.CLAMP);
+                    if (dark) glowDark = shader;
+                    else glowLight = shader;
+                }
+                float radius = box.height() * GLOW_RADIUS_H;
+                glowMatrix.setScale(radius, radius);
+                glowMatrix.postTranslate(x, glowCenterY(glowY, box.top, box.bottom));
+                shader.setLocalMatrix(glowMatrix);
+                glowPaint.setShader(shader);
+                glowPaint.setStyle(Paint.Style.FILL);
+                glowPaint.setAlpha(Math.round(255f * touchGlow * (dark ? GLOW_DARK : GLOW_LIGHT)));
+                canvas.drawPath(shape, glowPaint);
+            }
+
+            /**
+             * Lights the edge of the glass, [edge] with corners of [corner], near the finger at [x]: the rim the light
+             * from the finger catches, brightest straight across from it and gone {@link #GLOW_RIM_H} pill heights away.
+             */
+            private void paintTouchRim(Canvas canvas, RectF edge, float corner, float x, boolean dark) {
+                RadialGradient shader = dark ? rimDark : rimLight;
+                if (shader == null) {
+                    shader = new RadialGradient(0f, 0f, 1f, falloff(dark ? 0xffffff : 0x000000), FALLOFF_AT, Shader.TileMode.CLAMP);
+                    if (dark) rimDark = shader;
+                    else rimLight = shader;
+                }
+                float radius = edge.height() * GLOW_RIM_H;
+                glowMatrix.setScale(radius, radius);
+                glowMatrix.postTranslate(x, edge.centerY());
+                shader.setLocalMatrix(glowMatrix);
+                glowRim.setShader(shader);
+                glowRim.setStyle(Paint.Style.STROKE);
+                glowRim.setStrokeWidth(Math.max(1f, density * RIM_DP));
+                glowRim.setAlpha(Math.round(255f * touchGlow * (dark ? RIM_DARK : RIM_LIGHT)));
+                canvas.drawRoundRect(edge, corner, corner, glowRim);
+            }
+
+            /** The soft shadow light glass gets round [shape], whose corners are [radius], at [share] of its strength. */
+            private void shadow(@NonNull Canvas canvas, RectF shape, float radius, float share) {
+                int alpha = Math.max(1, Math.round(0x06 * Math.min(1f, share)));
                 for (int i = 6; i >= 1; i--) {
                     float spread = i * density * 0.8f;
-                    fill.setColor(0x06000000);
+                    fill.setColor(alpha << 24);
                     capsule.set(shape.left - spread, shape.top - spread / 3f + density,
                             shape.right + spread, shape.bottom + spread);
                     canvas.drawRoundRect(capsule, radius + spread, radius + spread, fill);
@@ -3173,7 +3406,7 @@ public final class GlassTabBar {
                     capsule.set(capsule.left, capsule.top + squash, capsule.right, capsule.bottom - squash);
                     corner = Math.min(corner, capsule.height() / 2f);
                 }
-                int color = highlight(base);
+                int color = mixColor(highlight(fromBase), highlight(base), shadeMix(now));
                 if (share < 1f) color = (color & 0x00ffffff) | (scaledAlpha(Color.alpha(color), Math.max(0f, share)) << 24);
                 fill.setColor(color);
                 if (bubble && bubbleNow != 1f) {
@@ -3895,8 +4128,18 @@ public final class GlassTabBar {
                         stripTop = top;
                         stripTall = tall;
                         stripPad = pad;
+                        // A Reels viewer that stops above a floating pill leaves nothing behind it but black: the glass
+                        // shows the reel blurred where it ran on, as the bar's own colour shows it.
+                        float[] under = null;
+                        if (floating && stripUnder.test(bar)) {
+                            underStrip[0] = bar.getX();
+                            underStrip[1] = bar.getY() - pad;
+                            underStrip[2] = bar.getX() + bar.getWidth();
+                            underStrip[3] = bar.getY() + bar.getHeight();
+                            under = underStrip;
+                        }
                         leftOutDraw = drawUnderBar(recording, base, parent, barIndex, top, tall, leftOut, skipped,
-                                frames::frameOf, reelFrames);
+                                frames::frameOf, reelFrames, under);
                     } finally {
                         content.endRecording();
                     }
@@ -4170,6 +4413,92 @@ public final class GlassTabBar {
         float limit = (room - used) / (EDGE_PULL_CAPSULE * (1f + BUBBLE_HELD_SWELL / 2f));
         return Math.max(density * 1.5f, Math.min(density * EDGE_PULL_MAX_DP, limit));
     }
+
+    /**
+     * The glass lights up under a finger on it, as the glass in the X app does: a soft light centred on the finger that
+     * falls away as a smoother step, and the glass's rim brightens where the finger is nearest. It comes on over this many
+     * ms, fades over this many once the finger lifts, and trails a finger that moves by this many.
+     */
+    static final float GLOW_ATTACK_MS = 90f;
+    static final float GLOW_RELEASE_MS = 360f;
+    static final float GLOW_FOLLOW_MS = 55f;
+    /** How far the light reaches, and how far the rim's light does, in the pill's heights. */
+    static final float GLOW_RADIUS_H = 1.15f;
+    static final float GLOW_RIM_H = 1.7f;
+    /** The light's strength at the finger, as a share of full, on dark glass and on light glass, which shows a faint shade. */
+    static final float GLOW_DARK = 0.30f;
+    static final float GLOW_LIGHT = 0.12f;
+    /** The rim's strength, in the same terms, and how thick it is in dp. */
+    static final float RIM_DARK = 0.85f;
+    static final float RIM_LIGHT = 0.30f;
+    static final float RIM_DP = 1.6f;
+    /** Where the stops of a smoother step's falloff are, from the middle out to the edge. */
+    static final float[] FALLOFF_AT = {0f, 0.25f, 0.5f, 0.75f, 1f};
+    /** The share of the light left at each of those stops: one less a smoother step. */
+    static final float[] FALLOFF_LEFT = {1f, 0.8965f, 0.5f, 0.1035f, 0f};
+
+    /** How long the glass takes to go from light to dark or back, in ms: the iPhone's takes about this. */
+    static final float SHADE_FADE_MS = 220f;
+    /** How long the reel's brightness takes to be followed, in ms. */
+    static final float LUMA_FOLLOW_MS = 260f;
+
+    /** [rgb] at each stop of the falloff, so a gradient built on them fades out smoothly. */
+    static int[] falloff(int rgb) {
+        int[] colours = new int[FALLOFF_LEFT.length];
+        for (int i = 0; i < colours.length; i++) colours[i] = (Math.round(255f * FALLOFF_LEFT[i]) << 24) | (rgb & 0x00ffffff);
+        return colours;
+    }
+
+    /** The light's strength after [gapMs] more, from [glow] toward [want]: fast up, slow down. */
+    static float glowStep(float glow, float want, float gapMs) {
+        float tau = want > glow ? GLOW_ATTACK_MS : GLOW_RELEASE_MS;
+        return want + (glow - want) * (float) Math.exp(-Math.max(0f, gapMs) / tau);
+    }
+
+    /** Where the light sits up and down for a finger at [y], between [top] and [bottom]: halfway to the finger from the middle. */
+    static float glowCenterY(float y, float top, float bottom) {
+        float middle = (top + bottom) / 2f;
+        return middle + 0.5f * (Math.max(top, Math.min(bottom, y)) - middle);
+    }
+
+    /** [from] to [to] by [share], channel by channel, alpha too. */
+    static int mixColor(int from, int to, float share) {
+        if (share >= 1f) return to;
+        if (share <= 0f) return from;
+        return Color.argb(
+                Math.round(Color.alpha(from) + (Color.alpha(to) - Color.alpha(from)) * share),
+                Math.round(Color.red(from) + (Color.red(to) - Color.red(from)) * share),
+                Math.round(Color.green(from) + (Color.green(to) - Color.green(from)) * share),
+                Math.round(Color.blue(from) + (Color.blue(to) - Color.blue(from)) * share));
+    }
+
+    /** [t], 0 to 1, eased in and out. */
+    static float shadeEase(float t) {
+        if (t <= 0f) return 0f;
+        if (t >= 1f) return 1f;
+        return t * t * (3f - 2f * t);
+    }
+
+    /**
+     * How much firmer the glass's fill is for the reel behind it, whose brightness is [luma], 0 to 255, or NaN or less
+     * than 0 when it isn't known: 1 for none. Dark glass over a bright picture goes up to half as strong again, so the
+     * white icons on it still read; light glass over a dark one up to a third.
+     */
+    static float contrastBoost(boolean dark, float luma) {
+        if (!(luma >= 0f)) return 1f;
+        if (dark) return 1f + 0.5f * shadeEase((luma - 70f) / 70f);
+        return 1f + 0.35f * shadeEase((60f - luma) / 45f);
+    }
+
+    /** The reel's blurred picture, shown under a floating pill whose Reels viewer stops above it. Swapped in tests. */
+    static volatile java.util.function.Predicate<View> stripUnder = ReelBlurBars::stripShownUnder;
+
+    /** How bright the reel behind a bar is, 0 to 255, or -1 when it isn't known. */
+    interface BarLuma {
+        float of(View bar);
+    }
+
+    static volatile BarLuma backdropLuma = ReelBlurBars::stripLumaUnder;
 
     /** How long, in ms, the bubble's speed is averaged over, and how long it takes to catch up with a finger. */
     static final float BUBBLE_MOTION_MS = 40f;

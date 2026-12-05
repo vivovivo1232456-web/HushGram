@@ -69,7 +69,22 @@ final class GlassTabSlide {
         /** A reel's seek bar touch strip when [x], [y], in the bar's own pixels, are on it and on the bar too, else null. */
         @Nullable
         View stripAt(float x, float y);
+
+        /**
+         * A finger is down on the pill at [x], [y], in the bar's own pixels, and has just moved there or just landed.
+         * The glass lights up under it. Called for taps and holds as well as slides.
+         */
+        default void touch(float x, float y) {
+        }
+
+        /** The finger that was down on the pill is up, or the system took the gesture away: the light fades. */
+        default void touchEnd() {
+        }
     }
+
+    /** Whether a finger that went down on the pill is still down, so the glass shows its light, and where the bar was then. */
+    private boolean glowing;
+    private float glowLeft, glowTop;
 
     static final int IDLE = 0;
     /** A finger went down on the pill and may still turn into a slide. Its touches go on to Instagram. */
@@ -202,6 +217,7 @@ final class GlassTabSlide {
      */
     boolean onTouch(MotionEvent event, Window.Callback inner) {
         int action = event.getActionMasked();
+        light(event, action);
         if (action == MotionEvent.ACTION_DOWN) {
             // A slide whose end never came lets the highlight go back first.
             if (state == SLIDING) host.follow(Float.NaN);
@@ -281,8 +297,46 @@ final class GlassTabSlide {
         }
     }
 
+    /**
+     * Keeps the glass's light under a finger that went down on the pill: it lands, moves and lifts there, whether the
+     * touch turns into a slide, a tap or Instagram's own gesture. Never keeps a touch from Instagram.
+     */
+    private void light(MotionEvent event, int action) {
+        if (action == MotionEvent.ACTION_DOWN) {
+            if (glowing) {
+                glowing = false;
+                host.touchEnd();
+            }
+            if (!running.getAsBoolean() || !barStill()) return;
+            bar.getLocationOnScreen(place);
+            float x = event.getRawX() - place[0];
+            float y = event.getRawY() - place[1];
+            if (host.stripAt(x, y) != null || !host.onPill(x, y)) return;
+            glowing = true;
+            glowLeft = place[0];
+            glowTop = place[1];
+            host.touch(x, y);
+        } else if (glowing) {
+            if (action == MotionEvent.ACTION_UP || action == MotionEvent.ACTION_CANCEL
+                    || action == MotionEvent.ACTION_POINTER_DOWN || !running.getAsBoolean()) {
+                glowing = false;
+                host.touchEnd();
+            } else if (action == MotionEvent.ACTION_MOVE) {
+                host.touch(event.getRawX() - glowLeft, event.getRawY() - glowTop);
+            }
+        }
+    }
+
     /** Ends whatever was under way after a failure, so the rest of the gesture is Instagram's. */
     void giveUp() {
+        if (glowing) {
+            glowing = false;
+            try {
+                host.touchEnd();
+            } catch (Throwable failure) {
+                HookStatus.threw(FamilyNames.GLASS_TAB_BAR, "tab slide", failure);
+            }
+        }
         boolean sliding = state == SLIDING;
         View strip = state == ROUTED ? routed : null;
         state = REFUSED;

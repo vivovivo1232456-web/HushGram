@@ -1333,6 +1333,51 @@ public class GlassTabBarTest {
         }
     }
 
+    /** A finger's light comes on quickly, fades slowly, sits level with the finger but toward the middle, and falls off to nothing. */
+    @Test
+    public void aFingersLightComesOnFastAndFadesSlowly() {
+        assertEquals("no time, no change", 0.3f, GlassTabBar.glowStep(0.3f, 1f, 0f), 0f);
+        float up = GlassTabBar.glowStep(0f, 1f, 90f);
+        float down = 1f - GlassTabBar.glowStep(1f, 0f, 90f);
+        assertTrue("it comes on faster than it goes", up > down);
+        assertEquals("one time constant of the way up", 1f - (float) Math.exp(-1d), up, 0.0001f);
+        assertTrue("and gets there", GlassTabBar.glowStep(0f, 1f, 2000f) > 0.999f);
+        assertTrue("and goes", GlassTabBar.glowStep(1f, 0f, 4000f) < 0.001f);
+        assertEquals("level with a finger in the middle", 50f, GlassTabBar.glowCenterY(50f, 0f, 100f), 0f);
+        assertEquals("halfway toward one above", 25f, GlassTabBar.glowCenterY(0f, 0f, 100f), 0f);
+        assertEquals("and never past the pill", 25f, GlassTabBar.glowCenterY(-500f, 0f, 100f), 0f);
+        assertEquals("nor below", 75f, GlassTabBar.glowCenterY(900f, 0f, 100f), 0f);
+        int[] light = GlassTabBar.falloff(0xffffff);
+        assertEquals("full at the finger", 0xff, light[0] >>> 24);
+        assertEquals("nothing at the edge", 0, light[light.length - 1] >>> 24);
+        for (int i = 1; i < light.length; i++) {
+            assertTrue("fading all the way out", (light[i] >>> 24) < (light[i - 1] >>> 24));
+            assertEquals("in the light's own colour", 0xffffff, light[i] & 0xffffff);
+        }
+        assertEquals("a smoother step is half at the middle", 128, light[2] >>> 24, 1);
+    }
+
+    /** The glass goes from one shade to the other through the colours between, and leans on its fill where the reel fights it. */
+    @Test
+    public void theGlassFadesBetweenShadesAndFirmsUpOverAReelItMustReadAgainst() {
+        assertEquals(0xff000000, GlassTabBar.mixColor(0xff000000, 0xffffffff, 0f));
+        assertEquals(0xffffffff, GlassTabBar.mixColor(0xff000000, 0xffffffff, 1f));
+        assertEquals("halfway is the grey between", 0xff808080, GlassTabBar.mixColor(0xff000000, 0xffffffff, 0.5f));
+        assertEquals("alpha mixes too", 0x80, android.graphics.Color.alpha(GlassTabBar.mixColor(0x00ffffff, 0xffffffff, 0.5f)));
+        assertEquals(0f, GlassTabBar.shadeEase(-1f), 0f);
+        assertEquals(1f, GlassTabBar.shadeEase(2f), 0f);
+        assertEquals(0.5f, GlassTabBar.shadeEase(0.5f), 0.0001f);
+        assertTrue("eased in", GlassTabBar.shadeEase(0.1f) < 0.1f);
+        assertTrue("eased out", GlassTabBar.shadeEase(0.9f) > 0.9f);
+        assertEquals("no picture, no change", 1f, GlassTabBar.contrastBoost(true, Float.NaN), 0f);
+        assertEquals("nor a negative one", 1f, GlassTabBar.contrastBoost(false, -1f), 0f);
+        assertEquals("dark glass over a dark reel is as it was", 1f, GlassTabBar.contrastBoost(true, 20f), 0f);
+        assertEquals("dark glass over the brightest reel is half as strong again", 1.5f, GlassTabBar.contrastBoost(true, 145f), 0.0001f);
+        assertTrue("and between, between", GlassTabBar.contrastBoost(true, 100f) > 1f && GlassTabBar.contrastBoost(true, 100f) < 1.5f);
+        assertEquals("light glass over a bright reel is as it was", 1f, GlassTabBar.contrastBoost(false, 120f), 0f);
+        assertEquals("light glass over black is a third firmer", 1.35f, GlassTabBar.contrastBoost(false, 0f), 0.0001f);
+    }
+
     /** The pull keeps a held capsule inside the bar: the room the pill leaves at its sides, less the swell and the glass's lean. */
     @Test
     public void thePullStaysInsideTheRoomTheBarLeaves() {
