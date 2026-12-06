@@ -1624,6 +1624,49 @@ public class GlassTabBarTest {
     }
 
     /**
+     * A floating pill whose bar was laid out for more room under it than the pill is drawn for has its icons floating
+     * over the pill's top: the tabs are put back on the pill's middle, and left alone where they already share it.
+     */
+    @Test
+    @Config(sdk = 29, qualifiers = "en-rUS-w411dp-h891dp-xhdpi")
+    public void theTabsOfAFloatingPillAreKeptOnItsMiddle() throws Exception {
+        try (GlassHost host = new GlassHost(Color.BLACK, true, GlassHeight.STANDARD, false, false)) {
+            GlassTabBar.apply(host.activity);
+            host.frame();
+            host.frame();
+            Object glass = host.glass();
+            RectF pill = new RectF();
+            Object drawable = ReflectionHelpers.getField(glass, "pill");
+            assertTrue(ReflectionHelpers.callInstanceMethod(drawable, "pillBounds",
+                    ReflectionHelpers.ClassParameter.from(RectF.class, pill)));
+            for (int i = 0; i < host.bar.getChildCount(); i++) {
+                View tab = host.bar.getChildAt(i);
+                assertEquals("laid out as asked, a tab shares the pill's middle", pill.centerY(),
+                        (tab.getTop() + tab.getBottom()) / 2f + tab.getTranslationY(), host.dp(GlassTabBar.CENTRE_SLACK_DP));
+                assertEquals("and isn't moved", 0f, tab.getTranslationY(), 0f);
+            }
+            // Room the bar was laid out for that the pill isn't drawn for.
+            int extra = host.dp(30);
+            ReflectionHelpers.setField(glass, "originalBottom", (int) ReflectionHelpers.getField(glass, "originalBottom") + extra);
+            host.frame();
+            host.frame();
+            assertTrue(ReflectionHelpers.callInstanceMethod(drawable, "pillBounds",
+                    ReflectionHelpers.ClassParameter.from(RectF.class, pill)));
+            for (int i = 0; i < host.bar.getChildCount(); i++) {
+                View tab = host.bar.getChildAt(i);
+                assertEquals("a tab is put back on the pill's middle", pill.centerY(),
+                        (tab.getTop() + tab.getBottom()) / 2f + tab.getTranslationY(), 1.5f);
+            }
+            ReflectionHelpers.setField(glass, "originalBottom", (int) ReflectionHelpers.getField(glass, "originalBottom") - extra);
+            host.frame();
+            host.frame();
+            for (int i = 0; i < host.bar.getChildCount(); i++) {
+                assertEquals("and let go once nothing is out of true", 0f, host.bar.getChildAt(i).getTranslationY(), 0f);
+            }
+        }
+    }
+
+    /**
      * #65: the compact row keeps the tab you're on, in a circle at the pill's start, and Search in its circle. The
      * other tabs fade and take no touches, the middle shows what's behind, and a slide can't start there. Grown
      * back, every tab is where it was. With Search open there's nothing to shrink to.

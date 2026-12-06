@@ -864,6 +864,13 @@ public final class GlassTabBar {
      */
     static final int FIT_GAP_DP = 1;
     /**
+     * How far, in dp, the tabs of a floating pill may sit from the pill's middle before they are put back on it. The pill
+     * is cut from the bar's own height and padding and the tabs fill what those leave, so on a bar laid out as asked
+     * they share one middle; a bar laid out for other room than the pill is drawn for, which Instagram can leave behind
+     * it, has the icons floating over the pill's top or sunk in its bottom.
+     */
+    static final int CENTRE_SLACK_DP = 6;
+    /**
      * Where the glass's blur slider starts (#391). Light enough that a post's thin white icons under the
      * pill still read as soft shapes. The 18 dp it started on before smeared them into a flat tint (#289).
      */
@@ -958,6 +965,8 @@ public final class GlassTabBar {
     static final String COUNT_CHAT_ASIDE = "Bar hidden over a chat";
     /** Counted once for each bar whose Search tab the liquid look puts in a circle of its own (#65). */
     static final String COUNT_SEARCH_APART = "Search put in its own circle";
+    /** Counted once a bar's tabs were put back on the middle of its floating pill. */
+    static final String COUNT_TABS_RECENTRED = "tabs put back on the pill's middle";
     /** Counted each time a tab badge's ring, new to the glass, is made clear (#315). */
     static final String COUNT_BADGE_RING = "Tab badge's ring made clear";
 
@@ -1738,6 +1747,10 @@ public final class GlassTabBar {
         private final WeakHashMap<View, Float> shifted = new WeakHashMap<>();
         private final WeakHashMap<View, Float> faded = new WeakHashMap<>();
         private final WeakHashMap<View, Boolean> tucked = new WeakHashMap<>();
+        /** The vertical shift {@link #centreTabs} gave each tab, so only that is undone. */
+        private final WeakHashMap<View, Float> lowered = new WeakHashMap<>();
+        private final RectF centred = new RectF();
+        private boolean countedRecentred;
         /** Where the liquid look puts the tabs, in the bar's pixels, as of the last frame: the pill holding them and Search's circle, empty without one. */
         private final RectF holder = new RectF();
         private final RectF circle = new RectF();
@@ -2365,6 +2378,57 @@ public final class GlassTabBar {
                 }
             }
             arrangeTabs();
+            centreTabs();
+        }
+
+        /**
+         * Keeps the tabs of a floating pill on the pill's middle, by their translation only, so nothing is laid out again.
+         * The tabs are laid out inside the bar's padding and the pill is drawn from the bar's height less the room under
+         * it, so the two share a middle only while the bar's height and padding are the ones the pill was cut for. A bar
+         * Instagram laid out for other room (after a setting changed, as a screen opened) left the icons floating
+         * over the pill's top edge. Where the tabs sit further than {@link #CENTRE_SLACK_DP} from the pill's middle they
+         * are moved onto it, and put back where nothing is out of true. The shift is read from where the tabs are laid
+         * out, which a translation doesn't change, so it can't build on itself.
+         */
+        private void centreTabs() {
+            float shift = 0f;
+            if (floating && !HushgramPause.isPaused() && pill.pillBounds(centred)) {
+                float top = Float.MAX_VALUE;
+                float bottom = -Float.MAX_VALUE;
+                for (int i = 0; i < bar.getChildCount(); i++) {
+                    View tab = bar.getChildAt(i);
+                    if (tab.getVisibility() == View.GONE || tab.getHeight() <= 0) continue;
+                    top = Math.min(top, tab.getTop());
+                    bottom = Math.max(bottom, tab.getBottom());
+                }
+                if (bottom > top) {
+                    float off = (centred.top + centred.bottom - top - bottom) / 2f;
+                    if (Math.abs(off) > dp(CENTRE_SLACK_DP)) shift = Math.round(off);
+                }
+            }
+            if (shift == 0f) {
+                if (!lowered.isEmpty()) putTabsUp();
+                return;
+            }
+            for (int i = 0; i < bar.getChildCount(); i++) {
+                View tab = bar.getChildAt(i);
+                if (tab.getVisibility() == View.GONE) continue;
+                if (tab.getTranslationY() != shift) tab.setTranslationY(shift);
+                lowered.put(tab, shift);
+            }
+            if (!countedRecentred) {
+                countedRecentred = true;
+                HookStatus.counted(FamilyNames.GLASS_TAB_BAR, COUNT_TABS_RECENTRED);
+            }
+        }
+
+        /** Undoes {@link #centreTabs}, wherever nothing else changed the tab's translation since. */
+        private void putTabsUp() {
+            for (Map.Entry<View, Float> entry : new java.util.ArrayList<>(lowered.entrySet())) {
+                View tab = entry.getKey();
+                if (tab != null && tab.getTranslationY() == entry.getValue()) tab.setTranslationY(0f);
+            }
+            lowered.clear();
         }
 
         /**

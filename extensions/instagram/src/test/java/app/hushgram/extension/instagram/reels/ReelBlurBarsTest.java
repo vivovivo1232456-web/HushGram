@@ -1199,9 +1199,32 @@ public class ReelBlurBarsTest {
      */
     @Test
     public void theLiveStripLeavesACanvasThatIsNotTheGpusToTheSmallCopy() {
-        assertFalse(ReelBlurBars.drawLive(canvas(), video, 0, 0, WIDTH, 150, 0));
-        assertFalse("and it is tried again on the next canvas", ReelBlurBars.drawLive(canvas(), video, 0, 0, WIDTH, 150, 0));
+        ReelBlurBars.LivePages pages = new ReelBlurBars.LivePages();
+        pages.video[0] = video;
+        pages.count = 1;
+        assertFalse(ReelBlurBars.drawLive(canvas(), pages, null, 0, 0, WIDTH, 150, 0, false));
+        assertFalse("and it is tried again on the next canvas", ReelBlurBars.drawLive(canvas(), pages, null, 0, 0, WIDTH, 150, 0, true));
         assertTrue("the copy is painted in its place", ReelBlurBars.LUMA_MILLIS > ReelBlurBars.LIVE_MILLIS);
+    }
+
+    /** The pages a frame is drawn from are let go of, so the strip never holds on to a reel the pager has recycled. */
+    @Test
+    public void theLivePagesLetGoOfTheVideosTheyHeld() {
+        ReelBlurBars.LivePages pages = new ReelBlurBars.LivePages();
+        pages.video[0] = video;
+        pages.shift[0] = -300f;
+        pages.count = 1;
+        pages.clear();
+        assertEquals(0, pages.count);
+        assertNull(pages.video[0]);
+    }
+
+    /** With the strip live the settled page is looked at sooner, and the pages scrolling in are looked for often. */
+    @Test
+    public void theLiveStripLooksSoonerAndOftenerThanTheCopy() {
+        assertTrue(ReelBlurBars.SETTLE_LIVE_MILLIS < ReelBlurBars.SETTLE_MILLIS);
+        assertTrue(ReelBlurBars.PAGES_MILLIS < ReelBlurBars.SETTLE_MILLIS);
+        assertTrue(ReelBlurBars.LIVE_PAGES >= 2);
     }
 
     /** The strip's brightness is the lower quarter of the frame, weighed the way the eye does, less the black laid over it. */
