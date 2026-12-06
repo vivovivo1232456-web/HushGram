@@ -14,6 +14,9 @@ import android.graphics.Paint;
 import android.graphics.PixelFormat;
 import android.graphics.Rect;
 import android.graphics.RectF;
+import android.graphics.RenderEffect;
+import android.graphics.RenderNode;
+import android.graphics.Shader;
 import android.graphics.drawable.Drawable;
 import android.graphics.drawable.DrawableWrapper;
 import android.graphics.drawable.InsetDrawable;
@@ -181,6 +184,28 @@ public final class ReelBlurBars {
     private static int[] lumaPixels = new int[0];
     /** How often, in ms, the strip under a bar is looked at again while a full-screen reel plays, so it follows the video. */
     static final long LIVE_MILLIS = 160;
+    /**
+     * How often, in ms, the strip's small copy is looked at again while the video itself is drawn blurred on the GPU every
+     * frame ({@link #drawLive}): the copy is then only what the brightness of the reel behind the glass is read from.
+     */
+    static final long LUMA_MILLIS = 400;
+    /** How far the live strip is blurred, in dp. */
+    static final float LIVE_BLUR_DP = 9f;
+    /** The first Android that blurs a drawing on the GPU, which the live strip needs. */
+    static final int LIVE_SDK = Build.VERSION_CODES.S;
+    /**
+     * The nodes the live strip is drawn through, one for each place it is drawn in a frame, handed out in turn. A node
+     * holds what was drawn into it last, so two places in one frame can't share one.
+     */
+    private static final int LIVE_NODES = 8;
+    private static final RenderNode[] liveNodes = new RenderNode[LIVE_NODES];
+    private static int liveNext;
+    @Nullable private static RenderEffect liveBlur;
+    private static float liveBlurPx;
+    /** Set once the live strip has thrown, so the small blurred copy is painted instead from then on. */
+    private static volatile boolean liveFailed;
+    /** The step a failure drawing the live strip is reported under. */
+    static final String DRAW_LIVE = "draw the live reel under the tab bar";
     /** The Reels pager found inside each Reels viewer the glass tab bar handed over, so each is looked through once. */
     private static final Map<View, WeakReference<ViewGroup>> PAGERS = new WeakHashMap<>();
     private static final Paint STRIP_PAINT = new Paint(Paint.FILTER_BITMAP_FLAG);
@@ -227,6 +252,14 @@ public final class ReelBlurBars {
                     || !owner.inFrontNow() || !owner.on.getAsBoolean()) {
                 return false;
             }
+            TextureView live = owner.liveVideo();
+            if (live != null) {
+                float flat = (right - left) / live.getWidth();
+                if (drawLive(canvas, live, left, top, right, bottom, top + live.getHeight() * flat)) {
+                    canvas.drawRect(left, top, right, bottom, STRIP_DIM);
+                    return true;
+                }
+            }
             float scale = (right - left) / shown.getWidth();
             int saved = canvas.save();
             canvas.clipRect(left, top, right, bottom);
@@ -258,32 +291,89 @@ public final class ReelBlurBars {
                 return false;
             }
             float scale = (right - left) / shown.getWidth();
+            TextureView live = owner.liveVideo();
+            float flat = live == null ? 0f : (right - left) / live.getWidth();
             boolean drew = false;
             if (bandTop > top) {
-                int saved = canvas.save();
-                canvas.clipRect(left, top, right, bandTop);
-                canvas.translate(left, bandTop);
-                canvas.scale(scale, -scale);
-                canvas.drawBitmap(shown, 0, 0, STRIP_PAINT);
-                canvas.restoreToCount(saved);
+                if (live == null || !drawLive(canvas, live, left, top, right, bandTop, bandTop)) {
+                    int saved = canvas.save();
+                    canvas.clipRect(left, top, right, bandTop);
+                    canvas.translate(left, bandTop);
+                    canvas.scale(scale, -scale);
+                    canvas.drawBitmap(shown, 0, 0, STRIP_PAINT);
+                    canvas.restoreToCount(saved);
+                }
                 View host = bandsHost == null ? null : bandsHost.get();
                 boolean darkIcons = host != null && darkStatusIcons.test(host);
                 canvas.drawRect(left, top, right, bandTop, darkIcons ? STATUS_LIGHT : STATUS_DIM);
                 drew = true;
             }
             if (bandBottom < bottom) {
-                int saved = canvas.save();
-                canvas.clipRect(left, bandBottom, right, bottom);
-                canvas.translate(left, bandAnchor + shown.getHeight() * scale);
-                canvas.scale(scale, -scale);
-                canvas.drawBitmap(shown, 0, 0, STRIP_PAINT);
-                canvas.restoreToCount(saved);
+                if (live == null || !drawLive(canvas, live, left, bandBottom, right, bottom, bandAnchor + live.getHeight() * flat)) {
+                    int saved = canvas.save();
+                    canvas.clipRect(left, bandBottom, right, bottom);
+                    canvas.translate(left, bandAnchor + shown.getHeight() * scale);
+                    canvas.scale(scale, -scale);
+                    canvas.drawBitmap(shown, 0, 0, STRIP_PAINT);
+                    canvas.restoreToCount(saved);
+                }
                 canvas.drawRect(left, bandBottom, right, bottom, STRIP_DIM);
                 drew = true;
             }
             return drew;
         } catch (Throwable failure) {
             HookStatus.threw(FamilyNames.REEL_BLUR_BARS, DRAW_BANDS, failure);
+            return false;
+        }
+    }
+
+    /**
+     * Draws the playing video itself, flipped upside down and blurred on the GPU, into [left], [top], [right], [bottom] of
+     * [canvas], so the strip follows every frame the video shows and not a small copy of it looked at a few times a
+     * second. The video's top edge, as it lies flipped, is at [edge], so the strip meets the reel's own edge in a seam
+     * with no step in it. The video is a {@link TextureView}, whose picture is a texture the GPU keeps updating: a node
+     * that draws it only has to be drawn again each frame, and a blur laid over the node blurs whatever it holds then.
+     * Says false, having drawn nothing, where that can't be done (the canvas isn't the GPU's, the Android is older than
+     * {@link #LIVE_SDK}), and for good once it has thrown.
+     */
+    static boolean drawLive(Canvas canvas, TextureView video, float left, float top, float right, float bottom, float edge) {
+        if (Build.VERSION.SDK_INT < LIVE_SDK || liveFailed || !canvas.isHardwareAccelerated()) return false;
+        try {
+            int width = Math.round(right - left);
+            int height = Math.round(bottom - top);
+            if (width <= 0 || height <= 0 || video.getWidth() <= 0 || !video.isAvailable() || !video.isAttachedToWindow()) return false;
+            float blur = LIVE_BLUR_DP * video.getResources().getDisplayMetrics().density;
+            if (liveBlur == null || liveBlurPx != blur) {
+                liveBlur = RenderEffect.createBlurEffect(blur, blur, Shader.TileMode.CLAMP);
+                liveBlurPx = blur;
+            }
+            RenderNode node = liveNodes[liveNext];
+            if (node == null) {
+                node = new RenderNode("hushgram:live-strip");
+                liveNodes[liveNext] = node;
+            }
+            liveNext = (liveNext + 1) % LIVE_NODES;
+            node.setPosition(0, 0, width, height);
+            node.setClipToBounds(true);
+            node.setRenderEffect(liveBlur);
+            float scale = (right - left) / video.getWidth();
+            Canvas recording = node.beginRecording(width, height);
+            try {
+                recording.translate(0f, edge - top);
+                recording.scale(scale, -scale);
+                video.draw(recording);
+            } finally {
+                node.endRecording();
+            }
+            int saved = canvas.save();
+            canvas.translate(left, top);
+            canvas.clipRect(0, 0, width, height);
+            canvas.drawRenderNode(node);
+            canvas.restoreToCount(saved);
+            return true;
+        } catch (Throwable failure) {
+            liveFailed = true;
+            HookStatus.threw(FamilyNames.REEL_BLUR_BARS, DRAW_LIVE, failure);
             return false;
         }
     }
@@ -579,6 +669,7 @@ public final class ReelBlurBars {
         bandsBackground = null;
         stripOwner = null;
         stripFrame = null;
+        liveFailed = false;
         tabBarId = -1;
     }
 
@@ -631,6 +722,11 @@ public final class ReelBlurBars {
         @Nullable private WeakReference<TextureView> stripVideo;
         private boolean liveRunning;
         private final Runnable liveStrip = this::refreshStrip;
+        /**
+         * Whether the strip is drawn from the video itself every frame ({@link #drawLive}), which has the pager's window
+         * ask this to redraw the tab bar and the bands as each frame is drawn.
+         */
+        private boolean liveOn;
         /** Whether this controller is on the window's observer. Off while the pager is detached. */
         boolean listening;
         /** Whether this controller is on the window's pre-draw callbacks. Only while the loop is asleep. */
@@ -713,6 +809,22 @@ public final class ReelBlurBars {
             return ReelBlurBars.inFront(view.isAttachedToWindow(), view.isShown(), view.getWindowVisibility());
         }
 
+        /**
+         * The video the strip is drawn from, every frame, when it can be: a real {@link TextureView} on the GPU, playing in front,
+         * where the Android can blur it. Null when the small copy is what shows.
+         */
+        @Nullable
+        TextureView liveVideo() {
+            if (!liveOn || liveFailed) return null;
+            TextureView video = stripVideo == null ? null : stripVideo.get();
+            return video != null && video.isAttachedToWindow() && video.getWidth() > 0 && video.getHeight() > 0 ? video : null;
+        }
+
+        /** Whether the strip can be drawn from the video itself: the real frame source and an Android that blurs on the GPU. */
+        private boolean canGoLive() {
+            return Build.VERSION.SDK_INT >= LIVE_SDK && !liveFailed && source == TEXTURE && stripVideo != null;
+        }
+
         /** Whether the pager is in front right now, asked as the strip is drawn, so another tab never shows a reel. */
         boolean inFrontNow() {
             ViewGroup group = pager.get();
@@ -792,7 +904,20 @@ public final class ReelBlurBars {
         public boolean onPreDraw() {
             leftFront();
             wake();
+            pulse();
             return true;
+        }
+
+        /**
+         * Has the tab bar and the bands drawn again in the frame the window is drawing, so the strip shows the video's
+         * newest frame. A view marked in the pre-draw is drawn in that same frame, and asks for none of its own.
+         */
+        private void pulse() {
+            if (!liveOn || stripOwner != this) return;
+            View bar = barRef == null ? null : barRef.get();
+            if (bar != null && bar.isShown()) bar.invalidate();
+            View host = bandsHost == null ? null : bandsHost.get();
+            if (host != null) host.invalidate();
         }
 
         /** The window gained focus, as it does coming back from the background. */
@@ -827,7 +952,7 @@ public final class ReelBlurBars {
                     return;
                 }
                 asleep = false;
-                watchDraws(group, stripOwner == this && bandsBackground() != null);
+                watchDraws(group, liveOn || (stripOwner == this && bandsBackground() != null));
                 scan(group);
                 schedule(group, REFRESH_MILLIS);
             } catch (Throwable failure) {
@@ -906,7 +1031,7 @@ public final class ReelBlurBars {
         private void keepLive(ViewGroup group) {
             if (liveRunning || stripVideo == null || stripVideo.get() == null) return;
             liveRunning = true;
-            group.postDelayed(liveStrip, LIVE_MILLIS);
+            group.postDelayed(liveStrip, liveOn ? LUMA_MILLIS : LIVE_MILLIS);
         }
 
         /**
@@ -1012,6 +1137,7 @@ public final class ReelBlurBars {
                 restoreBar();
             }
             ViewGroup group = pager.get();
+            liveOn = canGoLive();
             if (group != null) keepLive(group);
             if (bands != null && group != null) {
                 showBands(bandsHost(group, bands.top, bands.bottom), bands.top, bands.bottom, bands.anchor);
@@ -1019,7 +1145,7 @@ public final class ReelBlurBars {
                 HookStatus.counted(FamilyNames.REEL_BLUR_BARS, BANDS);
             } else {
                 dropBands();
-                if (group != null) watchDraws(group, asleep);
+                if (group != null) watchDraws(group, asleep || liveOn);
             }
         }
 
@@ -1032,6 +1158,7 @@ public final class ReelBlurBars {
             ViewGroup live = pager.get();
             if (live != null) live.removeCallbacks(liveStrip);
             liveRunning = false;
+            liveOn = false;
             if (stripOwner == this) {
                 stripOwner = null;
                 stripFrame = null;

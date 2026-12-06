@@ -1193,6 +1193,17 @@ public class ReelBlurBarsTest {
         ((ViewGroup) pager.getParent()).removeView(pager);
         assertEquals("detached: nothing left on the window", 0, ReelBlurBars.drawListenerCount());
     }
+    /**
+     * The live strip draws the playing video on the GPU, so a canvas that isn't the GPU's, or an Android that can't blur on it,
+     * gets nothing from it and the small blurred copy is painted instead, with nothing marked as having failed.
+     */
+    @Test
+    public void theLiveStripLeavesACanvasThatIsNotTheGpusToTheSmallCopy() {
+        assertFalse(ReelBlurBars.drawLive(canvas(), video, 0, 0, WIDTH, 150, 0));
+        assertFalse("and it is tried again on the next canvas", ReelBlurBars.drawLive(canvas(), video, 0, 0, WIDTH, 150, 0));
+        assertTrue("the copy is painted in its place", ReelBlurBars.LUMA_MILLIS > ReelBlurBars.LIVE_MILLIS);
+    }
+
     /** The strip's brightness is the lower quarter of the frame, weighed the way the eye does, less the black laid over it. */
     @Test
     public void aStripsBrightnessIsItsLowerQuarterLessTheBlackOverIt() {
