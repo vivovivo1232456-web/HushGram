@@ -55,6 +55,7 @@ import androidx.annotation.Nullable;
 
 import java.lang.ref.WeakReference;
 import java.util.ArrayDeque;
+import java.util.ArrayList;
 import java.util.Map;
 import java.util.WeakHashMap;
 
@@ -864,13 +865,6 @@ public final class GlassTabBar {
      */
     static final int FIT_GAP_DP = 1;
     /**
-     * How far, in dp, the tabs of a floating pill may sit from the pill's middle before they are put back on it. The pill
-     * is cut from the bar's own height and padding and the tabs fill what those leave, so on a bar laid out as asked
-     * they share one middle; a bar laid out for other room than the pill is drawn for, which Instagram can leave behind
-     * it, has the icons floating over the pill's top or sunk in its bottom.
-     */
-    static final int CENTRE_SLACK_DP = 6;
-    /**
      * Where the glass's blur slider starts (#391). Light enough that a post's thin white icons under the
      * pill still read as soft shapes. The 18 dp it started on before smeared them into a flat tint (#289).
      */
@@ -965,8 +959,8 @@ public final class GlassTabBar {
     static final String COUNT_CHAT_ASIDE = "Bar hidden over a chat";
     /** Counted once for each bar whose Search tab the liquid look puts in a circle of its own (#65). */
     static final String COUNT_SEARCH_APART = "Search put in its own circle";
-    /** Counted once a bar's tabs were put back on the middle of its floating pill. */
-    static final String COUNT_TABS_RECENTRED = "tabs put back on the pill's middle";
+    /** Counted each time a glass took over a bar a glass had shaped already, and went on from what Instagram had given it. */
+    static final String COUNT_SHAPE_KEPT = "took over a bar already shaped";
     /** Counted each time a tab badge's ring, new to the glass, is made clear (#315). */
     static final String COUNT_BADGE_RING = "Tab badge's ring made clear";
 
@@ -1008,6 +1002,65 @@ public final class GlassTabBar {
      * once ({@link #forget}). Main thread only.
      */
     private static final WeakHashMap<View, WeakReference<Glass>> applied = new WeakHashMap<>();
+
+    /** How many of the bar shapes a glass has given are kept, newest last. */
+    static final int SHAPES_KEPT = 8;
+    private static final int LEFT = 0, TOP = 1, RIGHT = 2, BOTTOM = 3;
+    private static final ArrayList<Shape> shapes = new ArrayList<>();
+
+    /**
+     * What a glass gave a bar, with the height and padding Instagram had given it before. A bar that comes to a glass
+     * already carrying such a shape, as when Instagram hands its tab bar on to a new owner (switching account does),
+     * is not the bar Instagram made: its height and padding are ours, and a glass that took them for Instagram's would
+     * add its own on top, squeezing the tabs in from the sides and sinking them under the pill's top (and clipping them
+     * at the bottom of the padding).
+     */
+    static final class Shape {
+        final int originalHeight, height;
+        final int[] originalPadding, padding;
+
+        Shape(int originalHeight, int height, int[] originalPadding, int[] padding) {
+            this.originalHeight = originalHeight;
+            this.height = height;
+            this.originalPadding = originalPadding;
+            this.padding = padding;
+        }
+
+        boolean sameAs(Shape other) {
+            return originalHeight == other.originalHeight && height == other.height
+                    && java.util.Arrays.equals(originalPadding, other.originalPadding)
+                    && java.util.Arrays.equals(padding, other.padding);
+        }
+    }
+
+    static synchronized void remember(Shape shape) {
+        if (!shapes.isEmpty() && shapes.get(shapes.size() - 1).sameAs(shape)) return;
+        shapes.add(shape);
+        while (shapes.size() > SHAPES_KEPT) shapes.remove(0);
+    }
+
+    /** The newest shape that put [value] on [side] of a bar, or null where none did. */
+    @Nullable
+    static synchronized Shape givenPadding(int side, int value) {
+        for (int i = shapes.size() - 1; i >= 0; i--) {
+            if (shapes.get(i).padding[side] == value) return shapes.get(i);
+        }
+        return null;
+    }
+
+    /** The shape a glass gave a bar's height that is [height], or null where none did. */
+    @Nullable
+    static synchronized Shape givenHeight(int height) {
+        for (int i = shapes.size() - 1; i >= 0; i--) {
+            if (shapes.get(i).height == height) return shapes.get(i);
+        }
+        return null;
+    }
+
+    /** Whether a glass has put [value] on [side] of a bar before. */
+    static boolean gavePadding(int side, int value) {
+        return givenPadding(side, value) != null;
+    }
 
     private GlassTabBar() {
     }
@@ -1306,6 +1359,9 @@ public final class GlassTabBar {
         navTaken = 0;
         sheetRoom = 0;
         navGiven = 0;
+        synchronized (GlassTabBar.class) {
+            shapes.clear();
+        }
         for (WeakReference<Glass> held : new java.util.ArrayList<>(applied.values())) {
             Glass glass = held.get();
             if (glass != null) glass.pill.cancelCatchUp();
@@ -1662,6 +1718,8 @@ public final class GlassTabBar {
         /** The padding Instagram gave the bar, and what this last put on it, to tell their changes from ours. */
         private int originalLeft, originalRight, originalTop, originalBottom;
         private int lastLeft = -1, lastRight = -1, lastTop = -1, lastBottom = -1;
+        /** The height this last gave the bar. */
+        private int lastHeight = -1;
         /** How far each side of the pill is kept clear, as of the last layout. */
         private int outer;
         /** The bottom margin Instagram gave the content, as first seen, to tell its changes from ours. */
@@ -1747,10 +1805,6 @@ public final class GlassTabBar {
         private final WeakHashMap<View, Float> shifted = new WeakHashMap<>();
         private final WeakHashMap<View, Float> faded = new WeakHashMap<>();
         private final WeakHashMap<View, Boolean> tucked = new WeakHashMap<>();
-        /** The vertical shift {@link #centreTabs} gave each tab, so only that is undone. */
-        private final WeakHashMap<View, Float> lowered = new WeakHashMap<>();
-        private final RectF centred = new RectF();
-        private boolean countedRecentred;
         /** Where the liquid look puts the tabs, in the bar's pixels, as of the last frame: the pill holding them and Search's circle, empty without one. */
         private final RectF holder = new RectF();
         private final RectF circle = new RectF();
@@ -1789,6 +1843,39 @@ public final class GlassTabBar {
             this.originalRight = bar.getPaddingRight();
             this.originalTop = bar.getPaddingTop();
             this.originalBottom = bar.getPaddingBottom();
+            // A side already padded by a glass before is not what Instagram made: start from what Instagram gave it.
+            boolean shapedBefore = false;
+            Shape leftBefore = givenPadding(LEFT, originalLeft);
+            if (leftBefore != null) {
+                originalLeft = leftBefore.originalPadding[LEFT];
+                lastLeft = bar.getPaddingLeft();
+                shapedBefore = true;
+            }
+            Shape topBefore = givenPadding(TOP, originalTop);
+            if (topBefore != null) {
+                originalTop = topBefore.originalPadding[TOP];
+                lastTop = bar.getPaddingTop();
+                shapedBefore = true;
+            }
+            Shape rightBefore = givenPadding(RIGHT, originalRight);
+            if (rightBefore != null) {
+                originalRight = rightBefore.originalPadding[RIGHT];
+                lastRight = bar.getPaddingRight();
+                shapedBefore = true;
+            }
+            Shape bottomBefore = givenPadding(BOTTOM, originalBottom);
+            if (bottomBefore != null) {
+                originalBottom = bottomBefore.originalPadding[BOTTOM];
+                lastBottom = bar.getPaddingBottom();
+                shapedBefore = true;
+            }
+            ViewGroup.LayoutParams firstParams = bar.getLayoutParams();
+            Shape tallBefore = firstParams == null || firstParams.height <= 0 ? null : givenHeight(firstParams.height);
+            if (tallBefore != null) {
+                originalBarHeight = tallBefore.originalHeight;
+                shapedBefore = true;
+            }
+            if (shapedBefore) HookStatus.counted(FamilyNames.GLASS_TAB_BAR, COUNT_SHAPE_KEPT);
             diagnose("glass on: blurWanted=" + blurWanted + " floating=" + floating + " base="
                     + Integer.toHexString(base) + " height=" + bar.getLayoutParams().height
                     + " density=" + density + " sdk=" + Build.VERSION.SDK_INT, null);
@@ -2302,13 +2389,29 @@ public final class GlassTabBar {
                 }
             }
 
-            // Padding: a change nobody here made is Instagram's, and becomes the new starting point.
-            if (bar.getPaddingLeft() != lastLeft || bar.getPaddingRight() != lastRight
-                    || bar.getPaddingTop() != lastTop || bar.getPaddingBottom() != lastBottom) {
-                originalLeft = bar.getPaddingLeft();
-                originalRight = bar.getPaddingRight();
-                originalTop = bar.getPaddingTop();
-                originalBottom = bar.getPaddingBottom();
+            // Padding: a side that changed and nobody here changed is Instagram's, and becomes the new starting point
+            // for that side alone, as long as it isn't one this put on a bar before (Instagram handing back what it read
+            // off the bar), which would add this's own on top of itself.
+            boolean adopted = false;
+            int nowLeft = bar.getPaddingLeft();
+            int nowTop = bar.getPaddingTop();
+            int nowRight = bar.getPaddingRight();
+            int nowBottom = bar.getPaddingBottom();
+            if (nowLeft != lastLeft && !gavePadding(LEFT, nowLeft)) {
+                originalLeft = nowLeft;
+                adopted = true;
+            }
+            if (nowTop != lastTop && !gavePadding(TOP, nowTop)) {
+                originalTop = nowTop;
+                adopted = true;
+            }
+            if (nowRight != lastRight && !gavePadding(RIGHT, nowRight)) {
+                originalRight = nowRight;
+                adopted = true;
+            }
+            if (nowBottom != lastBottom && !gavePadding(BOTTOM, nowBottom)) {
+                originalBottom = nowBottom;
+                adopted = true;
             }
             int left = originalLeft + outer + dp(INNER_DP);
             int right = originalRight + outer + dp(INNER_DP);
@@ -2319,10 +2422,17 @@ public final class GlassTabBar {
                 bar.setPadding(left, above, right, under);
                 barReshaped = true;
             }
+            int gaveHeight = params != null && params.height > 0 ? params.height : -1;
+            if (adopted || left != lastLeft || right != lastRight || above != lastTop || under != lastBottom
+                    || gaveHeight != lastHeight) {
+                remember(new Shape(originalBarHeight, gaveHeight, new int[] {originalLeft, originalTop, originalRight, originalBottom},
+                        new int[] {left, above, right, under}));
+            }
             lastLeft = left;
             lastRight = right;
             lastTop = above;
             lastBottom = under;
+            lastHeight = gaveHeight;
 
             if (parent != null) {
                 // A view that was never found is searched for again every RESEARCH_MS, not every
@@ -2378,57 +2488,6 @@ public final class GlassTabBar {
                 }
             }
             arrangeTabs();
-            centreTabs();
-        }
-
-        /**
-         * Keeps the tabs of a floating pill on the pill's middle, by their translation only, so nothing is laid out again.
-         * The tabs are laid out inside the bar's padding and the pill is drawn from the bar's height less the room under
-         * it, so the two share a middle only while the bar's height and padding are the ones the pill was cut for. A bar
-         * Instagram laid out for other room (after a setting changed, as a screen opened) left the icons floating
-         * over the pill's top edge. Where the tabs sit further than {@link #CENTRE_SLACK_DP} from the pill's middle they
-         * are moved onto it, and put back where nothing is out of true. The shift is read from where the tabs are laid
-         * out, which a translation doesn't change, so it can't build on itself.
-         */
-        private void centreTabs() {
-            float shift = 0f;
-            if (floating && !HushgramPause.isPaused() && pill.pillBounds(centred)) {
-                float top = Float.MAX_VALUE;
-                float bottom = -Float.MAX_VALUE;
-                for (int i = 0; i < bar.getChildCount(); i++) {
-                    View tab = bar.getChildAt(i);
-                    if (tab.getVisibility() == View.GONE || tab.getHeight() <= 0) continue;
-                    top = Math.min(top, tab.getTop());
-                    bottom = Math.max(bottom, tab.getBottom());
-                }
-                if (bottom > top) {
-                    float off = (centred.top + centred.bottom - top - bottom) / 2f;
-                    if (Math.abs(off) > dp(CENTRE_SLACK_DP)) shift = Math.round(off);
-                }
-            }
-            if (shift == 0f) {
-                if (!lowered.isEmpty()) putTabsUp();
-                return;
-            }
-            for (int i = 0; i < bar.getChildCount(); i++) {
-                View tab = bar.getChildAt(i);
-                if (tab.getVisibility() == View.GONE) continue;
-                if (tab.getTranslationY() != shift) tab.setTranslationY(shift);
-                lowered.put(tab, shift);
-            }
-            if (!countedRecentred) {
-                countedRecentred = true;
-                HookStatus.counted(FamilyNames.GLASS_TAB_BAR, COUNT_TABS_RECENTRED);
-            }
-        }
-
-        /** Undoes {@link #centreTabs}, wherever nothing else changed the tab's translation since. */
-        private void putTabsUp() {
-            for (Map.Entry<View, Float> entry : new java.util.ArrayList<>(lowered.entrySet())) {
-                View tab = entry.getKey();
-                if (tab != null && tab.getTranslationY() == entry.getValue()) tab.setTranslationY(0f);
-            }
-            lowered.clear();
         }
 
         /**

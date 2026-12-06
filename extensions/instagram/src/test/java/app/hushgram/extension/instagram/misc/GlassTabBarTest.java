@@ -1624,45 +1624,60 @@ public class GlassTabBarTest {
     }
 
     /**
-     * A floating pill whose bar was laid out for more room under it than the pill is drawn for has its icons floating
-     * over the pill's top: the tabs are put back on the pill's middle, and left alone where they already share it.
+     * Switching account hands Instagram's tab bar on with the height and padding a glass gave it. A second glass on such
+     * a bar goes on from what Instagram gave it, and doesn't add its own on top: the tabs would sit squeezed in from the
+     * sides and sunk under the pill's top.
      */
     @Test
     @Config(sdk = 29, qualifiers = "en-rUS-w411dp-h891dp-xhdpi")
-    public void theTabsOfAFloatingPillAreKeptOnItsMiddle() throws Exception {
+    public void aSecondGlassOnABarAGlassShapedKeepsInstagramsOwnGeometry() throws Exception {
         try (GlassHost host = new GlassHost(Color.BLACK, true, GlassHeight.STANDARD, false, false)) {
             GlassTabBar.apply(host.activity);
             host.frame();
             host.frame();
-            Object glass = host.glass();
-            RectF pill = new RectF();
-            Object drawable = ReflectionHelpers.getField(glass, "pill");
-            assertTrue(ReflectionHelpers.callInstanceMethod(drawable, "pillBounds",
-                    ReflectionHelpers.ClassParameter.from(RectF.class, pill)));
-            for (int i = 0; i < host.bar.getChildCount(); i++) {
-                View tab = host.bar.getChildAt(i);
-                assertEquals("laid out as asked, a tab shares the pill's middle", pill.centerY(),
-                        (tab.getTop() + tab.getBottom()) / 2f + tab.getTranslationY(), host.dp(GlassTabBar.CENTRE_SLACK_DP));
-                assertEquals("and isn't moved", 0f, tab.getTranslationY(), 0f);
-            }
-            // Room the bar was laid out for that the pill isn't drawn for.
-            int extra = host.dp(30);
-            ReflectionHelpers.setField(glass, "originalBottom", (int) ReflectionHelpers.getField(glass, "originalBottom") + extra);
+            int left = host.bar.getPaddingLeft();
+            int top = host.bar.getPaddingTop();
+            int right = host.bar.getPaddingRight();
+            int bottom = host.bar.getPaddingBottom();
+            int height = host.bar.getLayoutParams().height;
+            // The first glass is let go of with the bar as it left it, as when its activity's bar is handed on.
+            ((java.util.Map<?, ?>) ReflectionHelpers.getStaticField(GlassTabBar.class, "applied")).clear();
+            GlassTabBar.apply(host.activity);
             host.frame();
             host.frame();
-            assertTrue(ReflectionHelpers.callInstanceMethod(drawable, "pillBounds",
-                    ReflectionHelpers.ClassParameter.from(RectF.class, pill)));
-            for (int i = 0; i < host.bar.getChildCount(); i++) {
-                View tab = host.bar.getChildAt(i);
-                assertEquals("a tab is put back on the pill's middle", pill.centerY(),
-                        (tab.getTop() + tab.getBottom()) / 2f + tab.getTranslationY(), 1.5f);
-            }
-            ReflectionHelpers.setField(glass, "originalBottom", (int) ReflectionHelpers.getField(glass, "originalBottom") - extra);
+            assertEquals(left, host.bar.getPaddingLeft());
+            assertEquals(top, host.bar.getPaddingTop());
+            assertEquals(right, host.bar.getPaddingRight());
+            assertEquals(bottom, host.bar.getPaddingBottom());
+            assertEquals(height, host.bar.getLayoutParams().height);
+        }
+    }
+
+    /**
+     * Instagram changing one side of the bar's padding is a change of its own to start from for that side alone: the
+     * other sides, which it only read off the bar, are not taken for Instagram's too, or the glass would add its own
+     * padding on top of itself.
+     */
+    @Test
+    @Config(sdk = 29, qualifiers = "en-rUS-w411dp-h891dp-xhdpi")
+    public void onlyTheSideInstagramChangedIsTakenForItsOwn() throws Exception {
+        try (GlassHost host = new GlassHost(Color.BLACK, true, GlassHeight.STANDARD, false, false)) {
+            GlassTabBar.apply(host.activity);
             host.frame();
             host.frame();
-            for (int i = 0; i < host.bar.getChildCount(); i++) {
-                assertEquals("and let go once nothing is out of true", 0f, host.bar.getChildAt(i).getTranslationY(), 0f);
-            }
+            int bottom = host.bar.getPaddingBottom();
+            int left = host.bar.getPaddingLeft();
+            int right = host.bar.getPaddingRight();
+            int top = host.bar.getPaddingTop();
+            int ten = Math.round(10 * host.activity.getResources().getDisplayMetrics().density);
+            // Instagram changes the bottom only, and reads the rest off the bar.
+            host.bar.setPadding(left, top, right, ten);
+            host.frame();
+            host.frame();
+            assertEquals("that side goes on from Instagram's", bottom + ten, host.bar.getPaddingBottom());
+            assertEquals("the others are not taken for Instagram's too", left, host.bar.getPaddingLeft());
+            assertEquals(right, host.bar.getPaddingRight());
+            assertEquals(top, host.bar.getPaddingTop());
         }
     }
 
