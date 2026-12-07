@@ -111,8 +111,10 @@ public final class GlassTopBar {
     }
 
     /**
-     * Gives a chat's header the same glass while [on] says so (#449). Never throws. Done once per
-     * header: the glass puts itself on and takes itself off by [on], whatever the header does.
+     * Gives a chat's header glass while [on] says so (#449): Instagram's band is taken off it and it draws nothing
+     * of its own, so the chat shows through, while what's behind it is recorded, blurred, for the round glass
+     * buttons on it to show ({@link #drawBehind}). Never throws. Done once per header: the glass puts itself on
+     * and takes itself off by [on], whatever the header does.
      */
     public static void glazeChat(@Nullable View header, BooleanSupplier on) {
         try {
@@ -254,6 +256,41 @@ public final class GlassTopBar {
         return found.toString();
     }
 
+    /**
+     * Draws what is behind the glass header holding [button], blurred, into [canvas], the button's own, and says
+     * whether it did. A chat's round glass buttons call it from their background, so they show the chat behind
+     * the header and not a band. False when no header over [button] has glass on now, or on a phone that can't
+     * draw it. Never throws.
+     */
+    public static boolean drawBehind(View button, Canvas canvas) {
+        try {
+            ViewParent up = button.getParent();
+            for (int depth = 0; depth < HOST_DEPTH && up instanceof View; depth++) {
+                View at = (View) up;
+                Drawable background = at.getBackground();
+                if (background instanceof Frost && ((Frost) background).glass.header == at) {
+                    return ((Frost) background).glass.drawBehind(canvas, button);
+                }
+                up = at.getParent();
+            }
+        } catch (Throwable failure) {
+            HookStatus.threw(FamilyNames.GLASS_CHAT, HOOK + " button", failure);
+        }
+        return false;
+    }
+
+    /** How many times a button asked for [header]'s backdrop behind it. Read by tests. */
+    static int behind(View header) {
+        Drawable background = header.getBackground();
+        return background instanceof Frost ? ((Frost) background).glass.behind : 0;
+    }
+
+    /** Whether [header]'s glass is clear, drawing nothing of its own. Read by tests. */
+    static boolean bare(View header) {
+        Drawable background = header.getBackground();
+        return background instanceof Frost && ((Frost) background).glass.bare;
+    }
+
     /** Whether [header]'s glass has its backdrop recorded. */
     static boolean recorded(View header) {
         Drawable background = header.getBackground();
@@ -335,6 +372,14 @@ public final class GlassTopBar {
         @Nullable private final GlassReach reach;
         /** Whether the hairline runs along the bottom: Home's header has it, a chat's runs on into the messages (#537). */
         final boolean lined;
+        /**
+         * Whether the header draws nothing of its own: a chat's header is clear, so what is behind it shows and the
+         * round glass buttons on it reflect that and not a dark band. Its backdrop is still recorded, for them.
+         */
+        final boolean bare;
+        /** How many times a button asked for the backdrop behind it, and whether that failed, for good. Read by tests. */
+        int behind;
+        private boolean behindBroke;
         /** For a message box, the id of the view drawing what's under it (#391). 0 for a header. */
         final int sourceId;
         /** Whether a message box's glass stays dark whatever the theme. */
@@ -377,6 +422,7 @@ public final class GlassTopBar {
             this.over = sourceId != 0 && !(header instanceof ViewGroup);
             boolean home = sourceId == 0 && FamilyNames.HOME_TOP_BAR.equals(family);
             this.lined = sourceId == 0 && !FamilyNames.GLASS_CHAT.equals(family);
+            this.bare = sourceId == 0 && FamilyNames.GLASS_CHAT.equals(family);
             this.frost = new Frost(this, header.getResources().getDisplayMetrics().density);
             this.reach = home ? new GlassReach() : null;
         }
@@ -700,6 +746,45 @@ public final class GlassTopBar {
         }
 
         /**
+         * Draws the blurred backdrop behind [button], a view in the header, into [canvas], which is the button's own,
+         * so the glass on the button shows what is behind it: the node is drawn where the header has it, which is
+         * where the button's origin sits in the header, taken back. Says whether it drew.
+         */
+        boolean drawBehind(Canvas canvas, View button) {
+            if (behindBroke || Build.VERSION.SDK_INT < Build.VERSION_CODES.S || !recorded || node == null
+                    || !canvas.isHardwareAccelerated()) return false;
+            float x = 0f;
+            float y = 0f;
+            for (View at = button; at != header; ) {
+                x += at.getX();
+                y += at.getY();
+                ViewParent up = at.getParent();
+                if (!(up instanceof View)) return false;
+                at = (View) up;
+                if (at != header) {
+                    x -= at.getScrollX();
+                    y -= at.getScrollY();
+                }
+            }
+            behind++;
+            int saved = canvas.save();
+            try {
+                canvas.translate(-x, -y);
+                canvas.translate(-nodePad, -nodePad - nodeAbove);
+                canvas.scale(DOWNSAMPLE, DOWNSAMPLE);
+                canvas.drawRenderNode(node);
+            } catch (Throwable failure) {
+                // A button's glass without it is only clearer: it isn't tried again for this header.
+                behindBroke = true;
+                HookStatus.threw(family, HOOK + " button", failure);
+                return false;
+            } finally {
+                canvas.restoreToCount(saved);
+            }
+            return true;
+        }
+
+        /**
          * Bends the blurred backdrop along [area]'s bottom edge as the glass tab bar's rim does (#513), in a band
          * the rim's share of half [across] deep, and says whether it drew. The lens's box runs [across] past the
          * other three edges, off the glass, so only the bottom one bends: the top is the screen's edge and the
@@ -782,6 +867,11 @@ public final class GlassTopBar {
             if (bounds.isEmpty()) return;
             if (glass.sourceId != 0) {
                 drawPill(canvas, bounds);
+                return;
+            }
+            if (glass.bare) {
+                // A chat's header: Instagram's own band is gone, and what's behind it shows through.
+                sheened = false;
                 return;
             }
             int base = glass.base;

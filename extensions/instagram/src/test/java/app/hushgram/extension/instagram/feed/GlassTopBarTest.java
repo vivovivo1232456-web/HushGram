@@ -337,6 +337,7 @@ public class GlassTopBarTest {
         assertEquals(Color.alpha(tint), Color.alpha(middle), 1);
         assertEquals(Color.red(tint), Color.red(middle), 2);
         assertNotEquals("the hairline", middle, bitmap.getPixel(50, 49));
+        assertFalse("Home's header is not clear", GlassTopBar.bare(header));
     }
 
     /** With the glass tab bar on, Home's header takes the pill's sheen, light at the top fading out (#513). */
@@ -362,22 +363,122 @@ public class GlassTopBarTest {
         assertFalse("paused, the tab bar's look rests", GlassTopBar.sheened(header));
     }
 
-    /** A chat's header takes the glass tab bar's look too, its sheen and its rim bend along the bottom (#391). */
+    /**
+     * A chat's header is clear: it draws no band of its own, no tint, sheen or rim bend, so the chat behind it
+     * shows and the round glass buttons on it reflect that. Its backdrop is still recorded, for them.
+     */
     @Test
     @GraphicsMode(GraphicsMode.Mode.NATIVE)
     @Config(sdk = 33)
-    public void aChatsHeaderTakesTheTabBarsLook() {
+    public void aChatsHeaderIsClearSoWhatIsBehindItShows() {
         Settings.GLASS_TAB_BAR.save(true);
         Settings.GLASS_TAB_BAR_REFRACT.save(true);
         GlassTopBar.glazeChat(header, () -> true);
         frame();
+        assertTrue("Instagram's own band is off the header", GlassTopBar.showing(header));
+        assertTrue(GlassTopBar.bare(header));
+        assertTrue("what is behind it is still recorded", GlassTopBar.recorded(header));
+
+        Bitmap bitmap = drawn(header.getBackground());
+        for (int y = 0; y < bitmap.getHeight(); y++) {
+            for (int x = 0; x < bitmap.getWidth(); x++) {
+                assertEquals("nothing drawn at " + x + "," + y, 0, Color.alpha(bitmap.getPixel(x, y)));
+            }
+        }
+        assertFalse(GlassTopBar.sheened(header));
+        drawnOnTheGpu(header);
+        assertEquals("no rim bend over the picture", 0, GlassTopBar.bends(header));
+    }
+
+    /** Home's header keeps its tint: only a chat's is clear. */
+    @Test
+    public void homesHeaderIsNotClear() {
+        Settings.SEE_THROUGH_HOME_TOP_BAR.save(true);
+        HomeTopBar.slidingViews(views);
+        frame();
         assertTrue(GlassTopBar.showing(header));
+        assertFalse(GlassTopBar.bare(header));
+    }
+
+    /**
+     * A button in a chat's header gets the blurred backdrop drawn behind it, where the header has it: two buttons
+     * a given way apart are given the backdrop that same way apart, the other way.
+     */
+    @Test
+    @GraphicsMode(GraphicsMode.Mode.NATIVE)
+    @Config(sdk = 33)
+    public void aButtonInAChatsHeaderIsGivenTheBackdropWhereItSits() {
+        View near = buttonAt(30, 20);
+        View far = buttonAt(70, 50);
+        layout();
+        GlassTopBar.glazeChat(header, () -> true);
+        frame();
         assertTrue(GlassTopBar.recorded(header));
 
-        drawn(header.getBackground());
-        assertTrue(GlassTopBar.sheened(header));
-        drawnOnTheGpu(header);
-        assertEquals(1, GlassTopBar.bends(header));
+        float[] atNear = backdropOrigin(near);
+        float[] atFar = backdropOrigin(far);
+        assertEquals("40 further along", -40f, atFar[0] - atNear[0], 0.01f);
+        assertEquals("30 further down", -30f, atFar[1] - atNear[1], 0.01f);
+        assertEquals(2, GlassTopBar.behind(header));
+        assertEquals("recorded at a quarter of its size, so drawn four times up", 4f, atNear[2], 0.01f);
+    }
+
+    /** Where the backdrop's origin lands in [button]'s own canvas, and how much it is scaled by, or NaNs when it isn't drawn. */
+    private static float[] backdropOrigin(View button) {
+        float[] at = {Float.NaN, Float.NaN, Float.NaN};
+        Canvas canvas = new Canvas(Bitmap.createBitmap(200, 100, Bitmap.Config.ARGB_8888)) {
+            @Override public boolean isHardwareAccelerated() {
+                return true;
+            }
+
+            @Override public void drawRenderNode(RenderNode node) {
+                float[] origin = {0f, 0f};
+                getMatrix().mapPoints(origin);
+                float[] one = {1f, 0f};
+                getMatrix().mapVectors(one);
+                at[0] = origin[0];
+                at[1] = origin[1];
+                at[2] = one[0];
+            }
+        };
+        assertTrue(GlassTopBar.drawBehind(button, canvas));
+        return at;
+    }
+
+    private View buttonAt(int left, int top) {
+        View button = new View(activity);
+        FrameLayout.LayoutParams params = new FrameLayout.LayoutParams(40, 40);
+        params.leftMargin = left;
+        params.topMargin = top;
+        header.addView(button, params);
+        return button;
+    }
+
+    /** No glass on the header over a button, or the glass switched off, and it is given nothing. */
+    @Test
+    @GraphicsMode(GraphicsMode.Mode.NATIVE)
+    @Config(sdk = 33)
+    public void aButtonIsGivenNothingWithoutAGlassHeaderOverIt() {
+        View button = buttonAt(30, 20);
+        layout();
+        Canvas canvas = new Canvas(Bitmap.createBitmap(200, 100, Bitmap.Config.ARGB_8888)) {
+            @Override public boolean isHardwareAccelerated() {
+                return true;
+            }
+
+            @Override public void drawRenderNode(RenderNode node) {
+                throw new AssertionError("nothing is behind this button");
+            }
+        };
+        assertFalse("no glass yet", GlassTopBar.drawBehind(button, canvas));
+
+        boolean[] on = {true};
+        GlassTopBar.glazeChat(header, () -> on[0]);
+        frame();
+        on[0] = false;
+        frame();
+        assertFalse("the glass has gone from the header", GlassTopBar.showing(header));
+        assertFalse(GlassTopBar.drawBehind(button, canvas));
     }
 
     /**

@@ -15,6 +15,8 @@ import android.app.Activity;
 import android.graphics.Bitmap;
 import android.graphics.Canvas;
 import android.graphics.Color;
+import android.graphics.Rect;
+import android.graphics.RenderNode;
 import android.graphics.drawable.ColorDrawable;
 import android.graphics.drawable.Drawable;
 import android.graphics.drawable.GradientDrawable;
@@ -495,6 +497,86 @@ public class GlassChatTest {
         frost.draw(new Canvas(bitmap));
 
         assertEquals("the bottom row is the glass, not a line", bitmap.getPixel(50, 20), bitmap.getPixel(50, 49));
+    }
+
+    /** A chat's header draws no band: what is behind it shows through, so the round glass buttons can reflect it. */
+    @Test
+    @GraphicsMode(GraphicsMode.Mode.NATIVE)
+    @Config(sdk = 33)
+    public void aChatsHeaderIsClearAndTheChatShowsThroughIt() {
+        Settings.GLASS_CHAT.save(true);
+        frame();
+        assertTrue("Instagram's black band is off the header", GlassTopBar.showing(header));
+
+        Bitmap bitmap = Bitmap.createBitmap(100, 50, Bitmap.Config.ARGB_8888);
+        Drawable frost = header.getBackground();
+        frost.setBounds(0, 0, 100, 50);
+        frost.draw(new Canvas(bitmap));
+
+        for (int y = 0; y < 50; y++) {
+            for (int x = 0; x < 100; x++) {
+                assertEquals("nothing drawn at " + x + "," + y, 0, Color.alpha(bitmap.getPixel(x, y)));
+            }
+        }
+    }
+
+    /**
+     * Each round button is given the header's blurred backdrop, behind its glass and inside its circle only, so
+     * it shows the chat behind it, not the dark band the header was.
+     */
+    @Test
+    @GraphicsMode(GraphicsMode.Mode.NATIVE)
+    @Config(sdk = 33)
+    public void aDiscShowsTheBlurredChatBehindTheHeaderInsideItsCircleOnly() {
+        Settings.GLASS_CHAT.save(true);
+        frame();
+        assertTrue(hasDisc(back));
+        assertTrue(hasDisc(call));
+
+        for (View button : new View[] {back, call, video}) {
+            Recording canvas = new Recording();
+            button.getBackground().setBounds(0, 0, button.getWidth(), button.getHeight());
+            button.getBackground().draw(canvas);
+            assertEquals("the backdrop is drawn once behind the glass", 1, canvas.nodes);
+            assertTrue("only inside the disc's circle: " + canvas.clip, canvas.clip.width() < 50 && canvas.clip.height() < 50);
+            assertTrue(canvas.clip.contains(button.getWidth() / 2, button.getHeight() / 2));
+        }
+    }
+
+    /** With the top bar's glass off the header is Instagram's, there's nothing behind it to show, and the discs draw none. */
+    @Test
+    @GraphicsMode(GraphicsMode.Mode.NATIVE)
+    @Config(sdk = 33)
+    public void aDiscShowsNoBackdropWhileTheTopBarsGlassIsOff() {
+        Settings.GLASS_CHAT.save(true);
+        Settings.GLASS_CHAT_TOP_BAR.save(false);
+        frame();
+        assertFalse(GlassTopBar.showing(header));
+        assertTrue(hasDisc(back));
+
+        Recording canvas = new Recording();
+        back.getBackground().setBounds(0, 0, back.getWidth(), back.getHeight());
+        back.getBackground().draw(canvas);
+        assertEquals(0, canvas.nodes);
+    }
+
+    /** A canvas that says it's the phone's, counting the render nodes drawn on it and the clip each was drawn in. */
+    private static final class Recording extends Canvas {
+        int nodes;
+        final Rect clip = new Rect();
+
+        Recording() {
+            super(Bitmap.createBitmap(300, 300, Bitmap.Config.ARGB_8888));
+        }
+
+        @Override public boolean isHardwareAccelerated() {
+            return true;
+        }
+
+        @Override public void drawRenderNode(RenderNode node) {
+            nodes++;
+            getClipBounds(clip);
+        }
     }
 
     /**

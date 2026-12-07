@@ -1380,6 +1380,102 @@ public class GlassTabBarTest {
     }
 
     /**
+     * An icon is measured where its image view draws it, inside the view's padding: a tab that is an image view with more
+     * room over the icon than under it has its icon below the view's middle, and a badge, an image that fills the tab or
+     * a hidden one is not the icon.
+     */
+    @Test
+    @Config(sdk = 29, qualifiers = "en-rUS-w411dp-h891dp-xhdpi")
+    public void anIconIsMeasuredWhereItsImageViewDrawsIt() throws Exception {
+        try (GlassHost host = new GlassHost(Color.BLACK, true, GlassHeight.STANDARD, false, false)) {
+            ImageView tab = new ImageView(host.activity);
+            tab.setScaleType(ImageView.ScaleType.CENTER);
+            tab.setImageDrawable(new android.graphics.drawable.BitmapDrawable(host.activity.getResources(),
+                    Bitmap.createBitmap(24, 24, Bitmap.Config.ARGB_8888)));
+            tab.setPadding(0, 20, 0, 8);
+            tab.layout(0, 40, 100, 140);
+            assertEquals("in the padded box: 20 + (100 - 28) / 2", 56f, GlassTabBar.iconMiddle(tab), 0.01f);
+            tab.setPadding(0, 14, 0, 14);
+            tab.layout(0, 40, 100, 141);
+            tab.requestLayout();
+            tab.layout(0, 40, 100, 140);
+            assertEquals("with the same room each side, in the middle", 50f, GlassTabBar.iconMiddle(tab), 1f);
+
+            FrameLayout holder = new FrameLayout(host.activity);
+            holder.layout(0, 0, 100, 100);
+            ImageView icon = new ImageView(host.activity);
+            icon.setScaleType(ImageView.ScaleType.CENTER);
+            icon.setImageDrawable(new android.graphics.drawable.BitmapDrawable(host.activity.getResources(),
+                    Bitmap.createBitmap(20, 20, Bitmap.Config.ARGB_8888)));
+            holder.addView(icon);
+            icon.layout(40, 50, 60, 70);
+            assertEquals("an icon in a tab: where the tab holds it", 60f, GlassTabBar.iconMiddle(holder), 0.01f);
+            ImageView capsule = new ImageView(host.activity);
+            capsule.setImageDrawable(new ColorDrawable(Color.GRAY));
+            holder.addView(capsule);
+            capsule.layout(0, 0, 100, 100);
+            assertEquals("an image that fills the tab is not an icon", 60f, GlassTabBar.iconMiddle(holder), 0.01f);
+            ImageView hidden = new ImageView(host.activity);
+            hidden.setScaleType(ImageView.ScaleType.CENTER);
+            hidden.setImageDrawable(new android.graphics.drawable.BitmapDrawable(host.activity.getResources(),
+                    Bitmap.createBitmap(10, 10, Bitmap.Config.ARGB_8888)));
+            holder.addView(hidden);
+            hidden.layout(40, 0, 50, 10);
+            hidden.setVisibility(View.GONE);
+            assertEquals("nor is a hidden one", 60f, GlassTabBar.iconMiddle(holder), 0.01f);
+            assertTrue("a tab with no picture has no icon", Float.isNaN(GlassTabBar.iconMiddle(new FrameLayout(host.activity))));
+        }
+        assertEquals("already in the middle", 0f, GlassTabBar.iconFit(100f, 40f, 60.4f, 2f), 0f);
+        assertEquals("below it, moved up", -9f, GlassTabBar.iconFit(100f, 40f, 69f, 2f), 0f);
+        assertEquals("above it, moved down", 6f, GlassTabBar.iconFit(100f, 40f, 54f, 2f), 0f);
+        assertEquals("a layout too far out is left alone", 0f, GlassTabBar.iconFit(100f, 40f, 140f, 2f), 0f);
+        assertEquals("no icon, no move", 0f, GlassTabBar.iconFit(100f, 40f, Float.NaN, 2f), 0f);
+    }
+
+    /**
+     * Under the liquid pill each tab is moved to put its icon in the pill's middle, whatever room Instagram's layout leaves
+     * over and under it (the bar it floats itself leaves more over, which sank the icons), and put back when the liquid
+     * look goes.
+     */
+    @Test
+    @GraphicsMode(GraphicsMode.Mode.NATIVE)
+    @Config(sdk = 29, qualifiers = "en-rUS-w411dp-h891dp-xhdpi")
+    public void theIconsOfTheTabsSitInTheMiddleOfTheLiquidPill() throws Exception {
+        GlassTabBar.animationsOnForTests = false;
+        try (GlassHost host = new GlassHost(Color.BLACK, true, GlassHeight.STANDARD, false, false)) {
+            Settings.GLASS_TAB_BAR_LIQUID.save(true);
+            assertTrue(host.bar.getChildAt(0).performClick());
+            GlassTabBar.apply(host.activity);
+            host.frame();
+            host.frame();
+            Object pill = host.bar.getBackground();
+            for (int i = 0; i < host.bar.getChildCount(); i++) {
+                ((ImageView) host.bar.getChildAt(i)).setScaleType(ImageView.ScaleType.CENTER);
+                host.bar.getChildAt(i).setPadding(host.dp(12), host.dp(14), host.dp(12), host.dp(6));
+            }
+            host.layout();
+            host.frame();
+            host.layout();
+            host.recordBackground();
+            RectF rect = new RectF(ReflectionHelpers.<RectF>getField(pill, "rect"));
+            for (int i = 0; i < host.bar.getChildCount(); i++) {
+                View tab = host.bar.getChildAt(i);
+                float icon = tab.getTop() + tab.getTranslationY() + GlassTabBar.iconMiddle(tab);
+                assertEquals("the icon of tab " + i + " is in the middle of the pill", rect.centerY(), icon, 1f);
+                assertTrue("the tab was moved up: " + tab.getTranslationY(), tab.getTranslationY() < -1f);
+            }
+
+            Settings.GLASS_TAB_BAR_LIQUID.save(false);
+            host.frame();
+            host.frame();
+            for (int i = 0; i < host.bar.getChildCount(); i++) {
+                assertEquals("without the liquid look the tabs are where Instagram has them", 0f,
+                        host.bar.getChildAt(i).getTranslationY(), 0f);
+            }
+        }
+    }
+
+    /**
      * A finger that lands on a tab far from the pill leans nothing, however far that is: the glass stretches only
      * once the finger is dragged along the bar, and by how far it goes, and settles when the finger comes back.
      */

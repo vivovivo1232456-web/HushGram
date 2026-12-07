@@ -50,10 +50,11 @@ import app.hushgram.extension.shared.diagnostics.HookStatus;
  * obfuscated name is written here: the header's back button, the row of buttons on its right and, to
  * be sure it's a chat, the chat's root. The buttons are looked for from that root outward, since 453 puts
  * the header beside the root and not in it, and the header is the view that holds both. {@link GlassTopBar}
- * gives it the blurred, tinted background, recording the views its parent draws before it. A chat that
- * lists its messages beside the header and not under it has nothing under the header to blur, so the
- * header shows its tint over the chat's own colour. Each button gets a disc behind it, over whatever
- * background it had, which the disc keeps and gives back.
+ * takes Instagram's band off it and records the views its parent draws before it, blurred, so the header
+ * itself is clear and the chat shows through. Each button gets a disc behind it, over whatever background
+ * it had, which the disc keeps and gives back, and the disc draws that blurred record inside its circle,
+ * so each button reflects the chat behind it as glass does. A chat that lists its messages beside the
+ * header and not under it has nothing under the header to blur, so the discs reflect the chat's own colour.
  *
  * <p>The chat's message bar takes the glass too, as a pill over Instagram's own (#391), blurring the messages
  * that scroll under it. With Glass reply box on stories, the Send message box on each story page the viewer
@@ -353,7 +354,7 @@ public final class GlassChat {
             rim.invalidateSelf();
             return;
         }
-        Disc disc = new Disc(night, density);
+        Disc disc = new Disc(night, density, button);
         Rim rim = new Rim(disc, now);
         button.setBackground(rim);
         discs.add(new WeakReference<>(button));
@@ -396,10 +397,17 @@ public final class GlassChat {
         private float shapedY = Float.NaN;
         private float shapedRadius = Float.NaN;
         private boolean shapedNight;
+        /** The button this disc is the background of, which the header's blurred backdrop is drawn behind. */
+        @Nullable private final WeakReference<View> button;
 
         Disc(boolean night, float density) {
+            this(night, density, null);
+        }
+
+        Disc(boolean night, float density, @Nullable View button) {
             this.night = night;
             this.density = density;
+            this.button = button == null ? null : new WeakReference<>(button);
             rim.setStyle(Paint.Style.STROKE);
             rim.setStrokeWidth(Math.max(1f, density * 0.8f));
         }
@@ -432,10 +440,30 @@ public final class GlassChat {
                 canvas.drawCircle(x, y + density / 2f, reach, shade);
                 canvas.restoreToCount(saved);
             }
+            reflect(canvas, x, y, radius);
             canvas.drawCircle(x, y, radius, body);
             if (!night) canvas.drawCircle(x, y, radius, inner);
             canvas.drawCircle(x, y, radius, glare);
             canvas.drawCircle(x, y, radius - rim.getStrokeWidth() / 2f, rim);
+        }
+
+        /**
+         * Draws the header's blurred backdrop inside the glass, so the disc shows what is behind it, as glass does,
+         * and not the dark band the header used to be. The header is clear while its glass is on (see
+         * {@link GlassTopBar}); with that off the header is Instagram's own and nothing is drawn here.
+         */
+        private void reflect(Canvas canvas, float x, float y, float radius) {
+            View on = button == null ? null : button.get();
+            if (on == null) return;
+            int saved = canvas.save();
+            try {
+                cut.rewind();
+                cut.addCircle(x, y, radius, Path.Direction.CW);
+                canvas.clipPath(cut);
+                GlassTopBar.drawBehind(on, canvas);
+            } finally {
+                canvas.restoreToCount(saved);
+            }
         }
 
         /**

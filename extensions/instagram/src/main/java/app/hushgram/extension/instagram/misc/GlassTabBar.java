@@ -48,6 +48,7 @@ import android.view.WindowInsets;
 import android.view.animation.AnimationUtils;
 import android.view.animation.DecelerateInterpolator;
 import android.widget.FrameLayout;
+import android.widget.ImageView;
 import android.widget.LinearLayout;
 
 import androidx.annotation.NonNull;
@@ -1897,6 +1898,8 @@ public final class GlassTabBar {
         /** The badge backgrounds whose ring this bar has made clear. */
         private final java.util.Set<Drawable> rings = java.util.Collections.newSetFromMap(new WeakHashMap<>());
         private final WeakHashMap<View, Float> shifted = new WeakHashMap<>();
+        /** The translation down the liquid look gave each tab to put its icon in the pill's middle, so only that is undone. */
+        private final WeakHashMap<View, Float> dropped = new WeakHashMap<>();
         private final WeakHashMap<View, Float> faded = new WeakHashMap<>();
         private final WeakHashMap<View, Boolean> tucked = new WeakHashMap<>();
         /** Where the liquid look puts the tabs, in the bar's pixels, as of the last frame: the pill holding them and Search's circle, empty without one. */
@@ -2158,7 +2161,7 @@ public final class GlassTabBar {
          */
         private void arrangeTabs() {
             if (!liquidNow() || !pill.pillBounds(whole)) {
-                if (!shifted.isEmpty() || !faded.isEmpty() || !tucked.isEmpty()) putTabsBack();
+                if (!shifted.isEmpty() || !faded.isEmpty() || !tucked.isEmpty() || !dropped.isEmpty()) putTabsBack();
                 return;
             }
             View search = searchTab();
@@ -2196,9 +2199,33 @@ public final class GlassTabBar {
                     }
                 }
                 place(tab, wanted - middle, alpha, tuck);
+                fitIcon(tab, whole.centerY());
             }
-            if (apart) place(search, circle.centerX() - (search.getLeft() + search.getRight()) / 2f, 1f, false);
+            if (apart) {
+                place(search, circle.centerX() - (search.getLeft() + search.getRight()) / 2f, 1f, false);
+                fitIcon(search, whole.centerY());
+            }
             order.clear();
+        }
+
+        /**
+         * Moves [tab] up or down to put its icon in the middle of the pill, at [middle]. Instagram's own bar can lay an
+         * icon out lower in its tab than the middle (the bar it floats itself puts more room over a tab's icon than
+         * under it), and the tab fills the pill, so the icon sat below the pill's middle. The icon is measured as it is
+         * laid out, wherever that puts it, rather than worked out from the bar's padding.
+         */
+        private void fitIcon(View tab, float middle) {
+            float fit = iconFit(middle, tab.getTop(), iconMiddle(tab), density);
+            Float had = dropped.get(tab);
+            if (fit == 0f) {
+                if (had != null) {
+                    dropped.remove(tab);
+                    if (tab.getTranslationY() == had) tab.setTranslationY(0f);
+                }
+                return;
+            }
+            if (tab.getTranslationY() != fit) tab.setTranslationY(fit);
+            dropped.put(tab, fit);
         }
 
         /** Gives [tab] the liquid look's [shift] and [alpha], and takes it out of a touch's reach when [tuck]. */
@@ -2227,6 +2254,11 @@ public final class GlassTabBar {
                 if (tab != null && tab.getTranslationX() == entry.getValue()) tab.setTranslationX(0f);
             }
             shifted.clear();
+            for (Map.Entry<View, Float> entry : new java.util.ArrayList<>(dropped.entrySet())) {
+                View tab = entry.getKey();
+                if (tab != null && tab.getTranslationY() == entry.getValue()) tab.setTranslationY(0f);
+            }
+            dropped.clear();
             for (Map.Entry<View, Float> entry : new java.util.ArrayList<>(faded.entrySet())) {
                 View tab = entry.getKey();
                 if (tab != null && tab.getAlpha() == entry.getValue()) tab.setAlpha(1f);
@@ -4770,6 +4802,71 @@ public final class GlassTabBar {
     static float leanGoal(float offset, float gain, float limit) {
         if (limit <= 0f) return 0f;
         return limit * (float) Math.tanh(gain * offset / limit);
+    }
+
+    /**
+     * The most, in dp, that a tab's icon is moved to the middle of the pill. An icon further off than that sits in a
+     * layout this doesn't understand, and is left where Instagram put it.
+     */
+    static final int ICON_FIT_MAX_DP = 20;
+
+    /**
+     * Where the middle of [tab]'s icon is, from the top of [tab], as Instagram laid it out and without any
+     * translation, or NaN when it shows none. An icon is the picture an image view draws, where it draws it: inside
+     * the view's own padding, so a tab that is itself an image view with more padding over the icon than under it
+     * is measured by where the icon is, not by where the view is. The badges that sit on a tab are left out, and so
+     * is an image that fills the tab (a capsule or a ripple, not an icon).
+     */
+    static float iconMiddle(View tab) {
+        float[] span = {Float.MAX_VALUE, -Float.MAX_VALUE};
+        spanOfIcons(tab, 0f, tab.getHeight() * 0.9f, span);
+        return span[0] > span[1] ? Float.NaN : (span[0] + span[1]) / 2f;
+    }
+
+    private static final RectF ICON_SCRATCH = new RectF();
+
+    private static void spanOfIcons(View view, float top, float tallest, float[] span) {
+        if (view.getVisibility() != View.VISIBLE || isBadge(view)) return;
+        if (view instanceof ViewGroup) {
+            ViewGroup group = (ViewGroup) view;
+            for (int i = 0; i < group.getChildCount(); i++) {
+                View child = group.getChildAt(i);
+                spanOfIcons(child, top + child.getTop() - group.getScrollY(), tallest, span);
+            }
+        } else if (view instanceof ImageView && view.getWidth() > 0 && view.getHeight() > 0 && view.getAlpha() > 0f) {
+            ImageView image = (ImageView) view;
+            Drawable drawn = image.getDrawable();
+            if (drawn == null) return;
+            // Where the picture is drawn: its bounds through the view's image matrix, inside the padding.
+            ICON_SCRATCH.set(drawn.getBounds());
+            image.getImageMatrix().mapRect(ICON_SCRATCH);
+            float inner = top + image.getPaddingTop();
+            float from = Math.max(inner + ICON_SCRATCH.top, inner);
+            float to = Math.min(inner + ICON_SCRATCH.bottom, top + image.getHeight() - image.getPaddingBottom());
+            if (!(to > from) || to - from > tallest) return;
+            span[0] = Math.min(span[0], from);
+            span[1] = Math.max(span[1], to);
+        }
+    }
+
+    private static boolean isBadge(View view) {
+        int id = view.getId();
+        if (id == View.NO_ID || id == 0) return false;
+        for (String name : BADGES) {
+            if (id == id(view.getContext(), name)) return true;
+        }
+        return false;
+    }
+
+    /**
+     * How far, in px, a tab is moved down to put its icon in the middle of the pill: [middle], the pill's, less where
+     * the icon is. 0 for a tab with no icon, one already within a pixel of it, and one past [ICON_FIT_MAX_DP].
+     */
+    static float iconFit(float middle, float tabTop, float iconMiddle, float density) {
+        if (Float.isNaN(iconMiddle)) return 0f;
+        float fit = middle - (tabTop + iconMiddle);
+        if (Math.abs(fit) < 1f || Math.abs(fit) > ICON_FIT_MAX_DP * density) return 0f;
+        return Math.round(fit);
     }
 
     /**
