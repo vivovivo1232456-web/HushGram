@@ -1661,7 +1661,7 @@ public class GlassTabBarTest {
     @Test
     @Config(sdk = 29, qualifiers = "en-rUS-w411dp-h891dp-xhdpi")
     public void onlyTheSideInstagramChangedIsTakenForItsOwn() throws Exception {
-        try (GlassHost host = new GlassHost(Color.BLACK, true, GlassHeight.STANDARD, false, false)) {
+        try (GlassHost host = new GlassHost(Color.BLACK, false, GlassHeight.STANDARD, false, false)) {
             GlassTabBar.apply(host.activity);
             host.frame();
             host.frame();
@@ -1706,11 +1706,11 @@ public class GlassTabBarTest {
         }
     }
 
-    /** A bar of Instagram's usual size and padding is built on as it is, with every pixel of its padding. */
+    /** A docked bar of Instagram's usual size and padding is built on as it is, with every pixel of its padding. */
     @Test
     @Config(sdk = 29, qualifiers = "en-rUS-w411dp-h891dp-xhdpi")
-    public void aBarOfTheUsualSizeKeepsItsOwnPadding() throws Exception {
-        try (GlassHost host = new GlassHost(Color.BLACK, true, GlassHeight.STANDARD, false, false)) {
+    public void aDockedBarOfTheUsualSizeKeepsItsOwnPadding() throws Exception {
+        try (GlassHost host = new GlassHost(Color.BLACK, false, GlassHeight.STANDARD, false, false)) {
             host.bar.setPadding(host.dp(4), host.dp(2), host.dp(4), host.dp(2));
             host.layout();
             GlassTabBar.apply(host.activity);
@@ -1720,6 +1720,27 @@ public class GlassTabBarTest {
             assertEquals(host.dp(4) + outer + host.dp(GlassTabBar.INNER_DP), host.bar.getPaddingLeft());
             assertEquals(host.dp(2) + host.dp(GlassTabBar.FIT_GAP_DP), host.bar.getPaddingTop());
             assertEquals("Instagram's own height", host.dp(52), host.bar.getLayoutParams().height);
+        }
+    }
+
+    /**
+     * Under a floating pill the tabs fill exactly the pill, whatever padding Instagram has on its bar, more over the
+     * tabs than under them or not: the icons sit in the pill's middle.
+     */
+    @Test
+    @Config(sdk = 29, qualifiers = "en-rUS-w411dp-h891dp-xhdpi")
+    public void underAFloatingPillTheTabsFillThePillWhateverPaddingInstagramHas() throws Exception {
+        try (GlassHost host = new GlassHost(Color.BLACK, true, GlassHeight.STANDARD, false, false)) {
+            host.bar.setPadding(host.dp(4), host.dp(10), host.dp(4), host.dp(3));
+            host.layout();
+            GlassTabBar.apply(host.activity);
+            host.frame();
+            host.frame();
+            assertEquals("as much over the tabs as under them",
+                    host.bar.getPaddingTop(), host.bar.getPaddingBottom());
+            assertEquals(host.dp(GlassTabBar.FIT_GAP_DP), host.bar.getPaddingTop());
+            int outer = GlassTabBar.outerPx(host.bar.getWidth(), host.density);
+            assertEquals(outer + host.dp(GlassTabBar.INNER_DP), host.bar.getPaddingLeft());
         }
     }
 

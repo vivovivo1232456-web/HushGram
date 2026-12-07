@@ -905,11 +905,11 @@ public final class GlassTabBar {
      */
     static final int FIT_GAP_DP = 1;
     /**
-     * The most of Instagram's own padding on a side of the bar that the glass builds on. The bar Instagram
+     * The most of Instagram's own padding on a side of the bar that a docked glass builds on. The bar Instagram
      * floats itself (an account it gives the newer look on its own, whatever the app's version) pads each
      * side by about 24 dp for its own pill, and the glass draws a pill of its own, so that padding added to
      * the glass's squeezed the tabs in from both sides. Beyond this a side's padding is taken for the bar's
-     * own float and left out; under a floating pill that goes for the top and bottom too.
+     * own float and left out. A floating pill builds on none of it: its tabs fill the pill.
      */
     static final int PADDING_KEPT_DP = 12;
     /**
@@ -2505,13 +2505,16 @@ public final class GlassTabBar {
                 originalBottom = nowBottom;
                 adopted = true;
             }
-            // Instagram's own padding counts up to a point: what's past it is the float of a bar Instagram
-            // floats itself, or the glass's own padding handed back, and the glass has its own pill and room.
-            int left = paddingKeptPx(originalLeft, density) + outer + dp(INNER_DP);
-            int right = paddingKeptPx(originalRight, density) + outer + dp(INNER_DP);
-            int above = (floating ? paddingKeptPx(originalTop, density) : originalTop) + gap();
-            int under = (floating ? paddingKeptPx(originalBottom, density) : originalBottom) + gap() + room;
+            // A floating pill is the whole of the bar's look, so the tabs fill exactly the pill: none of Instagram's
+            // own padding goes on top of it (a bar Instagram floats itself pads each side about 24 dp for a pill of
+            // its own, more under than over, which sank the icons below the pill's middle). A docked bar goes on from
+            // Instagram's padding, up to a point: past it is Instagram's float, or the glass's own padding handed back.
+            int left = (floating ? 0 : paddingKeptPx(originalLeft, density)) + outer + dp(INNER_DP);
+            int right = (floating ? 0 : paddingKeptPx(originalRight, density)) + outer + dp(INNER_DP);
+            int above = (floating ? 0 : originalTop) + gap();
+            int under = (floating ? 0 : originalBottom) + gap() + room;
             if (originalLeft != paddingKeptPx(originalLeft, density) || originalRight != paddingKeptPx(originalRight, density)
+                    || originalTop != paddingKeptPx(originalTop, density) || originalBottom != paddingKeptPx(originalBottom, density)
                     || originalBarHeight != barBasePx(originalBarHeight, floating, density)) {
                 if (!fatBarSaid) {
                     fatBarSaid = true;

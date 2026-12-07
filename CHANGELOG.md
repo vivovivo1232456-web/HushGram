@@ -23,7 +23,7 @@ Every HushGram release, newest first.
 
 ### Bug Fixes
 
-* On an account Instagram floats the tab bar for, the glass tab bar's tabs are no longer squeezed in from both sides under a pill that's too tall, and a reel no longer stops with a black band over the pill. Instagram's own padding and height for that bar were added on top of the glass's own.
+* On an account Instagram floats the tab bar for, the glass tab bar's tabs are no longer squeezed in from both sides under a pill that's too tall, and a reel no longer stops with a black band over the pill. Instagram's own padding and height for that bar were added on top of the glass's own. A floating pill's icons sit in its middle, not a little low.
 * `Copy link` in the share sheet uses your `Sharing domain` again. The copied link had its tracking bits removed but still pointed at instagram.com. Reported in #667.
 * In light mode the strips above and below a story, from a profile too, are black instead of white, so the clock and navigation buttons show again. `Ambient light in stories` glows on black there too. Reported in #666.
 * With `Accent color` and `Icons in the accent color` on, the tab bar icons keep the picked color on Reels and after you leave it. They turned white on Reels and stayed white back on Home. Reported in #663.
