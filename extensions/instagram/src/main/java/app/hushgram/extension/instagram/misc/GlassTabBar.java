@@ -251,6 +251,46 @@ public final class GlassTabBar {
         return liftReels(root, bar, id, wanted, given, seen, 0);
     }
 
+    /** How far above the pill a viewer ends in the window, [barTop] less its bottom: 0 or less where it reaches the pill. */
+    static int bandAbove(int barTop, int viewerBottom) {
+        return barTop - viewerBottom;
+    }
+
+    /**
+     * Takes up to [band] off the bottom margins of the views between [viewer] and [stop], the nearest to
+     * the viewer first, and returns how much came off. A [stop] that isn't above [viewer] leaves
+     * everything as it is, so nothing past the bar's own container is ever touched. The viewer's own
+     * margin is not one of them.
+     */
+    static int closeBandAbove(View viewer, View stop, int band) {
+        if (band <= 0) return 0;
+        java.util.ArrayList<View> between = new java.util.ArrayList<>();
+        android.view.ViewParent parent = viewer.getParent();
+        boolean reached = false;
+        while (parent instanceof View) {
+            View view = (View) parent;
+            if (view == stop) {
+                reached = true;
+                break;
+            }
+            between.add(view);
+            parent = view.getParent();
+        }
+        if (!reached) return 0;
+        int taken = 0;
+        for (View view : between) {
+            if (taken >= band) break;
+            if (!(view.getLayoutParams() instanceof ViewGroup.MarginLayoutParams)) continue;
+            ViewGroup.MarginLayoutParams margins = (ViewGroup.MarginLayoutParams) view.getLayoutParams();
+            int off = Math.min(Math.max(0, margins.bottomMargin), band - taken);
+            if (off <= 0) continue;
+            margins.bottomMargin -= off;
+            view.setLayoutParams(margins);
+            taken += off;
+        }
+        return taken;
+    }
+
     /**
      * Whether the Reels viewers keep the pill's slot under them: while [bar] shows, sliding away or not
      * (#170), or with the Reels tab ([reelsTab]) selected, where Instagram hides the bar for a paused reel
@@ -865,6 +905,24 @@ public final class GlassTabBar {
      */
     static final int FIT_GAP_DP = 1;
     /**
+     * The most of Instagram's own padding on a side of the bar that the glass builds on. The bar Instagram
+     * floats itself (an account it gives the newer look on its own, whatever the app's version) pads each
+     * side by about 24 dp for its own pill, and the glass draws a pill of its own, so that padding added to
+     * the glass's squeezed the tabs in from both sides. Beyond this a side's padding is taken for the bar's
+     * own float and left out; under a floating pill that goes for the top and bottom too.
+     */
+    static final int PADDING_KEPT_DP = 12;
+    /**
+     * The tallest the bar is taken to be when the pill is sized from it. Instagram's own bar is about 54 dp;
+     * the one it floats itself comes about 24 dp taller, its float included, which made the pill that much
+     * taller. Only a floating pill is sized this way, the screens still match Instagram's own height.
+     */
+    static final int BAR_BASE_MAX_DP = 56;
+    /** How far a Reels viewer may stop above a floating pill, in dp, before the space left over it is called a band. */
+    static final int BAND_DP = 16;
+    /** How many looks in a row see the same band before it is closed, so a viewer on its way is never taken for one. */
+    static final int BAND_LOOKS = 2;
+    /**
      * Where the glass's blur slider starts (#391). Light enough that a post's thin white icons under the
      * pill still read as soft shapes. The 18 dp it started on before smeared them into a flat tint (#289).
      */
@@ -1079,6 +1137,9 @@ public final class GlassTabBar {
         }
     }
 
+    /** Whether the debug line about a tab bar outside a FrameLayout was written. */
+    private static boolean parentSaid;
+
     static void apply(Activity activity) {
         try {
             if (!Utils.settingsReady()) return;
@@ -1089,7 +1150,15 @@ public final class GlassTabBar {
                 return;
             }
             View found = find(activity.getWindow().getDecorView(), TAB_BAR);
-            if (!(found instanceof ViewGroup) || !(found.getParent() instanceof FrameLayout)) return;
+            if (!(found instanceof ViewGroup)) return;
+            if (!(found.getParent() instanceof FrameLayout)) {
+                if (!parentSaid) {
+                    parentSaid = true;
+                    final String where = found.getParent() == null ? "nothing" : found.getParent().getClass().getName();
+                    Logger.printDebug(() -> "Glass tab bar: the tab bar sits in " + where + ", not a FrameLayout, so it keeps Instagram's look");
+                }
+                return;
+            }
             if (applied.containsKey(found)) {
                 WeakReference<Glass> held = applied.get(found);
                 Glass known = held == null ? null : held.get();
@@ -1444,6 +1513,25 @@ public final class GlassTabBar {
     }
 
     /**
+     * The height a floating pill is sized from: Instagram's bar, but never more than {@link #BAR_BASE_MAX_DP}
+     * (the bar Instagram floats itself is taller by its own float, which the pill makes for itself). A pill
+     * that doesn't float keeps Instagram's height as it is.
+     */
+    static int barBasePx(int originalPx, boolean floating, float density) {
+        if (!floating || originalPx <= 0) return originalPx;
+        return Math.min(originalPx, Math.round(BAR_BASE_MAX_DP * density));
+    }
+
+    /**
+     * The part of Instagram's own padding on one side that the glass builds on: all of it up to
+     * {@link #PADDING_KEPT_DP}, and none of what's past that, which is Instagram's float or a padding
+     * the glass put on the bar itself that came back as Instagram's.
+     */
+    static int paddingKeptPx(int originalPx, float density) {
+        return originalPx > Math.round(PADDING_KEPT_DP * density) ? 0 : originalPx;
+    }
+
+    /**
      * How much higher a floating pill sits, with the bar that much taller so the pill and its tabs keep
      * their size: [lift]'s dp, or 0 for a pill that doesn't float or no choice read.
      */
@@ -1738,6 +1826,10 @@ public final class GlassTabBar {
         /** Instagram's touch strip for the seek bar, found once: Instagram keeps one and moves it between reels. */
         @Nullable private WeakReference<View> stripRef;
         private long reelsLookedAt = Long.MIN_VALUE / 2;
+        /** Whether the debug line about a bigger bar than Instagram's usual one was written for this bar. */
+        private boolean fatBarSaid;
+        /** How many looks in a row saw a band over the pill ({@link #closeTheBand}). */
+        private int bandLooks;
         /** The margin the last look gave the Reels viewers, or -1 before the first. */
         private int reelsWanted = -1;
         /** Whether the last look kept the pill's slot under the Reels viewers ({@link #reelsKeepTheSlot}). */
@@ -2381,7 +2473,7 @@ public final class GlassTabBar {
             ViewGroup.LayoutParams params = bar.getLayoutParams();
             if (params != null && params.height > 0) {
                 if (originalBarHeight < 0) originalBarHeight = params.height;
-                int wanted = barHeightPx(height, originalBarHeight, density) + room;
+                int wanted = barHeightPx(height, barBasePx(originalBarHeight, floating, density), density) + room;
                 if (params.height != wanted) {
                     params.height = wanted;
                     bar.setLayoutParams(params);
@@ -2413,10 +2505,21 @@ public final class GlassTabBar {
                 originalBottom = nowBottom;
                 adopted = true;
             }
-            int left = originalLeft + outer + dp(INNER_DP);
-            int right = originalRight + outer + dp(INNER_DP);
-            int above = originalTop + gap();
-            int under = originalBottom + gap() + room;
+            // Instagram's own padding counts up to a point: what's past it is the float of a bar Instagram
+            // floats itself, or the glass's own padding handed back, and the glass has its own pill and room.
+            int left = paddingKeptPx(originalLeft, density) + outer + dp(INNER_DP);
+            int right = paddingKeptPx(originalRight, density) + outer + dp(INNER_DP);
+            int above = (floating ? paddingKeptPx(originalTop, density) : originalTop) + gap();
+            int under = (floating ? paddingKeptPx(originalBottom, density) : originalBottom) + gap() + room;
+            if (originalLeft != paddingKeptPx(originalLeft, density) || originalRight != paddingKeptPx(originalRight, density)
+                    || originalBarHeight != barBasePx(originalBarHeight, floating, density)) {
+                if (!fatBarSaid) {
+                    fatBarSaid = true;
+                    Logger.printDebug(() -> "Glass tab bar: Instagram's bar is bigger than its usual one, padding "
+                            + originalLeft + "," + originalTop + "," + originalRight + "," + originalBottom + " height "
+                            + originalBarHeight + ", the pill is sized from the usual one");
+                }
+            }
             if (left != bar.getPaddingLeft() || right != bar.getPaddingRight()
                     || above != bar.getPaddingTop() || under != bar.getPaddingBottom()) {
                 bar.setPadding(left, above, right, under);
@@ -2506,7 +2609,7 @@ public final class GlassTabBar {
         private void keepReelsAboveTheSlot(View holder, long now) {
             if (originalBarHeight <= 0) return;
             boolean keep = reelsKeepTheSlot(bar, id(holder.getContext(), REELS_TAB));
-            int slot = reelsMargin(barHeightPx(height, originalBarHeight, density) + lift);
+            int slot = reelsMargin(barHeightPx(height, barBasePx(originalBarHeight, floating, density), density) + lift);
             boolean behind = reelsRunBehind(Settings.GLASS_TAB_BAR_REELS_BEHIND.get(),
                     Settings.GLASS_TAB_BAR_REELS_HIDE.get());
             int wanted = reelsViewerMargin(keep, behind, slot);
@@ -2530,6 +2633,65 @@ public final class GlassTabBar {
                 HookStatus.counted(FamilyNames.GLASS_TAB_BAR, COUNT_REELS_LIFTED);
                 movedForReels("lifted the Reels viewer", moved, wanted);
             }
+            if (keep && !behind && moved == 0) {
+                if (closeTheBand(holder, wanted) > 0) reelsMoved = true;
+            } else {
+                bandLooks = 0;
+            }
+        }
+
+        /**
+         * Closes the band a Reels viewer leaves over the pill. The viewer is given the pill's slot as its
+         * margin and ends where the pill starts, so a viewer that ends well above the pill has a margin on it
+         * that isn't the slot's: Instagram's own on a bar it floats itself, which no rule here knew by its
+         * size. It's found by measuring where the viewer and the bar are in the window, never by a size,
+         * and only when the same band is seen by two looks in a row with no sheet, chat or story over it.
+         * What's over the viewer comes off the views around it first, nearest first, and then the viewer's
+         * own margin when that isn't the one this gave. Returns how much was taken off.
+         */
+        private int closeTheBand(View holder, int slotMargin) {
+            if (viewers.isEmpty() || holder.isLayoutRequested() || !bar.isShown() || bar.getHeight() <= 0
+                    || holder.getWidth() <= 0 || underASheet() || overAStory() || overAChat()) {
+                bandLooks = 0;
+                return 0;
+            }
+            holder.getLocationInWindow(viewerAt);
+            int barTop = viewerAt[1] + bar.getTop();
+            int windowLeft = viewerAt[0];
+            int windowRight = windowLeft + holder.getWidth();
+            View found = null;
+            int worst = 0;
+            for (View viewer : viewers) {
+                if (!viewer.isShown() || viewer.getWidth() <= 0 || viewer.getHeight() <= 0) continue;
+                viewer.getLocationInWindow(viewerAt);
+                if (viewerAt[0] >= windowRight || viewerAt[0] + viewer.getWidth() <= windowLeft) continue;
+                int band = bandAbove(barTop, viewerAt[1] + viewer.getHeight());
+                if (band > worst) {
+                    worst = band;
+                    found = viewer;
+                }
+            }
+            if (found == null || worst < dp(BAND_DP)) {
+                bandLooks = 0;
+                return 0;
+            }
+            if (++bandLooks < BAND_LOOKS) return 0;
+            bandLooks = 0;
+            int taken = closeBandAbove(found, holder, worst);
+            if (taken < worst && found.getLayoutParams() instanceof ViewGroup.MarginLayoutParams) {
+                ViewGroup.MarginLayoutParams own = (ViewGroup.MarginLayoutParams) found.getLayoutParams();
+                Integer ours = lifted.get(found);
+                if (own.bottomMargin > slotMargin && (ours == null || ours != own.bottomMargin)) {
+                    taken += Math.min(own.bottomMargin - slotMargin, worst - taken);
+                    own.bottomMargin = slotMargin;
+                    found.setLayoutParams(own);
+                    if (slotMargin != 0) lifted.put(found, slotMargin);
+                }
+            }
+            final int band = worst;
+            final int closed = taken;
+            Logger.printDebug(() -> "Glass tab bar: a Reels viewer ended " + band + " px over the pill, " + closed + " px closed");
+            return taken;
         }
 
         /**

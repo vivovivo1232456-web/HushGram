@@ -1682,6 +1682,101 @@ public class GlassTabBarTest {
     }
 
     /**
+     * An account Instagram floats the bar for itself pads the bar by about 24 dp on each side and makes it about 24 dp
+     * taller. The glass has a pill of its own, so none of that goes on top of its own: the tabs keep the room they have
+     * on any other bar, and the pill is as tall as it is on any other.
+     */
+    @Test
+    @Config(sdk = 29, qualifiers = "en-rUS-w411dp-h891dp-xhdpi")
+    public void aBarInstagramFloatsItselfDoesNotAddItsFloatToTheGlass() throws Exception {
+        try (GlassHost host = new GlassHost(Color.BLACK, true, GlassHeight.STANDARD, false, false)) {
+            host.bar.setPadding(host.dp(24), host.dp(14), host.dp(24), host.dp(14));
+            host.bar.getLayoutParams().height = host.dp(78);
+            host.layout();
+            GlassTabBar.apply(host.activity);
+            host.frame();
+            host.frame();
+            int outer = GlassTabBar.outerPx(host.bar.getWidth(), host.density);
+            assertEquals("the tabs keep the room they have on any bar", outer + host.dp(GlassTabBar.INNER_DP), host.bar.getPaddingLeft());
+            assertEquals(outer + host.dp(GlassTabBar.INNER_DP), host.bar.getPaddingRight());
+            assertEquals(host.dp(GlassTabBar.FIT_GAP_DP), host.bar.getPaddingTop());
+            assertEquals(host.dp(GlassTabBar.FIT_GAP_DP), host.bar.getPaddingBottom());
+            assertEquals("the pill is as tall as on Instagram's own bar", host.dp(GlassTabBar.BAR_BASE_MAX_DP),
+                    host.bar.getLayoutParams().height);
+        }
+    }
+
+    /** A bar of Instagram's usual size and padding is built on as it is, with every pixel of its padding. */
+    @Test
+    @Config(sdk = 29, qualifiers = "en-rUS-w411dp-h891dp-xhdpi")
+    public void aBarOfTheUsualSizeKeepsItsOwnPadding() throws Exception {
+        try (GlassHost host = new GlassHost(Color.BLACK, true, GlassHeight.STANDARD, false, false)) {
+            host.bar.setPadding(host.dp(4), host.dp(2), host.dp(4), host.dp(2));
+            host.layout();
+            GlassTabBar.apply(host.activity);
+            host.frame();
+            host.frame();
+            int outer = GlassTabBar.outerPx(host.bar.getWidth(), host.density);
+            assertEquals(host.dp(4) + outer + host.dp(GlassTabBar.INNER_DP), host.bar.getPaddingLeft());
+            assertEquals(host.dp(2) + host.dp(GlassTabBar.FIT_GAP_DP), host.bar.getPaddingTop());
+            assertEquals("Instagram's own height", host.dp(52), host.bar.getLayoutParams().height);
+        }
+    }
+
+    @Test
+    public void onlyAPaddingPastTheUsualOneIsLeftOut() {
+        float density = 3f;
+        assertEquals(0, GlassTabBar.paddingKeptPx(0, density));
+        assertEquals(Math.round(12 * density), GlassTabBar.paddingKeptPx(Math.round(12 * density), density));
+        assertEquals("a float's padding", 0, GlassTabBar.paddingKeptPx(Math.round(24 * density), density));
+        assertEquals("the glass's own padding handed back", 0, GlassTabBar.paddingKeptPx(75, density));
+    }
+
+    @Test
+    public void aFloatingPillIsSizedFromAtMostTheUsualBar() {
+        float density = 3f;
+        int usual = Math.round(54 * density);
+        assertEquals(usual, GlassTabBar.barBasePx(usual, true, density));
+        assertEquals(Math.round(GlassTabBar.BAR_BASE_MAX_DP * density), GlassTabBar.barBasePx(Math.round(78 * density), true, density));
+        assertEquals("a docked bar is as it is", Math.round(78 * density), GlassTabBar.barBasePx(Math.round(78 * density), false, density));
+        assertEquals("no height read", -1, GlassTabBar.barBasePx(-1, true, density));
+    }
+
+    /**
+     * A Reels viewer that ends well above the pill has a margin over it that isn't the slot's. What's on the views
+     * around it comes off, the nearest first, and never more than the band, and never past the bar's own container.
+     */
+    @Test
+    @Config(sdk = 29, qualifiers = "en-rUS-w411dp-h891dp-xhdpi")
+    public void aBandOverTheViewerIsTakenOffTheViewsAroundItNearestFirst() {
+        Activity activity = Robolectric.buildActivity(Activity.class).setup().get();
+        FrameLayout holder = new FrameLayout(activity);
+        FrameLayout outerPage = new FrameLayout(activity);
+        FrameLayout innerPage = new FrameLayout(activity);
+        View viewer = new View(activity);
+        FrameLayout.LayoutParams outerMargins = new FrameLayout.LayoutParams(-1, -1);
+        outerMargins.bottomMargin = 100;
+        FrameLayout.LayoutParams innerMargins = new FrameLayout.LayoutParams(-1, -1);
+        innerMargins.bottomMargin = 60;
+        FrameLayout.LayoutParams viewerMargins = new FrameLayout.LayoutParams(-1, -1);
+        viewerMargins.bottomMargin = 40;
+        holder.addView(outerPage, outerMargins);
+        outerPage.addView(innerPage, innerMargins);
+        innerPage.addView(viewer, viewerMargins);
+        assertEquals("the nearest first, then the next", 120, GlassTabBar.closeBandAbove(viewer, holder, 120));
+        assertEquals("the nearest view's margin goes first", 0, innerMargins.bottomMargin);
+        assertEquals(40, outerMargins.bottomMargin);
+        assertEquals("the viewer's own margin is left alone", 40, viewerMargins.bottomMargin);
+        assertEquals("only what is there", 40, GlassTabBar.closeBandAbove(viewer, holder, 500));
+        assertEquals(0, outerMargins.bottomMargin);
+        assertEquals("a container that isn't above it is never walked past", 0,
+                GlassTabBar.closeBandAbove(viewer, new FrameLayout(activity), 50));
+        assertEquals("no band, no change", 0, GlassTabBar.closeBandAbove(viewer, holder, 0));
+        assertEquals(40, GlassTabBar.bandAbove(300, 260));
+        assertEquals("a viewer that reaches the pill has none", -10, GlassTabBar.bandAbove(300, 310));
+    }
+
+    /**
      * #65: the compact row keeps the tab you're on, in a circle at the pill's start, and Search in its circle. The
      * other tabs fade and take no touches, the middle shows what's behind, and a slide can't start there. Grown
      * back, every tab is where it was. With Search open there's nothing to shrink to.
