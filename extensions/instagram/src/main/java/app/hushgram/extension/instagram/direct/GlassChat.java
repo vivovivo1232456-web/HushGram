@@ -10,11 +10,13 @@ import android.content.Context;
 import android.content.res.Configuration;
 import android.graphics.Canvas;
 import android.graphics.ColorFilter;
-import android.graphics.LinearGradient;
 import android.graphics.Paint;
+import android.graphics.Path;
 import android.graphics.PixelFormat;
+import android.graphics.RadialGradient;
 import android.graphics.Rect;
 import android.graphics.Shader;
+import android.graphics.SweepGradient;
 import android.graphics.drawable.Drawable;
 import android.graphics.drawable.LayerDrawable;
 import android.os.Bundle;
@@ -91,25 +93,35 @@ public final class GlassChat {
     /** The disc's diameter, in dp, at most: a button's touch area can be larger than the circle drawn on it. */
     static final int DISC_DP = 44;
     /**
-     * The disc's glass on a dark screen and on a light one (#537, #542), the liquid tab bar's look: a light fill
-     * over the header's blur, frosted white on a light screen, and a sheen down from its top.
+     * The disc's glass on a dark screen and on a light one (#537, #542), the liquid tab bar's look: a body that is
+     * nearly clear in the middle and thickens toward the edge, as the edge of a lens does, not a flat fill over the
+     * header's blur. White at these opacities, at the middle, 55% of the way out, 88-90% and at the edge.
      */
-    static final int FILL_DARK = 0x1fffffff;
-    static final int FILL_LIGHT = 0x8cffffff;
-    static final int SHEEN_DARK = 0x2effffff;
-    static final int SHEEN_LIGHT = 0x73ffffff;
+    static final int[] BODY_DARK = {0x09ffffff, 0x0dffffff, 0x1cffffff, 0x30ffffff};
+    static final int[] BODY_LIGHT = {0x14ffffff, 0x1cffffff, 0x3dffffff, 0x6bffffff};
+    /** Light glass is thicker toward its bottom right, where it takes a little of the light off: black at its edge. */
+    static final int INNER_SHADE_LIGHT = 0x0d000000;
+    /** The glare near the top, a soft light that fades out before the middle, not a sheen over the top half. */
+    static final int GLARE_DARK = 0x1fffffff;
+    static final int GLARE_LIGHT = 0x38ffffff;
     /**
-     * The rim, lit where the light falls at the top left, faint across the sides and lit again, less, at the
-     * bottom right, the way the light runs round the edge of a glass bead.
+     * The rim, a thin line lit where the light falls at the top left and again, less, at the bottom right, and
+     * left to fade out round the sides and the top, the way the light runs round the edge of a glass bead: no ring.
+     * [RIM_BACK_LIGHT] is a soft shade on light glass, where white would not show.
      */
-    static final int RIM_LIT_DARK = 0xb3ffffff;
-    static final int RIM_FAINT_DARK = 0x14ffffff;
-    static final int RIM_BACK_DARK = 0x59ffffff;
-    static final int RIM_LIT_LIGHT = 0xffffffff;
-    static final int RIM_FAINT_LIGHT = 0x1a000000;
-    static final int RIM_BACK_LIGHT = 0x29000000;
+    static final int RIM_LIT_DARK = 0xd9ffffff;
+    static final int RIM_MID_DARK = 0x55ffffff;
+    static final int RIM_BACK_DARK = 0x70ffffff;
+    static final int RIM_FAINT_DARK = 0x0cffffff;
+    static final int RIM_LIT_LIGHT = 0xf2ffffff;
+    static final int RIM_MID_LIGHT = 0x80ffffff;
+    static final int RIM_BACK_LIGHT = 0x38000000;
+    static final int RIM_BACK_MID_LIGHT = 0x20000000;
+    static final int RIM_FAINT_LIGHT = 0x12ffffff;
+    /** Where round the rim, as a share of a turn from the right, clockwise, each of its colours is. */
+    private static final float[] RIM_AT = {0f, 0.07f, 0.125f, 0.18f, 0.27f, 0.5f, 0.55f, 0.625f, 0.70f, 0.78f, 1f};
     /** The soft shadow under light glass, which has little to stand out against, as the tab bar's has. */
-    static final int SHADE_LIGHT = 0x1f000000;
+    static final int SHADE_LIGHT = 0x26000000;
 
     private static boolean registered;
     private static WeakReference<Activity> watched = new WeakReference<>(null);
@@ -364,17 +376,21 @@ public final class GlassChat {
     }
 
     /**
-     * The disc: a round piece of glass as wide as the button up to {@link #DISC_DP}, over the header's blur. A
-     * light fill, a sheen down from the top and a rim lit at the top left and the bottom right, with a soft
-     * shadow under it on a light screen.
+     * The disc: a round piece of glass as wide as the button up to {@link #DISC_DP}, over the header's blur. Its body
+     * is nearly clear in the middle and thickens toward the edge, a glare near the top fades out before the middle,
+     * and a thin rim is lit at the top left and the bottom right and fades round the sides, with a soft shadow under
+     * it on a light screen. Nothing is drawn all the way round it, so it has no border.
      */
     static final class Disc extends Drawable {
         boolean night;
         private final float density;
-        private final Paint fill = new Paint(Paint.ANTI_ALIAS_FLAG);
-        private final Paint sheen = new Paint(Paint.ANTI_ALIAS_FLAG);
-        private final Paint rim = new Paint(Paint.ANTI_ALIAS_FLAG);
         private final Paint shade = new Paint(Paint.ANTI_ALIAS_FLAG);
+        private final Paint body = new Paint(Paint.ANTI_ALIAS_FLAG);
+        private final Paint inner = new Paint(Paint.ANTI_ALIAS_FLAG);
+        private final Paint glare = new Paint(Paint.ANTI_ALIAS_FLAG);
+        private final Paint rim = new Paint(Paint.ANTI_ALIAS_FLAG);
+        /** The glass's outline, which the shadow is cut round. */
+        private final Path cut = new Path();
         /** Where the gradients were last made for, so a still disc doesn't make them every frame. */
         private float shapedX = Float.NaN;
         private float shapedY = Float.NaN;
@@ -385,8 +401,7 @@ public final class GlassChat {
             this.night = night;
             this.density = density;
             rim.setStyle(Paint.Style.STROKE);
-            rim.setStrokeWidth(Math.max(1f, density));
-            shade.setColor(SHADE_LIGHT);
+            rim.setStrokeWidth(Math.max(1f, density * 0.8f));
         }
 
         /** The diameter drawn in [bounds], its shadow included. */
@@ -401,34 +416,61 @@ public final class GlassChat {
             float x = bounds.exactCenterX();
             float y = bounds.exactCenterY();
             float radius = diameter(bounds) / 2f;
+            float reach = radius - density / 2f;
             if (!night) {
                 // The shadow sits a little low and the glass a little in from it, so both stay in the button.
-                canvas.drawCircle(x, y + density / 2f, radius - density / 2f, shade);
                 radius -= density;
             }
             if (radius <= 0f) return;
-            shape(x, y, radius);
-            fill.setColor(night ? FILL_DARK : FILL_LIGHT);
-            canvas.drawCircle(x, y, radius, fill);
-            canvas.drawCircle(x, y, radius, sheen);
+            shape(x, y, radius, reach);
+            if (!night) {
+                // The glass is nearly clear in the middle, so the shadow is only where the glass is not.
+                int saved = canvas.save();
+                cut.rewind();
+                cut.addCircle(x, y, radius, Path.Direction.CW);
+                canvas.clipOutPath(cut);
+                canvas.drawCircle(x, y + density / 2f, reach, shade);
+                canvas.restoreToCount(saved);
+            }
+            canvas.drawCircle(x, y, radius, body);
+            if (!night) canvas.drawCircle(x, y, radius, inner);
+            canvas.drawCircle(x, y, radius, glare);
             canvas.drawCircle(x, y, radius - rim.getStrokeWidth() / 2f, rim);
         }
 
-        /** Makes the sheen's and the rim's gradients again when the disc moved, changed size or changed shade. */
-        private void shape(float x, float y, float radius) {
+        /**
+         * Makes the gradients again when the disc moved, changed size or changed shade. The shadow's is [reach] wide:
+         * full at the glass's bottom edge, which it is a dp lower than, and fading out from there, so it has no edge
+         * of its own.
+         */
+        private void shape(float x, float y, float radius, float reach) {
             if (x == shapedX && y == shapedY && radius == shapedRadius && night == shapedNight) return;
             shapedX = x;
             shapedY = y;
             shapedRadius = radius;
             shapedNight = night;
-            sheen.setShader(new LinearGradient(0f, y - radius, 0f, y + radius * 0.2f,
-                    night ? SHEEN_DARK : SHEEN_LIGHT, 0x00ffffff, Shader.TileMode.CLAMP));
-            float corner = radius * 0.7071f;
+            if (!night && reach > 0f) {
+                float solid = Math.max(0f, (reach - density) / reach);
+                shade.setShader(new RadialGradient(x, y + density / 2f, reach,
+                        new int[] {SHADE_LIGHT, SHADE_LIGHT, 0x00000000}, new float[] {0f, solid, 1f},
+                        Shader.TileMode.CLAMP));
+            }
+            body.setShader(new RadialGradient(x, y, radius, night ? BODY_DARK : BODY_LIGHT,
+                    new float[] {0f, 0.55f, 0.9f, 1f}, Shader.TileMode.CLAMP));
+            // Light glass takes a little of the light off at the bottom right, its edge there. A circle whose centre
+            // is up and to the left, so the shade lies further from it, down to the right.
+            float away = radius * 0.18f;
+            inner.setShader(new RadialGradient(x - away, y - away, radius * 1.18f,
+                    new int[] {0x00000000, 0x00000000, INNER_SHADE_LIGHT}, new float[] {0f, 0.7f, 1f},
+                    Shader.TileMode.CLAMP));
+            glare.setShader(new RadialGradient(x, y - radius * 0.6f, radius * 0.8f,
+                    night ? GLARE_DARK : GLARE_LIGHT, 0x00ffffff, Shader.TileMode.CLAMP));
             int[] colors = night
-                    ? new int[] {RIM_LIT_DARK, RIM_FAINT_DARK, RIM_FAINT_DARK, RIM_BACK_DARK}
-                    : new int[] {RIM_LIT_LIGHT, RIM_FAINT_LIGHT, RIM_FAINT_LIGHT, RIM_BACK_LIGHT};
-            rim.setShader(new LinearGradient(x - corner, y - corner, x + corner, y + corner,
-                    colors, new float[] {0f, 0.4f, 0.6f, 1f}, Shader.TileMode.CLAMP));
+                    ? new int[] {RIM_FAINT_DARK, RIM_MID_DARK, RIM_BACK_DARK, RIM_MID_DARK, RIM_FAINT_DARK,
+                            RIM_FAINT_DARK, RIM_MID_DARK, RIM_LIT_DARK, RIM_MID_DARK, RIM_FAINT_DARK, RIM_FAINT_DARK}
+                    : new int[] {RIM_FAINT_LIGHT, RIM_BACK_MID_LIGHT, RIM_BACK_LIGHT, RIM_BACK_MID_LIGHT, RIM_FAINT_LIGHT,
+                            RIM_FAINT_LIGHT, RIM_MID_LIGHT, RIM_LIT_LIGHT, RIM_MID_LIGHT, RIM_FAINT_LIGHT, RIM_FAINT_LIGHT};
+            rim.setShader(new SweepGradient(x, y, colors, RIM_AT));
         }
 
         @Override public void setAlpha(int alpha) { }

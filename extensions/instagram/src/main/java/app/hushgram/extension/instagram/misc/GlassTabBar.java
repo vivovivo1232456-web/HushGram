@@ -1786,6 +1786,8 @@ public final class GlassTabBar {
         private boolean stripWatched;
         /** Where a sliding finger holds the capsule's middle, in the bar's pixels, or NaN while none does. */
         private float dragX = Float.NaN;
+        /** Where the slide under way began, in the bar's pixels, or NaN while there is none: the glass leans from here. */
+        private float dragFrom = Float.NaN;
         /** Where a finger is down on the pill, in the bar's own pixels, and whether one is: the glass lights up under it. */
         private float touchX, touchY;
         private boolean touching;
@@ -2237,6 +2239,9 @@ public final class GlassTabBar {
         }
 
         @Override public void follow(float x) {
+            // The glass leans with how far the finger goes from where the slide began, not with where it is.
+            if (Float.isNaN(x)) dragFrom = Float.NaN;
+            else if (Float.isNaN(dragX) || Float.isNaN(dragFrom)) dragFrom = x;
             dragX = x;
             // A slide is a touch like any other, so the wait to hide the bar on Reels starts over.
             if (scrollHide != null) scrollHide.arm();
@@ -3334,8 +3339,11 @@ public final class GlassTabBar {
                 boolean held = !Float.isNaN(dragX);
                 float want = 0f;
                 if (active && held) {
+                    // How far the finger has gone since the slide began, not where it is: a finger that just landed, on
+                    // any tab, leans nothing, and the glass stretches only as the finger is dragged along.
                     leanLimit = leanLimitPx(outer, density);
-                    want = leanGoal(dragX - rect.centerX(), LEAN_GAIN, leanLimit);
+                    float from = Float.isNaN(dragFrom) ? dragX : dragFrom;
+                    want = leanGoal(leanTravel(dragX - from, density * LEAN_DEAD_DP), LEAN_GAIN, leanLimit);
                 }
                 if (!active) {
                     lean = 0f;
@@ -3387,7 +3395,17 @@ public final class GlassTabBar {
                 // Light glass has nothing under it to stand out against, so it gets a soft shadow.
                 float lit = lightShare(mix);
                 if (lit > 0.01f) shadow(canvas, rect, radius, lit);
-                boolean blurred = blurWanted && !tries.resting(SystemClock.uptimeMillis()) && drawBackdrop(canvas);
+                boolean blurred = false;
+                if (blurWanted && !tries.resting(SystemClock.uptimeMillis())) {
+                    // The backdrop is recorded wider than the pill, for a stretched end ({@link #LEAN_REACH_DP}), so it
+                    // is cut to the pill here.
+                    int saved = canvas.save();
+                    shapes.rewind();
+                    shapes.addRoundRect(rect, radius, radius, Path.Direction.CW);
+                    canvas.clipPath(shapes);
+                    blurred = drawBackdrop(canvas);
+                    canvas.restoreToCount(saved);
+                }
                 // The standard pill's rim bends too, round its own corners (#391). Paused, it's the plain pill.
                 if (blurred && refract && !HushgramPause.isPaused()) paintRim(canvas, rect, radius);
                 fill.setColor(fillNow(blurred, mix));
@@ -3423,7 +3441,6 @@ public final class GlassTabBar {
                 boolean apart = liquidShapes(rect, search);
                 shrunkHolder(holder, bar.getLayoutDirection() == View.LAYOUT_DIRECTION_RTL, compact, shrunk);
                 float round = shrunk.height() / 2f;
-                underlay(canvas);
                 long now = AnimationUtils.currentAnimationTimeMillis();
                 float mix = shadeMix(now);
                 stepGlow(now);
@@ -3434,6 +3451,8 @@ public final class GlassTabBar {
                 // go with it, as the icons on an iPhone's bar do ({@link #carryLean}).
                 stepLean(now, compact <= 0f);
                 carryLean(rect);
+                // What is behind the glass is drawn once the bar's lean is known, so it holds still under it.
+                underlay(canvas);
                 float lit = lightShare(mix);
                 if (lit > 0.01f) {
                     shadow(canvas, shrunk, round, lit);
@@ -3493,6 +3512,17 @@ public final class GlassTabBar {
              * over it ({@link #glow}, #487), and nothing round a floating pill.
              */
             private void underlay(@NonNull Canvas canvas) {
+                // What is round the pill is behind the glass, so it stays where it is on the screen while the bar leans.
+                int saved = canvas.save();
+                try {
+                    holdStill(canvas);
+                    underlayStill(canvas);
+                } finally {
+                    canvas.restoreToCount(saved);
+                }
+            }
+
+            private void underlayStill(@NonNull Canvas canvas) {
                 // The content stops above the bar, so something has to fill round the pill. A floating
                 // pill has the screens running on behind it, all but Reels, which stop above its slot: the
                 // reel runs on there, blurred, where it would be black.
@@ -3840,6 +3870,7 @@ public final class GlassTabBar {
                 RenderNode clear = clearNode;
                 made.energy(layerOn ? layerEnergy : 0f);
                 made.look(density, isDark(base), base);
+                holdStill(made);
                 if (made.paint(canvas, clear != null ? clear : node, nodeLeft, nodeTop, DOWNSAMPLE, bar.getWidth(), bar.getHeight(), capsule, corner)) {
                     // Clear glass takes no tint of the pill's: it shows what is behind it.
                     if (clear == null) {
@@ -4076,6 +4107,7 @@ public final class GlassTabBar {
                     searchRim = new GlassLens(true);
                     circleRim = searchRim;
                 }
+                holdStill(searchRim);
                 searchRim.paint(canvas, node, nodeLeft, nodeTop, DOWNSAMPLE, bar.getWidth(), bar.getHeight(), circle,
                         circle.height() / 2f);
             }
@@ -4088,6 +4120,7 @@ public final class GlassTabBar {
                     pillRim = new GlassLens(true);
                     rimLens = pillRim;
                 }
+                holdStill(pillRim);
                 pillRim.paint(canvas, node, nodeLeft, nodeTop, DOWNSAMPLE, bar.getWidth(), bar.getHeight(), box, corner);
             }
 
@@ -4156,11 +4189,38 @@ public final class GlassTabBar {
                 RenderNode backdrop = node;
                 if (backdrop == null || !recorded) return false;
                 canvas.save();
+                holdStill(canvas);
                 canvas.translate(nodeLeft, nodeTop);
                 canvas.scale(DOWNSAMPLE, DOWNSAMPLE);
                 canvas.drawRenderNode(backdrop);
                 canvas.restore();
                 return true;
+            }
+
+            /**
+             * Draws on in [canvas] as if the bar were not carried by the glass's lean, so what is drawn there stays where
+             * it is on the screen while the bar leans over it. The glass is the bar's background, and the bar is stretched
+             * and moved as the finger pulls on it ({@link #carryLean}): what is behind glass is not carried with it, so what
+             * the glass shows of what is behind it is drawn through this, the screen's own place for it. The caller
+             * saves and restores.
+             */
+            private void holdStill(Canvas canvas) {
+                float scale = bar.getScaleX();
+                float shift = bar.getTranslationX();
+                if (!(scale > 0f) || (scale == 1f && shift == 0f)) return;
+                canvas.translate(stillShift(bar.getPivotX(), scale, shift), 0f);
+                canvas.scale(1f / scale, 1f);
+            }
+
+            /** Tells [made] where the bar's lean puts the screen, so it draws the backdrop where it is on the screen. */
+            private void holdStill(GlassLens made) {
+                float scale = bar.getScaleX();
+                float shift = bar.getTranslationX();
+                if (!(scale > 0f) || (scale == 1f && shift == 0f)) {
+                    made.still(0f, 1f);
+                    return;
+                }
+                made.still(stillShift(bar.getPivotX(), scale, shift), 1f / scale);
             }
 
             private long lastRecorded;
@@ -4416,7 +4476,10 @@ public final class GlassTabBar {
                     int blurDp = Settings.GLASS_TAB_BAR_BLUR_RADIUS.get();
                     float pad = GlassBlur.radiusPx(blurDp, density);
                     float radius = cornerPx(corners, false, area.height(), density);
-                    float wide = area.width() + 2 * pad;
+                    // The pill's stretched end reaches past the pill, so the backdrop does too, to the sides: it is
+                    // drawn still on the screen while the bar leans, and the end the lean pushes out has glass behind it.
+                    float reach = density * LEAN_REACH_DP;
+                    float wide = area.width() + 2 * (pad + reach);
                     float tall = area.height() + 2 * pad;
                     int width = Math.max(1, (int) Math.ceil(wide * scale));
                     int height = Math.max(1, (int) Math.ceil(tall * scale));
@@ -4443,16 +4506,17 @@ public final class GlassTabBar {
                         backdrop.setPosition(0, 0, width, height);
                         Outline outline = new Outline();
                         float inner = pad * scale;
+                        // The outline is the pill's, wider by the reach on each side for the end a lean pushes out.
                         outline.setRoundRect(Math.round(inner), Math.round(inner), Math.round(width - inner),
                                 Math.round(height - inner), radius * scale);
                         backdrop.setOutline(outline);
                         nodeWidth = width;
                         nodeHeight = height;
                     }
-                    nodeLeft = area.left - pad;
+                    nodeLeft = area.left - pad - reach;
                     nodeTop = area.top - pad;
 
-                    float x0 = bar.getLeft() + area.left - pad;
+                    float x0 = bar.getLeft() + area.left - pad - reach;
                     float top = backdropSource(source, floating, scale, x0, bar.getTop(), bar.getY() + area.top, pad, tall);
                     RenderNode content = contentNode;
                     if (content == null) {
@@ -4655,8 +4719,19 @@ public final class GlassTabBar {
      * it settles. The most it leans, in dp, is this, and never more than the room the bar leaves at its sides.
      */
     static final float LEAN_MAX_DP = 8f;
-    /** How much of the finger's distance from the pill's middle the glass leans by, before it is held to the most. */
+    /**
+     * How much of the finger's distance from where the slide began the glass leans by, before it is held to the
+     * most. The glass leans with how far the finger has gone along the bar, never with where on the bar it is: a
+     * finger that lands anywhere and has not moved leans nothing.
+     */
     static final float LEAN_GAIN = 0.06f;
+    /** How far, in dp, the finger has to go from where the slide began before the glass starts to lean at all. */
+    static final float LEAN_DEAD_DP = 4f;
+    /**
+     * How far, in dp, past the pill's ends the blurred backdrop is recorded, for the end the lean pushes out and a
+     * spring that rings a little past it, so the pill's stretched end has glass behind it as well.
+     */
+    static final float LEAN_REACH_DP = 12f;
     /** The share of the lean the pill's end toward the finger moves by, and the end away from it: the rest stretches it. */
     static final float LEAN_NEAR = 1f;
     static final float LEAN_FAR = 0.3f;
@@ -4695,6 +4770,33 @@ public final class GlassTabBar {
     static float leanGoal(float offset, float gain, float limit) {
         if (limit <= 0f) return 0f;
         return limit * (float) Math.tanh(gain * offset / limit);
+    }
+
+    /**
+     * How far a finger that has gone [moved] px along the bar from where its slide began counts toward the lean
+     * (positive toward the right): what it has gone past the dead zone of [dead] px, and none of it within.
+     */
+    static float leanTravel(float moved, float dead) {
+        float past = Math.abs(moved) - Math.max(0f, dead);
+        if (!(past > 0f)) return 0f;
+        return moved < 0f ? -past : past;
+    }
+
+    /**
+     * Where [x], a point on the screen, sits on a bar that is stretched by [scale] about [pivot] and moved by [shift],
+     * as the glass leans it: the place on the bar that is drawn at [x] once the bar is carried. What the glass shows
+     * of what's behind it is drawn there, so it stays where it is on the screen while the bar, and the glass with it,
+     * leans over it.
+     */
+    static float stillX(float x, float pivot, float scale, float shift) {
+        if (!(scale > 0f)) return x;
+        return stillShift(pivot, scale, shift) + x / scale;
+    }
+
+    /** What {@link #stillX} adds to a point on the screen, after it is divided by the bar's scale. */
+    static float stillShift(float pivot, float scale, float shift) {
+        if (!(scale > 0f)) return 0f;
+        return pivot * (1f - 1f / scale) - shift / scale;
     }
 
     /** The most the glass leans, in px, in a bar whose pill is kept [outer] px clear of its sides: half the room there. */

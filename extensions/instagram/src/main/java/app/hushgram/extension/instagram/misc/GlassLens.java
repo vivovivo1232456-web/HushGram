@@ -228,6 +228,19 @@ public final class GlassLens {
         lookBlue = (base & 0xff) / 255f;
     }
 
+    /**
+     * Where the backdrop is drawn along the bar's width, as the bar's lean carries it: the bar is stretched and moved,
+     * so what is behind the glass is drawn [shift] px over and [stretch] times as wide, to stay where it is on the
+     * screen ({@link GlassTabBar#stillShift}). 0 and 1 for a bar that is not carried.
+     */
+    void still(float shift, float stretch) {
+        stillShift = shift;
+        stillStretch = stretch;
+    }
+
+    private float stillShift;
+    private float stillStretch = 1f;
+
     /** How much the lens is moving, from 0 at rest to 1 at speed, which the edge lens bends and smears by. */
     void energy(float moving) {
         edgeEnergy = Math.max(0f, Math.min(1f, moving));
@@ -293,6 +306,8 @@ public final class GlassLens {
             layer.setRenderEffect(RenderEffect.createRuntimeShaderEffect(lens, "content"));
             Canvas recording = layer.beginRecording(width, height);
             try {
+                recording.translate(stillShift, 0f);
+                recording.scale(stillStretch, 1f);
                 recording.translate(nodeLeft, nodeTop);
                 recording.scale(downsample, downsample);
                 recording.drawRenderNode(backdrop);

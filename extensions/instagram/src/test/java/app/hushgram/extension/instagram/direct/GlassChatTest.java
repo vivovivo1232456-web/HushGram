@@ -499,8 +499,8 @@ public class GlassChatTest {
 
     /**
      * The discs are glass like the tab bar's (#537, #542), not flat grey: on a dark screen the rim is lit at
-     * the top left and again, less, at the bottom right, and a sheen runs down from the top. 44 dp at a
-     * density of 3 is 132 px across, a radius of 66 round (75, 75), with a rim 3 px wide just inside it.
+     * the top left and again, less, at the bottom right, and a glare lies near the top. 44 dp at a density of 3
+     * is 132 px across, a radius of 66 round (75, 75), with a rim 2.4 px wide just inside it.
      */
     @Test
     @GraphicsMode(GraphicsMode.Mode.NATIVE)
@@ -520,8 +520,53 @@ public class GlassChatTest {
         assertTrue("lit again at the bottom right: " + bottomRight + " against " + topRight, bottomRight > topRight + 20);
         int high = Color.red(bitmap.getPixel(75, 30));
         int low = Color.red(bitmap.getPixel(75, 110));
-        assertTrue("the sheen at the top: " + high + " against " + low, high > low + 15);
+        assertTrue("the glare at the top: " + high + " against " + low, high > low + 15);
         assertEquals("nothing past the disc", Color.BLACK, bitmap.getPixel(2, 2));
+    }
+
+    /**
+     * The rim is not a border all the way round (a disc with one looked like plastic): the light lies on it at the
+     * top left and fades out well before the sides, so at the left and at the top it is far dimmer than where it is lit.
+     */
+    @Test
+    @GraphicsMode(GraphicsMode.Mode.NATIVE)
+    @Config(sdk = 33)
+    public void aDiscsRimFadesOutRoundTheSidesInsteadOfRunningAllTheWayRound() {
+        Bitmap bitmap = Bitmap.createBitmap(150, 150, Bitmap.Config.ARGB_8888);
+        Canvas canvas = new Canvas(bitmap);
+        canvas.drawColor(Color.BLACK);
+        GlassChat.Disc disc = new GlassChat.Disc(true, 3f);
+        disc.setBounds(0, 0, 150, 150);
+        disc.draw(canvas);
+
+        int lit = Color.red(bitmap.getPixel(29, 29));
+        int left = Color.red(bitmap.getPixel(10, 75));
+        int top = Color.red(bitmap.getPixel(75, 10));
+        int right = Color.red(bitmap.getPixel(140, 75));
+        assertTrue("faint at the left: " + left + " against " + lit, left < lit - 100);
+        assertTrue("faint at the top: " + top + " against " + lit, top < lit - 80);
+        assertTrue("faint at the right: " + right + " against " + lit, right < lit - 100);
+    }
+
+    /**
+     * The glass is nearly clear in the middle and thickens toward its edge, as a lens does, instead of one flat fill
+     * over the whole disc: on a dark header the middle is barely lighter than the header, the edge clearly lighter.
+     */
+    @Test
+    @GraphicsMode(GraphicsMode.Mode.NATIVE)
+    @Config(sdk = 33)
+    public void aDiscIsNearlyClearInTheMiddleAndThickerAtItsEdge() {
+        Bitmap bitmap = Bitmap.createBitmap(150, 150, Bitmap.Config.ARGB_8888);
+        Canvas canvas = new Canvas(bitmap);
+        canvas.drawColor(Color.BLACK);
+        GlassChat.Disc disc = new GlassChat.Disc(true, 3f);
+        disc.setBounds(0, 0, 150, 150);
+        disc.draw(canvas);
+
+        int middle = Color.red(bitmap.getPixel(75, 85));
+        int edge = Color.red(bitmap.getPixel(138, 90));
+        assertTrue("barely lighter in the middle: " + middle, middle < 30);
+        assertTrue("thicker at the edge: " + edge + " against " + middle, edge > middle + 15);
     }
 
     /** On a light screen the glass is frosted white over the header, with a soft shadow just under it. */

@@ -1334,6 +1334,152 @@ public class GlassTabBarTest {
         }
     }
 
+    /**
+     * The glass leans with how far the finger has gone along the bar since its slide began, not with where it is: within a
+     * small dead zone it leans nothing, and past it by what is left, toward the way the finger went.
+     */
+    @Test
+    public void theGlassLeansOnlyByHowFarTheFingerHasGoneAlongTheBar() {
+        float dead = GlassTabBar.LEAN_DEAD_DP * 2.75f;
+        assertEquals("a finger that has not moved", 0f, GlassTabBar.leanTravel(0f, dead), 0f);
+        assertEquals("not within the dead zone", 0f, GlassTabBar.leanTravel(dead - 1f, dead), 0f);
+        assertEquals("nor at its edge", 0f, GlassTabBar.leanTravel(-dead, dead), 0f);
+        assertEquals("past it, what is left", 30f - dead, GlassTabBar.leanTravel(30f, dead), 0.0001f);
+        assertEquals("the other way too", -(30f - dead), GlassTabBar.leanTravel(-30f, dead), 0.0001f);
+        assertEquals("no dead zone", 5f, GlassTabBar.leanTravel(5f, 0f), 0f);
+        assertEquals("a dead zone below nothing is none", 5f, GlassTabBar.leanTravel(5f, -3f), 0f);
+        assertEquals("no finger, no travel", 0f, GlassTabBar.leanTravel(Float.NaN, dead), 0f);
+        float limit = 8f * 2.75f;
+        assertTrue("a finger that moved some leans the glass some",
+                GlassTabBar.leanGoal(GlassTabBar.leanTravel(120f, dead), GlassTabBar.LEAN_GAIN, limit) > 1f);
+        assertTrue("and one that went farther, more", GlassTabBar.leanGoal(GlassTabBar.leanTravel(400f, dead),
+                GlassTabBar.LEAN_GAIN, limit) > GlassTabBar.leanGoal(GlassTabBar.leanTravel(120f, dead), GlassTabBar.LEAN_GAIN, limit));
+    }
+
+    /**
+     * What is behind the glass is drawn where the screen has it while the bar is stretched and moved: drawn at
+     * {@link GlassTabBar#stillX} on the bar, it comes out where it would be with the bar not carried.
+     */
+    @Test
+    public void whatIsBehindTheGlassIsDrawnWhereTheScreenHasItWhateverTheBarsLean() {
+        for (float pivot : new float[] {0f, 50f, 540f, 950f}) {
+            for (float scale : new float[] {1f, 1.017f, 1.06f, 0.97f}) {
+                for (float shift : new float[] {-20f, 0f, 7f, 24f}) {
+                    for (float x : new float[] {0f, 120f, 540f, 1080f}) {
+                        float onBar = GlassTabBar.stillX(x, pivot, scale, shift);
+                        float onScreen = pivot + (onBar - pivot) * scale + shift;
+                        assertEquals("a point at " + x + " (" + pivot + ", " + scale + ", " + shift + ")", x, onScreen, 0.01f);
+                        assertEquals("the shift and the scale make the same", x / scale + GlassTabBar.stillShift(pivot, scale, shift),
+                                onBar, 0.01f);
+                    }
+                }
+            }
+        }
+        assertEquals("a bar not carried draws as it is", 321f, GlassTabBar.stillX(321f, 500f, 1f, 0f), 0f);
+        assertEquals("a bar with no width leaves it be", 321f, GlassTabBar.stillX(321f, 500f, 0f, 9f), 0f);
+    }
+
+    /**
+     * A finger that lands on a tab far from the pill leans nothing, however far that is: the glass stretches only
+     * once the finger is dragged along the bar, and by how far it goes, and settles when the finger comes back.
+     */
+    @Test
+    @GraphicsMode(GraphicsMode.Mode.NATIVE)
+    @Config(sdk = 29, qualifiers = "en-rUS-w411dp-h891dp-xhdpi")
+    public void aFingerThatLandsFarFromThePillAndHasNotMovedDoesNotStretchTheBar() throws Exception {
+        GlassTabBar.animationsOnForTests = false;
+        try (GlassHost host = new GlassHost(Color.BLACK, true, GlassHeight.STANDARD, false, false)) {
+            Settings.GLASS_TAB_BAR_LIQUID.save(true);
+            assertTrue(host.bar.getChildAt(0).performClick());
+            GlassTabBar.apply(host.activity);
+            host.frame();
+            host.frame();
+            Object glass = host.glass();
+            Object pill = host.bar.getBackground();
+            host.recordBackground();
+            RectF rect = new RectF(ReflectionHelpers.<RectF>getField(pill, "rect"));
+            float landed = rect.right - 4f;
+            assertTrue("a finger far from the pill's middle", landed - rect.centerX() > 100f);
+
+            follow(glass, landed);
+            long now = 10_000L;
+            for (int i = 0; i < 60; i++) step(pill, now += 16L);
+            assertEquals("held still, it leans nothing", 0f, ReflectionHelpers.<Float>getField(pill, "lean"), 0f);
+            host.recordBackground();
+            assertEquals("and the bar is not stretched", 1f, host.bar.getScaleX(), 0f);
+            assertEquals("or moved", 0f, host.bar.getTranslationX(), 0f);
+
+            follow(glass, landed + 5f);
+            for (int i = 0; i < 60; i++) step(pill, now += 16L);
+            assertEquals("a few pixels is within the dead zone", 0f, ReflectionHelpers.<Float>getField(pill, "lean"), 0f);
+
+            follow(glass, landed + 150f);
+            for (int i = 0; i < 60; i++) step(pill, now += 16L);
+            float some = ReflectionHelpers.<Float>getField(pill, "lean");
+            assertTrue("dragged along, it leans toward the way it went: " + some, some > 1f);
+
+            follow(glass, landed + 400f);
+            for (int i = 0; i < 60; i++) step(pill, now += 16L);
+            assertTrue("and more the farther it goes", ReflectionHelpers.<Float>getField(pill, "lean") > some);
+
+            follow(glass, landed - 400f);
+            for (int i = 0; i < 90; i++) step(pill, now += 16L);
+            assertTrue("dragged back past where it began, the other way", ReflectionHelpers.<Float>getField(pill, "lean") < -1f);
+
+            follow(glass, landed);
+            for (int i = 0; i < 120; i++) step(pill, now += 16L);
+            assertEquals("back where it began, it leans nothing", 0f, ReflectionHelpers.<Float>getField(pill, "lean"), 0f);
+
+            follow(glass, Float.NaN);
+            follow(glass, rect.left + 4f);
+            for (int i = 0; i < 60; i++) step(pill, now += 16L);
+            assertEquals("a new slide begins from where it lands, however far that is from the last", 0f,
+                    ReflectionHelpers.<Float>getField(pill, "lean"), 0f);
+        }
+    }
+
+    /**
+     * While the bar leans, what the glass draws of what is behind it goes through the canvas the other way, so that on the
+     * screen it is where the bar's lean found it.
+     */
+    @Test
+    @GraphicsMode(GraphicsMode.Mode.NATIVE)
+    @Config(sdk = 29, qualifiers = "en-rUS-w411dp-h891dp-xhdpi")
+    public void theBackdropIsDrawnThroughTheOppositeOfTheBarsLean() throws Exception {
+        GlassTabBar.animationsOnForTests = false;
+        try (GlassHost host = new GlassHost(Color.BLACK, true, GlassHeight.STANDARD, false, false)) {
+            Settings.GLASS_TAB_BAR_LIQUID.save(true);
+            assertTrue(host.bar.getChildAt(0).performClick());
+            GlassTabBar.apply(host.activity);
+            host.frame();
+            host.frame();
+            Object pill = host.bar.getBackground();
+
+            for (float[] lean : new float[][] {{0f, 1f, 0f}, {300f, 1.02f, 6f}, {800f, 1.05f, -9f}}) {
+                host.bar.setPivotX(lean[0]);
+                host.bar.setScaleX(lean[1]);
+                host.bar.setTranslationX(lean[2]);
+                Canvas canvas = new Canvas(Bitmap.createBitmap(10, 10, Bitmap.Config.ARGB_8888));
+                ReflectionHelpers.callInstanceMethod(pill, "holdStill", ReflectionHelpers.ClassParameter.from(Canvas.class, canvas));
+                for (float x : new float[] {0f, 200f, 640f, 1000f}) {
+                    float[] point = {x, 0f};
+                    canvas.getMatrix().mapPoints(point);
+                    float onScreen = lean[0] + (point[0] - lean[0]) * lean[1] + lean[2];
+                    assertEquals("a point at " + x + " drawn under the lean " + lean[2] + ", " + lean[1], x, onScreen, 0.01f);
+                }
+            }
+        }
+    }
+
+    private static void follow(Object glass, float x) {
+        ReflectionHelpers.callInstanceMethod(glass, "follow", ReflectionHelpers.ClassParameter.from(float.class, x));
+    }
+
+    private static void step(Object pill, long now) {
+        ReflectionHelpers.callInstanceMethod(pill, "stepLean", ReflectionHelpers.ClassParameter.from(long.class, now),
+                ReflectionHelpers.ClassParameter.from(boolean.class, true));
+    }
+
     /** A finger's light comes on quickly, fades slowly, sits level with the finger but toward the middle, and falls off to nothing. */
     @Test
     public void aFingersLightComesOnFastAndFadesSlowly() {
