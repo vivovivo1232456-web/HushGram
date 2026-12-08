@@ -61,6 +61,8 @@ import app.hushgram.extension.shared.diagnostics.HookStatus;
 final class ReelCommentBar {
     /** Instagram 454's Add comment bar, in the footer under a reel. */
     static final String COMPOSER = "comment_composer_inner_layout";
+    /** The black bar with the comment box under a reel opened from the feed, which holds the Add comment bar. */
+    static final String FOOTER = "clips_footer_mask_container";
     /** The step a failure putting glass on the bar is reported under. */
     static final String DRESS = "put glass on the Add comment bar";
     /** Counted each time the bar was given glass over the strip. */
@@ -68,6 +70,8 @@ final class ReelCommentBar {
 
     /** The composer's id, looked up once, or -1 before that. Tests set their own, since a test app has none of Instagram's. */
     static volatile int composerId = -1;
+    /** The footer's id, resolved once, or -1 before that. Set by tests. */
+    static volatile int footerId = -1;
 
     /** How much of the window's width a footer spans, at least. */
     static final float FOOTER_WIDTH = 0.9f;
@@ -145,11 +149,21 @@ final class ReelCommentBar {
             if (composer != null) release(composer);
         }
         composerId = -1;
+        footerId = -1;
     }
 
     /** How many bars wear glass, for tests. */
     static int dressedCount() {
         return DRESSINGS.size();
+    }
+
+    private static int footerId(Context context) {
+        int id = footerId;
+        if (id == -1) {
+            id = context.getResources().getIdentifier(FOOTER, "id", Utils.resourcePackage(context));
+            footerId = id;
+        }
+        return id;
     }
 
     private static int composerId(Context context) {
@@ -169,6 +183,8 @@ final class ReelCommentBar {
     private static List<View> composersUnder(ViewGroup pager, int id) {
         List<View> found = new ArrayList<>();
         List<View> worded = new ArrayList<>();
+        List<View> footers = new ArrayList<>();
+        int footer = footerId(pager.getContext());
         int[] at = new int[2];
         int[] pagerAt = new int[2];
         pager.getLocationInWindow(pagerAt);
@@ -179,6 +195,10 @@ final class ReelCommentBar {
         int seen = 0;
         while (!pending.isEmpty() && seen++ < MAX_VIEWS) {
             View view = pending.poll();
+            if (footer > 0 && view.getId() == footer && view.isShown() && view.getWidth() > 0 && view.getHeight() > 0) {
+                view.getLocationInWindow(at);
+                if (at[1] >= middle && at[1] < windowHeight) footers.add(view);
+            }
             if (id > 0 && view.getId() == id && view.isShown() && view.getWidth() > 0 && view.getHeight() > 0) {
                 view.getLocationInWindow(at);
                 if (at[1] >= middle && at[1] < windowHeight) found.add(view);
@@ -195,7 +215,37 @@ final class ReelCommentBar {
                 for (int i = 0; i < group.getChildCount(); i++) pending.add(group.getChildAt(i));
             }
         }
-        return found.isEmpty() ? worded : found;
+        if (!found.isEmpty()) return found;
+        if (!worded.isEmpty()) return worded;
+        // Neither the id nor the words: the footer is named, and the pill is the wide view with a fill in it.
+        for (View bar : footers) {
+            View pill = pillIn(bar);
+            if (pill != null) worded.add(pill);
+        }
+        return worded;
+    }
+
+    /** The first view in [footer] with a fill that covers most of its width, which is the pill the comment box is drawn in. */
+    @Nullable
+    private static View pillIn(View footer) {
+        if (!(footer instanceof ViewGroup)) return null;
+        ArrayDeque<View> pending = new ArrayDeque<>();
+        pending.add(footer);
+        int seen = 0;
+        while (!pending.isEmpty() && seen++ < MAX_VIEWS) {
+            View view = pending.poll();
+            // A pill already wearing the glass counts, or it would be let go of on the next look and dressed on the one after.
+            if (view != footer && view.isShown() && (hasFill(view) || view.getBackground() instanceof GlassPill)
+                    && view.getWidth() >= footer.getWidth() * PILL_SHARE
+                    && view.getHeight() < footer.getHeight()) {
+                return view;
+            }
+            if (view instanceof ViewGroup) {
+                ViewGroup group = (ViewGroup) view;
+                for (int i = 0; i < group.getChildCount(); i++) pending.add(group.getChildAt(i));
+            }
+        }
+        return null;
     }
 
     /** Whether [text]'s own words, or its hint when it has none, are Add comment and nothing more but the ellipsis. */
@@ -266,12 +316,15 @@ final class ReelCommentBar {
         // the feed, starts in the pager's last third.
         float starts = Math.min(pagerBottom - FOOTER_SLACK_DP * pager.getResources().getDisplayMetrics().density,
                 at[1] + pager.getHeight() * FOOTER_OVER);
+        int named = footerId(pager.getContext());
         View best = null;
         View view = composer;
         for (int depth = 0; view != null && view != root && depth < 12; depth++) {
             view.getLocationInWindow(at);
-            boolean fits = view.getWidth() >= width * FOOTER_WIDTH && view.getHeight() <= height * FOOTER_HEIGHT
-                    && at[1] >= starts;
+            boolean wide = view.getWidth() >= width * FOOTER_WIDTH && view.getHeight() <= height * FOOTER_HEIGHT;
+            // The footer Instagram names is the one, wherever it starts; any other has to start under the pager or at its foot.
+            if (wide && named > 0 && view.getId() == named) return view;
+            boolean fits = wide && at[1] >= starts;
             if (fits) best = view;
             else if (best != null) break;
             ViewParent up = view.getParent();

@@ -59,6 +59,7 @@ public class ReelCommentBarTest {
     private static final int PAGER_HEIGHT = 1700;
     private static final int FOOTER_HEIGHT = 220;
     private static final int COMPOSER = 0x7f0b0abc;
+    private static final int FOOTER = 0x7f0b0def;
 
     private ActivityController<Activity> controller;
     private Activity activity;
@@ -97,6 +98,7 @@ public class ReelCommentBarTest {
             return bitmap;
         };
         ReelCommentBar.composerId = COMPOSER;
+        ReelCommentBar.footerId = 0;
         controller = Robolectric.buildActivity(Activity.class).setup().visible();
         activity = controller.get();
 
@@ -260,6 +262,41 @@ public class ReelCommentBarTest {
         text.setText("");
         text.setHint("Add comment…");
         assertTrue(ReelCommentBar.says(text));
+    }
+
+    /**
+     * A bar with neither the id nor the words, in a footer by the name Instagram gives the black bar under a reel
+     * opened from the feed, is found by that name, and its pill is the wide view with a fill in it. Looked at again
+     * and again, as it is every second, it stays dressed.
+     */
+    @Test
+    public void aFooterByItsNameIsDressedWhateverTheBarIsCalled() {
+        composer.setId(View.NO_ID);
+        footer.setId(FOOTER);
+        ReelCommentBar.footerId = FOOTER;
+        layout();
+        for (int look = 0; look < 3; look++) {
+            assertTrue("look " + look, ReelCommentBar.dress(pager));
+            assertTrue(footer.getBackground() instanceof ReelBlurBars.StripDrawable);
+            assertTrue(composer.getBackground() instanceof ReelCommentBar.GlassPill);
+            assertNull(wrapper.getBackground());
+        }
+        assertEquals(1, ReelCommentBar.dressedCount());
+        ReelCommentBar.undress(pager);
+        assertSame(footerBlack, footer.getBackground());
+        assertSame(pillFill, composer.getBackground());
+    }
+
+    /** A footer by that name with no pill in it, such as a paused reel's controls, is left alone. */
+    @Test
+    public void aNamedFooterWithNoBarInItIsLeftAlone() {
+        composer.setId(View.NO_ID);
+        composer.setBackground(null);
+        footer.setId(FOOTER);
+        ReelCommentBar.footerId = FOOTER;
+        layout();
+        assertFalse(ReelCommentBar.dress(pager));
+        assertSame(footerBlack, footer.getBackground());
     }
 
     /** The bar is found by its id, and nothing is touched without it. */
