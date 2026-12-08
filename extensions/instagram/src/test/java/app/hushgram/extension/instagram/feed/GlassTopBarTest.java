@@ -390,6 +390,46 @@ public class GlassTopBarTest {
         assertEquals("no rim bend over the picture", 0, GlassTopBar.bends(header));
     }
 
+    /**
+     * With the messages running up under it ({@link GlassChatReach}), a chat's header is glass and blurs them,
+     * and it is clear again when they stop.
+     */
+    @Test
+    @GraphicsMode(GraphicsMode.Mode.NATIVE)
+    @Config(sdk = 33)
+    public void aChatsHeaderBlursTheMessagesRunningUpUnderIt() {
+        Settings.GLASS_TAB_BAR.save(true);
+        GlassTopBar.glazeChat(header, () -> true);
+        frame();
+        assertTrue(GlassTopBar.bare(header));
+
+        GlassTopBar.underHeader(header, true);
+        assertFalse("it draws its own glass now", GlassTopBar.bare(header));
+        GlassTopBar.underHeader(header, true);
+        assertFalse(GlassTopBar.bare(header));
+
+        GlassTopBar.underHeader(header, false);
+        assertTrue("clear again", GlassTopBar.bare(header));
+
+        // A view with no chat glass on it is left alone, and so is nothing.
+        GlassTopBar.underHeader(new View(header.getContext()), true);
+        GlassTopBar.underHeader(null, true);
+    }
+
+    /** Home's header isn't a chat's, so the messages running up don't change it. */
+    @Test
+    public void homesHeaderIsNotMadeClearOrBlurredByTheMessages() {
+        Settings.SEE_THROUGH_HOME_TOP_BAR.save(true);
+        HomeTopBar.slidingViews(views);
+        frame();
+        assertTrue(GlassTopBar.showing(header));
+        assertFalse(GlassTopBar.bare(header));
+        GlassTopBar.underHeader(header, false);
+        assertFalse("still its own tint", GlassTopBar.bare(header));
+        GlassTopBar.underHeader(header, true);
+        assertFalse(GlassTopBar.bare(header));
+    }
+
     /** Home's header keeps its tint: only a chat's is clear. */
     @Test
     public void homesHeaderIsNotClear() {

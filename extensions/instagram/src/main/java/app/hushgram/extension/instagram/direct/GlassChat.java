@@ -34,6 +34,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
 
+import app.hushgram.extension.instagram.feed.GlassChatReach;
 import app.hushgram.extension.instagram.feed.GlassTopBar;
 import app.hushgram.extension.instagram.settings.FamilyNames;
 import app.hushgram.extension.instagram.settings.Settings;
@@ -67,6 +68,7 @@ import app.hushgram.extension.shared.diagnostics.HookStatus;
 public final class GlassChat {
     static final String HOOK = "chat header glass";
     static final String STORY_HOOK = "story reply box glass";
+    static final String REACH_HOOK = "messages under the chat header";
     static final String COUNT_HEADERS = "chat headers found";
     static final String COUNT_DISCS = "chat buttons given a disc";
 
@@ -130,6 +132,8 @@ public final class GlassChat {
     private static WeakReference<View> header = new WeakReference<>(null);
     private static WeakReference<View> messageBox = new WeakReference<>(null);
     private static final List<WeakReference<View>> discs = new ArrayList<>();
+    /** Runs the messages up under the header, while the top bar's glass is on. */
+    private static final GlassChatReach UNDER = new GlassChatReach();
     private static long searchedAt = -SEARCH_EVERY_MS;
     private static long boxSearchedAt = -SEARCH_EVERY_MS;
     private static long storiesSearchedAt = -SEARCH_EVERY_MS;
@@ -332,6 +336,7 @@ public final class GlassChat {
 
     private static void dress(View container, Activity activity) {
         GlassTopBar.glazeChat(container, GlassChat::topBarOn);
+        reachUnder(container, activity);
         GlassTopBar.glazeBox(messageBox(activity), id(activity, MESSAGES), false, GlassChat::on, FamilyNames.GLASS_CHAT);
         boolean night = (container.getResources().getConfiguration().uiMode & Configuration.UI_MODE_NIGHT_MASK)
                 == Configuration.UI_MODE_NIGHT_YES;
@@ -342,6 +347,28 @@ public final class GlassChat {
         if (right instanceof ViewGroup) {
             ViewGroup row = (ViewGroup) right;
             for (int i = 0; i < row.getChildCount(); i++) disc(row.getChildAt(i), night, density);
+        }
+    }
+
+    /**
+     * Has the messages run up under the header while the top bar's glass is on, and the header blur them, or lets them
+     * go back. Never throws: whatever fails leaves the chat as Instagram lays it out.
+     */
+    private static void reachUnder(View container, Activity activity) {
+        try {
+            int chat = id(activity, CHAT);
+            View root = !topBarOn() || chat == 0 ? null : activity.findViewById(chat);
+            int gap = root == null ? 0 : UNDER.reach(container, root);
+            if (gap <= 0) UNDER.retreat();
+            GlassTopBar.underHeader(container, gap > 0);
+        } catch (Throwable failure) {
+            HookStatus.threw(FamilyNames.GLASS_CHAT, REACH_HOOK, failure);
+            try {
+                UNDER.retreat();
+                GlassTopBar.underHeader(container, false);
+            } catch (Throwable ignored) {
+                // Already reporting the first failure.
+            }
         }
     }
 
@@ -363,6 +390,12 @@ public final class GlassChat {
 
     /** Takes every disc off and gives back the backgrounds under them. */
     static void restore() {
+        try {
+            UNDER.retreat();
+            GlassTopBar.underHeader(header.get(), false);
+        } catch (Throwable failure) {
+            HookStatus.threw(FamilyNames.GLASS_CHAT, REACH_HOOK, failure);
+        }
         for (WeakReference<View> reference : discs) {
             View button = reference.get();
             if (button == null) continue;

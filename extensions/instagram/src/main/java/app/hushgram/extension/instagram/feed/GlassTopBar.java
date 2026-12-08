@@ -279,6 +279,21 @@ public final class GlassTopBar {
         return false;
     }
 
+    /**
+     * Has a chat's [header] draw its own blur of what's under it, now that the messages run up under it, or go back to
+     * being clear. Nothing happens for a view with no chat glass on it.
+     */
+    public static void underHeader(@Nullable View header, boolean under) {
+        if (header == null) return;
+        Drawable background = header.getBackground();
+        if (!(background instanceof Frost)) return;
+        Glass glass = ((Frost) background).glass;
+        boolean bare = glass.chat && !under;
+        if (glass.bare == bare) return;
+        glass.bare = bare;
+        background.invalidateSelf();
+    }
+
     /** How many times a button asked for [header]'s backdrop behind it. Read by tests. */
     static int behind(View header) {
         Drawable background = header.getBackground();
@@ -374,9 +389,12 @@ public final class GlassTopBar {
         final boolean lined;
         /**
          * Whether the header draws nothing of its own: a chat's header is clear, so what is behind it shows and the
-         * round glass buttons on it reflect that and not a dark band. Its backdrop is still recorded, for them.
+         * round glass buttons on it reflect that and not a dark band. Its backdrop is still recorded, for them. Not
+         * while the messages run up under it ({@link GlassChatReach}): then it is glass, blurring them.
          */
-        final boolean bare;
+        boolean bare;
+        /** Whether this is a chat's header, which is clear unless the messages run up under it. */
+        final boolean chat;
         /** How many times a button asked for the backdrop behind it, and whether that failed, for good. Read by tests. */
         int behind;
         private boolean behindBroke;
@@ -422,7 +440,8 @@ public final class GlassTopBar {
             this.over = sourceId != 0 && !(header instanceof ViewGroup);
             boolean home = sourceId == 0 && FamilyNames.HOME_TOP_BAR.equals(family);
             this.lined = sourceId == 0 && !FamilyNames.GLASS_CHAT.equals(family);
-            this.bare = sourceId == 0 && FamilyNames.GLASS_CHAT.equals(family);
+            this.chat = sourceId == 0 && FamilyNames.GLASS_CHAT.equals(family);
+            this.bare = chat;
             this.frost = new Frost(this, header.getResources().getDisplayMetrics().density);
             this.reach = home ? new GlassReach() : null;
         }
