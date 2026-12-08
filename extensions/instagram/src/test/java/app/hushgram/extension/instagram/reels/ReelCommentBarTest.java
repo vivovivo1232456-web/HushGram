@@ -22,6 +22,7 @@ import android.view.TextureView;
 import android.view.View;
 import android.widget.FrameLayout;
 import android.widget.LinearLayout;
+import android.widget.TextView;
 
 import org.junit.After;
 import org.junit.Before;
@@ -196,6 +197,69 @@ public class ReelCommentBarTest {
         assertSame(footerBlack, footer.getBackground());
         assertSame(pillFill, composer.getBackground());
         assertSame(wrapperFill, wrapper.getBackground());
+    }
+
+    /**
+     * The viewer a video on the feed opens lays the footer over the foot of a pager as tall as the window: it is
+     * taken there as it is under the pager.
+     */
+    @Test
+    public void aFooterLaidOverThePagersFootIsDressed() {
+        ((LinearLayout.LayoutParams) footer.getLayoutParams()).topMargin = -FOOTER_HEIGHT;
+        footer.requestLayout();
+        layout();
+        assertTrue(ReelCommentBar.dress(pager));
+        assertTrue(footer.getBackground() instanceof ReelBlurBars.StripDrawable);
+        assertTrue(composer.getBackground() instanceof ReelCommentBar.GlassPill);
+        ReelCommentBar.undress(pager);
+        assertSame(footerBlack, footer.getBackground());
+        assertSame(pillFill, composer.getBackground());
+    }
+
+    /** A bar with no id, found by its words, still gets the footer's strip and the pill, which is the view above the text. */
+    @Test
+    public void aBarWithNoIdIsFoundByItsWords() {
+        composer.setId(View.NO_ID);
+        TextView words = new TextView(activity);
+        words.setText("Add comment…");
+        composer.addView(words, new FrameLayout.LayoutParams(400, 60, Gravity.CENTER));
+        layout();
+        assertTrue(ReelCommentBar.dress(pager));
+        assertTrue("the footer shows the reel running on", footer.getBackground() instanceof ReelBlurBars.StripDrawable);
+        assertTrue("the pill is glass", composer.getBackground() instanceof ReelCommentBar.GlassPill);
+        assertNull("what would cover the strip is off", wrapper.getBackground());
+        ReelCommentBar.undress(pager);
+        assertSame(pillFill, composer.getBackground());
+        assertSame(wrapperFill, wrapper.getBackground());
+    }
+
+    /** Words that aren't the Add comment bar, such as the comments sheet's own box, are not taken for it. */
+    @Test
+    public void otherWordsAreNotTakenForTheBar() {
+        composer.setId(View.NO_ID);
+        TextView words = new TextView(activity);
+        words.setText("Add a comment for someone…");
+        composer.addView(words, new FrameLayout.LayoutParams(400, 60, Gravity.CENTER));
+        layout();
+        assertFalse(ReelCommentBar.dress(pager));
+        assertSame(footerBlack, footer.getBackground());
+    }
+
+    /** What counts as the bar's words: Add comment, in any case, with the ellipsis or without, in its text or its hint. */
+    @Test
+    public void theBarsWordsAreAddCommentAndNothingMore() {
+        TextView text = new TextView(activity);
+        for (String said : new String[] {"Add comment", "Add comment…", "Add comment...", "  add comment… "}) {
+            text.setText(said);
+            assertTrue(said, ReelCommentBar.says(text));
+        }
+        for (String said : new String[] {"Add a comment…", "Add comment for the whole thing", "Comment", ""}) {
+            text.setText(said);
+            assertFalse(said, ReelCommentBar.says(text));
+        }
+        text.setText("");
+        text.setHint("Add comment…");
+        assertTrue(ReelCommentBar.says(text));
     }
 
     /** The bar is found by its id, and nothing is touched without it. */

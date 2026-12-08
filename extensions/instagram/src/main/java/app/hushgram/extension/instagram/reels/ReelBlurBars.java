@@ -124,6 +124,8 @@ public final class ReelBlurBars {
     static final int SCALE = 16;
     /** How much of a page a video has to leave empty, as a share of the page, to count as bars. */
     static final float BAR_SHARE = 0.04f;
+    /** How far in from a page's sides a picture may start, in px, and still count as spanning it, so the bars above and below it are drawn live. */
+    static final float SIDE_SLACK = 2f;
     /** The most views looked at in one pass, so a strange tree can't make a long one. */
     static final int MAX_VIEWS = 4000;
     /** A pixel whose colour parts are all at or under this counts as black when trimming. */
@@ -207,7 +209,7 @@ public final class ReelBlurBars {
      * The nodes the live strip is drawn through, one for each place it is drawn in a frame, handed out in turn. A node
      * holds what was drawn into it last, so two places in one frame can't share one.
      */
-    private static final int LIVE_NODES = 8;
+    private static final int LIVE_NODES = 16;
     private static final RenderNode[] liveNodes = new RenderNode[LIVE_NODES];
     private static int liveNext;
     @Nullable private static RenderEffect liveBlur;
@@ -216,6 +218,8 @@ public final class ReelBlurBars {
     private static volatile boolean liveFailed;
     /** The step a failure drawing the live strip is reported under. */
     static final String DRAW_LIVE = "draw the live reel under the tab bar";
+    /** The step a failure drawing the live bars beside a reel that doesn't fill its page is reported under. */
+    static final String DRAW_REFLECTION = "draw the live reel beside a reel with bars";
     /**
      * The videos the live strip is drawn from in one frame, each with how far its page is from rest in px, negative above
      * it, so the strip is the picture of what the pager shows at its edge as pages slide past.
@@ -368,20 +372,7 @@ public final class ReelBlurBars {
             int width = Math.round(right - left);
             int height = Math.round(bottom - top);
             if (width <= 0 || height <= 0) return false;
-            float blur = LIVE_BLUR_DP * pages.video[0].getResources().getDisplayMetrics().density;
-            if (liveBlur == null || liveBlurPx != blur) {
-                liveBlur = RenderEffect.createBlurEffect(blur, blur, Shader.TileMode.CLAMP);
-                liveBlurPx = blur;
-            }
-            RenderNode node = liveNodes[liveNext];
-            if (node == null) {
-                node = new RenderNode("hushgram:live-strip");
-                liveNodes[liveNext] = node;
-            }
-            liveNext = (liveNext + 1) % LIVE_NODES;
-            node.setPosition(0, 0, width, height);
-            node.setClipToBounds(true);
-            node.setRenderEffect(liveBlur);
+            RenderNode node = blurredNode(pages.video[0], width, height);
             int drawn = 0;
             Canvas recording = node.beginRecording(width, height);
             try {
@@ -419,6 +410,127 @@ public final class ReelBlurBars {
             HookStatus.threw(FamilyNames.REEL_BLUR_BARS, DRAW_LIVE, failure);
             return false;
         }
+    }
+
+    /**
+     * The next of the live nodes, [width] by [height] and set to blur whatever is drawn into it, for a place in the
+     * frame that shows the video blurred. [video] only gives the density the blur is sized by.
+     */
+    private static RenderNode blurredNode(View video, int width, int height) {
+        float blur = LIVE_BLUR_DP * video.getResources().getDisplayMetrics().density;
+        if (liveBlur == null || liveBlurPx != blur) {
+            liveBlur = RenderEffect.createBlurEffect(blur, blur, Shader.TileMode.CLAMP);
+            liveBlurPx = blur;
+        }
+        RenderNode node = liveNodes[liveNext];
+        if (node == null) {
+            node = new RenderNode("hushgram:live-strip");
+            liveNodes[liveNext] = node;
+        }
+        liveNext = (liveNext + 1) % LIVE_NODES;
+        node.setPosition(0, 0, width, height);
+        node.setClipToBounds(true);
+        node.setRenderEffect(liveBlur);
+        return node;
+    }
+
+    /**
+     * Draws the playing [video] itself, flipped about the horizontal line [axis] and blurred on the GPU, into [left],
+     * [top], [right], [bottom] of [canvas]: the bar above or below a picture that doesn't fill its page, as the picture's
+     * own edge run on, from every frame the video shows and not from a small copy looked at a few times a second. [axis]
+     * is the picture's top edge for a bar above it and its bottom edge for one below; [videoLeft] and [videoTop] are where
+     * the video's view starts, and [pictureLeft] and [pictureRight] the picture's sides, which are stretched across [left]
+     * to [right]; all in [canvas]'s coordinates. Says false, having drawn nothing, where {@link #drawLive} would, and for
+     * good once it has thrown.
+     */
+    static boolean drawReflection(Canvas canvas, TextureView video, float left, float top, float right, float bottom,
+                                  float axis, float videoLeft, float videoTop, float pictureLeft, float pictureRight) {
+        if (Build.VERSION.SDK_INT < LIVE_SDK || liveFailed || !canvas.isHardwareAccelerated()) return false;
+        try {
+            int width = Math.round(right - left);
+            int height = Math.round(bottom - top);
+            if (width <= 0 || height <= 0 || pictureRight <= pictureLeft || video.getWidth() <= 0 || video.getHeight() <= 0
+                    || !video.isAvailable() || !video.isAttachedToWindow()) {
+                return false;
+            }
+            RenderNode node = blurredNode(video, width, height);
+            float across = (right - left) / (pictureRight - pictureLeft);
+            Canvas recording = node.beginRecording(width, height);
+            try {
+                recording.translate((videoLeft - pictureLeft) * across, 2f * axis - videoTop - top);
+                recording.scale(across, -1f);
+                video.draw(recording);
+            } finally {
+                node.endRecording();
+            }
+            int saved = canvas.save();
+            canvas.translate(left, top);
+            canvas.clipRect(0, 0, width, height);
+            canvas.drawRenderNode(node);
+            canvas.restoreToCount(saved);
+            return true;
+        } catch (Throwable failure) {
+            liveFailed = true;
+            HookStatus.threw(FamilyNames.REEL_BLUR_BARS, DRAW_REFLECTION, failure);
+            return false;
+        }
+    }
+
+    /**
+     * Paints the live bar that runs on from the bottom of the reel on screen into [bounds] of [target]'s canvas, for a
+     * view that lies over the foot of a page whose picture doesn't fill it, as the Add comment bar's footer does: the
+     * picture's bottom edge, or the view's own top where the picture runs under it, is the line the video is flipped about.
+     * Says false, painting nothing, with no such reel in front or no way to draw it live, so the caller paints the
+     * small copy of the strip. Never throws.
+     */
+    static boolean drawBeside(Canvas canvas, @Nullable View target, Rect bounds) {
+        try {
+            Controller owner = stripOwner;
+            if (target == null || owner == null || bounds.isEmpty() || !owner.inFrontNow() || !owner.on.getAsBoolean()
+                    || !owner.liveWanted()) {
+                return false;
+            }
+            TextureView video = owner.sideVideo == null ? null : owner.sideVideo.get();
+            if (video == null || !video.isAttachedToWindow() || video.getWidth() <= 0 || video.getHeight() <= 0) return false;
+            int[] at = new int[2];
+            target.getLocationInWindow(at);
+            int targetLeft = at[0];
+            int targetTop = at[1];
+            video.getLocationInWindow(at);
+            RectF picture = new RectF(0, 0, video.getWidth(), video.getHeight());
+            Matrix transform = new Matrix();
+            video.getTransform(transform);
+            transform.mapRect(picture);
+            picture.offset(at[0] - targetLeft, at[1] - targetTop);
+            float axis = Math.min(picture.bottom, bounds.top);
+            if (!drawReflection(canvas, video, bounds.left, bounds.top, bounds.right, bounds.bottom, axis,
+                    at[0] - targetLeft, at[1] - targetTop, picture.left, picture.right)) {
+                return false;
+            }
+            canvas.drawRect(bounds.left, bounds.top, bounds.right, bounds.bottom, STRIP_DIM);
+            return true;
+        } catch (Throwable failure) {
+            HookStatus.threw(FamilyNames.REEL_BLUR_BARS, DRAW_REFLECTION, failure);
+            return false;
+        }
+    }
+
+    /**
+     * Where [video]'s picture is, with the video's own transform applied, and where its view starts, both in
+     * [ancestor]'s coordinates. False when the video isn't under [ancestor].
+     */
+    static boolean placeIn(TextureView video, ViewGroup ancestor, Matrix scratch, RectF picture, Rect box) {
+        box.set(0, 0, video.getWidth(), video.getHeight());
+        try {
+            ancestor.offsetDescendantRectToMyCoords(video, box);
+        } catch (IllegalArgumentException gone) {
+            return false;
+        }
+        video.getTransform(scratch);
+        picture.set(0, 0, video.getWidth(), video.getHeight());
+        scratch.mapRect(picture);
+        picture.offset(box.left, box.top);
+        return true;
     }
 
     /** The system bars' insets on [decor]'s window while they show, or null before it has any. */
@@ -771,6 +883,11 @@ public final class ReelBlurBars {
          * ask this to redraw the tab bar and the bands as each frame is drawn.
          */
         private boolean liveOn;
+        /**
+         * The video of the page on screen whose picture doesn't fill it, which the bars beside the picture and the bar
+         * laid over the page's foot are drawn from every frame ({@link #drawReflection}, {@link #drawBeside}).
+         */
+        @Nullable private WeakReference<TextureView> sideVideo;
         /** The full-screen reels' videos under the pager, each with the page holding it, looked for again while the pager scrolls. */
         private List<Page> pages = new ArrayList<>();
         private long pagesAt;
@@ -895,7 +1012,20 @@ public final class ReelBlurBars {
 
         /** Whether the strip can be drawn from the video itself: the real frame source and an Android that blurs on the GPU. */
         private boolean canGoLive() {
-            return Build.VERSION.SDK_INT >= LIVE_SDK && !liveFailed && source == TEXTURE && stripVideo != null;
+            return liveWanted() && stripVideo != null;
+        }
+
+        /** Whether anything can be drawn from a video itself, apart from having a video: the real frame source and an Android that blurs on the GPU. */
+        boolean liveWanted() {
+            return Build.VERSION.SDK_INT >= LIVE_SDK && !liveFailed && source == TEXTURE;
+        }
+
+        /**
+         * Whether a page with bars beside its picture has them drawn from the video every frame, which has the window ask
+         * for that page and the Add comment bar to be drawn again as each frame is.
+         */
+        private boolean pageLive() {
+            return !backdrops.isEmpty() && liveWanted();
         }
 
         /** Whether the pager is in front right now, asked as the strip is drawn, so another tab never shows a reel. */
@@ -986,6 +1116,12 @@ public final class ReelBlurBars {
          * newest frame. A view marked in the pre-draw is drawn in that same frame, and asks for none of its own.
          */
         private void pulse() {
+            if (pageLive()) {
+                for (View container : backdrops.keySet()) {
+                    if (container != null && container.isShown()) container.invalidate();
+                }
+                ReelCommentBar.invalidate();
+            }
             if (!liveOn || stripOwner != this) return;
             View bar = barRef == null ? null : barRef.get();
             if (bar != null && bar.isShown()) bar.invalidate();
@@ -1053,7 +1189,7 @@ public final class ReelBlurBars {
                     return;
                 }
                 asleep = false;
-                watchDraws(group, liveOn || (stripOwner == this && bandsBackground() != null));
+                watchDraws(group, liveOn || pageLive() || (stripOwner == this && bandsBackground() != null));
                 scan(group);
                 schedule(group, REFRESH_MILLIS);
             } catch (Throwable failure) {
@@ -1074,6 +1210,7 @@ public final class ReelBlurBars {
             boolean wanted = bar != null || bands != null || comment;
             Bitmap strip = null;
             TextureView live = null;
+            TextureView side = null;
             List<Page> found = new ArrayList<>();
             for (TextureView video : videos(group)) {
                 if (video.getWidth() <= 0 || video.getHeight() <= 0) continue;
@@ -1096,6 +1233,7 @@ public final class ReelBlurBars {
                 }
                 if (paint(video, container)) {
                     kept.add(container);
+                    if (side == null) side = video;
                     Backdrop backdrop = backdrops.get(container);
                     if (strip == null && backdrop != null) strip = backdrop.blurred;
                 }
@@ -1106,7 +1244,10 @@ public final class ReelBlurBars {
             pages = found;
             pagesAt = SystemClock.uptimeMillis();
             stripVideo = live == null || strip == null ? null : new WeakReference<>(live);
+            sideVideo = side == null ? null : new WeakReference<>(side);
             showStrip(bar, bands, strip, comment);
+            // Bars drawn from the video every frame need the frame's pre-draw to ask for them, with or without a strip.
+            if (pageLive()) watchDraws(group, true);
         }
 
         /**
@@ -1254,7 +1395,7 @@ public final class ReelBlurBars {
                 HookStatus.counted(FamilyNames.REEL_BLUR_BARS, BANDS);
             } else {
                 dropBands();
-                if (group != null) watchDraws(group, asleep || liveOn);
+                if (group != null) watchDraws(group, asleep || liveOn || pageLive());
             }
         }
 
@@ -1278,8 +1419,9 @@ public final class ReelBlurBars {
                 if (bar != null) bar.invalidate();
                 dropBands();
                 ViewGroup group = pager.get();
-                if (group != null) watchDraws(group, asleep);
+                if (group != null) watchDraws(group, asleep || pageLive());
             }
+            sideVideo = null;
             restoreBar();
             if (stripRaw != null) stripRaw.recycle();
             if (stripBlurred != null && stripBlurred != stripRaw) stripBlurred.recycle();
@@ -1381,6 +1523,7 @@ public final class ReelBlurBars {
             backdrop.raw = raw;
             backdrop.blurred = blurred;
             backdrop.drawable.show(blurred);
+            backdrop.drawable.follow(liveWanted() ? video : null, container);
             if (container.getBackground() != backdrop.drawable) {
                 backdrop.original = container.getBackground();
                 container.setBackground(backdrop.drawable);
@@ -1458,6 +1601,7 @@ public final class ReelBlurBars {
         }
 
         void free() {
+            drawable.follow(null, null);
             drawable.show(null);
             original = null;
             if (raw != null) raw.recycle();
@@ -1473,6 +1617,14 @@ public final class ReelBlurBars {
         private final Paint dim = new Paint();
         @Nullable private Bitmap bitmap;
 
+        /** The video the bars are drawn from every frame and the page this is the background of, or null for the small copy alone. */
+        @Nullable private WeakReference<TextureView> video;
+        @Nullable private WeakReference<ViewGroup> page;
+        /** Kept between frames, so drawing one allocates nothing. */
+        private final Matrix transform = new Matrix();
+        private final RectF picture = new RectF();
+        private final Rect box = new Rect();
+
         BackdropDrawable() {
             dim.setColor(0xFF000000);
             dim.setAlpha(DIM_ALPHA);
@@ -1486,6 +1638,20 @@ public final class ReelBlurBars {
         @Nullable
         Bitmap bitmap() {
             return bitmap;
+        }
+
+        /**
+         * Has the bars above and below the picture drawn from [video] itself every frame, over the small copy, with
+         * [page] the view this is the background of. Null for the small copy alone.
+         */
+        void follow(@Nullable TextureView video, @Nullable ViewGroup page) {
+            this.video = video == null ? null : new WeakReference<>(video);
+            this.page = page == null ? null : new WeakReference<>(page);
+        }
+
+        /** Whether the bars are drawn from the video, for tests. */
+        boolean follows() {
+            return video != null && video.get() != null;
         }
 
         @Override
@@ -1506,6 +1672,36 @@ public final class ReelBlurBars {
             canvas.drawBitmap(shown, 0, 0, paint);
             canvas.restore();
             canvas.drawRect(bounds, dim);
+            drawLiveBars(canvas, bounds);
+        }
+
+        /**
+         * Over the small copy, draws the bars above and below the picture from the video itself, flipped about the
+         * picture's edges and blurred on the GPU, so they follow every frame ({@link #drawReflection}). A picture with
+         * bars at its sides, or one that fills the page, keeps the small copy. Never throws.
+         */
+        private void drawLiveBars(Canvas canvas, Rect bounds) {
+            try {
+                TextureView source = video == null ? null : video.get();
+                ViewGroup host = page == null ? null : page.get();
+                if (source == null || host == null || !source.isAttachedToWindow() || source.getWidth() <= 0
+                        || source.getHeight() <= 0 || !placeIn(source, host, transform, picture, box)) {
+                    return;
+                }
+                if (picture.left > bounds.left + SIDE_SLACK || picture.right < bounds.right - SIDE_SLACK) return;
+                if (picture.top > bounds.top + 1f
+                        && drawReflection(canvas, source, bounds.left, bounds.top, bounds.right, picture.top, picture.top,
+                        box.left, box.top, picture.left, picture.right)) {
+                    canvas.drawRect(bounds.left, bounds.top, bounds.right, picture.top, dim);
+                }
+                if (picture.bottom < bounds.bottom - 1f
+                        && drawReflection(canvas, source, bounds.left, picture.bottom, bounds.right, bounds.bottom, picture.bottom,
+                        box.left, box.top, picture.left, picture.right)) {
+                    canvas.drawRect(bounds.left, picture.bottom, bounds.right, bounds.bottom, dim);
+                }
+            } catch (Throwable failure) {
+                HookStatus.threw(FamilyNames.REEL_BLUR_BARS, DRAW_REFLECTION, failure);
+            }
         }
 
         @Override
@@ -1530,10 +1726,21 @@ public final class ReelBlurBars {
      */
     static final class StripDrawable extends Drawable {
         @Nullable Drawable original;
+        /** The view lying over the foot of a page with bars, when this is its background, or null under a tab bar. */
+        @Nullable private WeakReference<View> over;
+
+        /**
+         * Has this, as the background of [view], show the live bar that runs on from the bottom of the page under it
+         * ({@link #drawBeside}) before the strip.
+         */
+        void over(@Nullable View view) {
+            over = view == null ? null : new WeakReference<>(view);
+        }
 
         @Override
         public void draw(@NonNull Canvas canvas) {
             Rect bounds = getBounds();
+            if (over != null && drawBeside(canvas, over.get(), bounds)) return;
             if (drawStrip(canvas, bounds.left, bounds.top, bounds.right, bounds.bottom)) return;
             Drawable covered = original;
             if (covered != null) {

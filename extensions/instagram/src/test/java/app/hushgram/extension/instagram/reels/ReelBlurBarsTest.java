@@ -17,6 +17,7 @@ import android.graphics.Color;
 import android.graphics.Matrix;
 import android.graphics.PixelFormat;
 import android.graphics.Rect;
+import android.graphics.RectF;
 import android.graphics.drawable.ColorDrawable;
 import android.graphics.drawable.Drawable;
 import android.graphics.drawable.InsetDrawable;
@@ -1247,5 +1248,73 @@ public class ReelBlurBarsTest {
         Bitmap blue = Bitmap.createBitmap(4, 8, Bitmap.Config.ARGB_8888);
         blue.eraseColor(android.graphics.Color.BLUE);
         assertTrue(ReelBlurBars.lumaBelow(green) > 5f * ReelBlurBars.lumaBelow(blue));
+    }
+
+    /** A picture's place is found in the page's own coordinates, with the video's transform applied. */
+    @Test
+    public void aPicturesPlaceIsFoundInThePagesCoordinates() {
+        RectF picture = new RectF();
+        Rect box = new Rect();
+        assertTrue(ReelBlurBars.placeIn(video, page, new Matrix(), picture, box));
+        assertEquals((HEIGHT - VIDEO_HEIGHT) / 2, box.top);
+        assertEquals(0, box.left);
+        assertEquals(new RectF(0, (HEIGHT - VIDEO_HEIGHT) / 2f, WIDTH, (HEIGHT + VIDEO_HEIGHT) / 2f), picture);
+
+        Matrix half = new Matrix();
+        half.setScale(0.5f, 0.5f, WIDTH / 2f, VIDEO_HEIGHT / 2f);
+        video.setTransform(half);
+        assertTrue(ReelBlurBars.placeIn(video, page, new Matrix(), picture, box));
+        assertEquals(WIDTH / 4f, picture.left, 0.5f);
+        assertEquals(WIDTH * 3 / 4f, picture.right, 0.5f);
+        assertEquals((HEIGHT - VIDEO_HEIGHT) / 2f + VIDEO_HEIGHT / 4f, picture.top, 0.5f);
+        assertEquals("the view itself stays where it is", (HEIGHT - VIDEO_HEIGHT) / 2, box.top);
+    }
+
+    /** A video that isn't under the page has no place in it. */
+    @Test
+    public void aVideoOutsideThePageHasNoPlaceInIt() {
+        assertFalse(ReelBlurBars.placeIn(new TextureView(activity), page, new Matrix(), new RectF(), new Rect()));
+    }
+
+    /** A backdrop follows its video only while told to, and lets go of it when it's freed. */
+    @Test
+    public void aBackdropFollowsItsVideoOnlyWhileToldTo() {
+        ReelBlurBars.BackdropDrawable backdrop = new ReelBlurBars.BackdropDrawable();
+        assertFalse(backdrop.follows());
+        backdrop.follow(video, page);
+        assertTrue(backdrop.follows());
+        backdrop.follow(null, null);
+        assertFalse(backdrop.follows());
+    }
+
+    /**
+     * Without a GPU canvas to blur on, the bars beside a picture are left to the small copy: drawing a backdrop that
+     * follows a video into a bitmap shows the copy, whole, and reports nothing.
+     */
+    @Test
+    @GraphicsMode(GraphicsMode.Mode.NATIVE)
+    @Config(sdk = 33)
+    public void aBackdropOnASoftwareCanvasShowsTheSmallCopyAlone() {
+        ReelBlurBars.BackdropDrawable backdrop = new ReelBlurBars.BackdropDrawable();
+        Bitmap copy = Bitmap.createBitmap(8, 16, Bitmap.Config.ARGB_8888);
+        copy.eraseColor(Color.rgb(200, 80, 40));
+        backdrop.show(copy);
+        backdrop.follow(video, page);
+        backdrop.setBounds(0, 0, WIDTH, HEIGHT);
+        Bitmap out = Bitmap.createBitmap(WIDTH / 10, HEIGHT / 10, Bitmap.Config.ARGB_8888);
+        android.graphics.Canvas canvas = new android.graphics.Canvas(out);
+        canvas.scale(0.1f, 0.1f);
+        backdrop.draw(canvas);
+        assertTrue("the copy shows above the picture", Color.red(out.getPixel(out.getWidth() / 2, 5)) > 0);
+        assertTrue(report(), report().isEmpty() || !report().contains(ReelBlurBars.DRAW_REFLECTION));
+    }
+
+    /** A live bar isn't drawn on a canvas that can't blur, nor with no reel in front, and nothing is painted. */
+    @Test
+    public void aLiveBarIsNotDrawnWhereItCannotBe() {
+        android.graphics.Canvas canvas = canvas();
+        assertFalse(ReelBlurBars.drawReflection(canvas, video, 0, 0, WIDTH, 100, 100, 0, 0, 0, WIDTH));
+        assertFalse(ReelBlurBars.drawBeside(canvas, page, new Rect(0, 0, WIDTH, 100)));
+        assertFalse(ReelBlurBars.drawBeside(canvas, null, new Rect(0, 0, WIDTH, 100)));
     }
 }

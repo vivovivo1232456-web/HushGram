@@ -19,6 +19,7 @@ import android.graphics.drawable.Drawable;
 import android.view.View;
 import android.view.ViewGroup;
 import android.view.ViewParent;
+import android.widget.TextView;
 
 import androidx.annotation.NonNull;
 import androidx.annotation.Nullable;
@@ -46,11 +47,16 @@ import app.hushgram.extension.shared.diagnostics.HookStatus;
  * until the strip has a frame. The pill's own dark fill is taken off and a glass one ({@link GlassPill}) is
  * put on it, nearly clear in the middle with a lit rim, so what shows through it is the live blur.
  *
+ * <p>The viewer a video on the feed opens is laid out the other way: its pager is as tall as the window, the video
+ * sits in its page with bars above and below, and the footer lies over the page's foot. The bar there has the
+ * footer run on from the picture's bottom edge, drawn from the video itself every frame
+ * ({@link ReelBlurBars#drawBeside}), and is found by its words, Add comment, where it has no id to be found by.
+ *
  * <p>It runs from {@link ReelBlurBars}'s look at its pager, about once a second while the viewer is in
  * front, and puts everything back when the pager leaves the front, the glass tab bar is turned off, or the
- * bar goes. A footer is only taken when it sits under the pager, full width and no taller than a third of the
- * screen, so a layout that isn't what this expects is left as Instagram has it. Main thread. Every failure
- * leaves Instagram's own bar.
+ * bar goes. A footer is only taken when it sits under the pager or over its last third, full width and no
+ * taller than a third of the screen, so a layout that isn't what this expects is left as Instagram has it.
+ * Main thread. Every failure leaves Instagram's own bar.
  */
 final class ReelCommentBar {
     /** Instagram 454's Add comment bar, in the footer under a reel. */
@@ -69,6 +75,10 @@ final class ReelCommentBar {
     static final float FOOTER_HEIGHT = 0.3f;
     /** How far above the pager's bottom a footer may start, in dp. */
     static final float FOOTER_SLACK_DP = 4f;
+    /** How far down the pager a footer laid over its foot may start, as a share of the pager's height, at least. */
+    static final float FOOTER_OVER = 0.7f;
+    /** What the Add comment bar says when it has no id to be found by. */
+    static final String COMPOSER_TEXT = "Add comment";
     /** How much of the bar a view has to cover to be its pill, at least. */
     static final float PILL_SHARE = 0.6f;
     /** How deep under the bar the pill is looked for. */
@@ -97,9 +107,7 @@ final class ReelCommentBar {
                 undress(pager);
                 return false;
             }
-            int id = composerId(pager.getContext());
-            if (id <= 0) return false;
-            List<View> found = composersUnder(pager, id);
+            List<View> found = composersUnder(pager, composerId(pager.getContext()));
             for (Map.Entry<View, Dressing> entry : new ArrayList<>(DRESSINGS.entrySet())) {
                 View composer = entry.getKey();
                 if (composer == null || entry.getValue().pager.get() != pager || found.contains(composer)) continue;
@@ -153,9 +161,14 @@ final class ReelCommentBar {
         return id;
     }
 
-    /** The shown Add comment bars in the lower half of the window under [pager]. */
+    /**
+     * The shown Add comment bars in the lower half of the window under [pager]: the views with [id], or with no
+     * such view, the texts that say Add comment, which a layout without that id (the viewer opened from the feed may
+     * be one) still has.
+     */
     private static List<View> composersUnder(ViewGroup pager, int id) {
         List<View> found = new ArrayList<>();
+        List<View> worded = new ArrayList<>();
         int[] at = new int[2];
         int[] pagerAt = new int[2];
         pager.getLocationInWindow(pagerAt);
@@ -166,9 +179,15 @@ final class ReelCommentBar {
         int seen = 0;
         while (!pending.isEmpty() && seen++ < MAX_VIEWS) {
             View view = pending.poll();
-            if (view.getId() == id && view.isShown() && view.getWidth() > 0 && view.getHeight() > 0) {
+            if (id > 0 && view.getId() == id && view.isShown() && view.getWidth() > 0 && view.getHeight() > 0) {
                 view.getLocationInWindow(at);
                 if (at[1] >= middle && at[1] < windowHeight) found.add(view);
+                continue;
+            }
+            if (view instanceof TextView && says(((TextView) view)) && view.isShown() && view.getWidth() > 0
+                    && view.getHeight() > 0) {
+                view.getLocationInWindow(at);
+                if (at[1] >= middle && at[1] < windowHeight) worded.add(view);
                 continue;
             }
             if (view instanceof ViewGroup && view.getVisibility() == View.VISIBLE) {
@@ -176,7 +195,19 @@ final class ReelCommentBar {
                 for (int i = 0; i < group.getChildCount(); i++) pending.add(group.getChildAt(i));
             }
         }
-        return found;
+        return found.isEmpty() ? worded : found;
+    }
+
+    /** Whether [text]'s own words, or its hint when it has none, are Add comment and nothing more but the ellipsis. */
+    static boolean says(TextView text) {
+        CharSequence words = text.getText();
+        if (words == null || words.length() == 0) words = text.getHint();
+        if (words == null) return false;
+        String shown = words.toString().trim();
+        if (shown.length() < COMPOSER_TEXT.length() || shown.length() > COMPOSER_TEXT.length() + 3) return false;
+        if (!shown.regionMatches(true, 0, COMPOSER_TEXT, 0, COMPOSER_TEXT.length())) return false;
+        String rest = shown.substring(COMPOSER_TEXT.length());
+        return rest.isEmpty() || rest.equals("…") || rest.equals("...");
     }
 
     private static boolean dressOne(ViewGroup pager, View composer) {
@@ -198,8 +229,9 @@ final class ReelCommentBar {
             dressing.strip.original = footer.getBackground();
             footer.setBackground(dressing.strip);
         }
-        clearBetween(composer, footer, dressing);
+        dressing.strip.over(footer);
         View pill = pillOf(composer, footer);
+        clearBetween(composer, footer, pill, dressing);
         if (pill != null) {
             View worn = dressing.pill == null ? null : dressing.pill.get();
             if (worn != null && worn != pill && worn.getBackground() == dressing.glass) {
@@ -230,13 +262,16 @@ final class ReelCommentBar {
         int[] at = new int[2];
         pager.getLocationInWindow(at);
         float pagerBottom = at[1] + pager.getHeight();
-        float slack = FOOTER_SLACK_DP * pager.getResources().getDisplayMetrics().density;
+        // A footer under the pager starts at its bottom; one laid over the pager's foot, as it is under a reel opened from
+        // the feed, starts in the pager's last third.
+        float starts = Math.min(pagerBottom - FOOTER_SLACK_DP * pager.getResources().getDisplayMetrics().density,
+                at[1] + pager.getHeight() * FOOTER_OVER);
         View best = null;
         View view = composer;
         for (int depth = 0; view != null && view != root && depth < 12; depth++) {
             view.getLocationInWindow(at);
             boolean fits = view.getWidth() >= width * FOOTER_WIDTH && view.getHeight() <= height * FOOTER_HEIGHT
-                    && at[1] >= pagerBottom - slack;
+                    && at[1] >= starts;
             if (fits) best = view;
             else if (best != null) break;
             ViewParent up = view.getParent();
@@ -245,13 +280,13 @@ final class ReelCommentBar {
         return best;
     }
 
-    /** Takes the opaque fills off the views between the bar and the footer, which would cover the strip. */
-    private static void clearBetween(View composer, View footer, Dressing dressing) {
+    /** Takes the opaque fills off the views between the bar and the footer, which would cover the strip, but the pill's own. */
+    private static void clearBetween(View composer, View footer, @Nullable View pill, Dressing dressing) {
         ViewParent up = composer.getParent();
         for (int depth = 0; up instanceof View && up != footer && depth < 12; depth++) {
             View view = (View) up;
             Drawable background = view.getBackground();
-            if (background != null && opaque(background)) {
+            if (view != pill && background != null && opaque(background)) {
                 dressing.cleared.put(view, background);
                 view.setBackground(null);
             }
@@ -271,7 +306,27 @@ final class ReelCommentBar {
     @Nullable
     static View pillOf(View composer, @Nullable View footer) {
         if (composer != footer && hasFill(composer)) return composer;
-        if (!(composer instanceof ViewGroup)) return null;
+        View below = composer instanceof ViewGroup ? pillUnder((ViewGroup) composer, footer) : null;
+        return below != null || footer == null ? below : pillAbove(composer, footer);
+    }
+
+    /**
+     * The view above [composer], short of [footer], whose fill covers most of the footer's width: a bar found by its
+     * words is only the text in its pill.
+     */
+    @Nullable
+    private static View pillAbove(View composer, View footer) {
+        ViewParent up = composer.getParent();
+        for (int depth = 0; up instanceof View && up != footer && depth < 12; depth++) {
+            View view = (View) up;
+            if (hasFill(view) && view.getWidth() >= footer.getWidth() * PILL_SHARE) return view;
+            up = view.getParent();
+        }
+        return null;
+    }
+
+    @Nullable
+    private static View pillUnder(ViewGroup composer, @Nullable View footer) {
         ArrayDeque<View> pending = new ArrayDeque<>();
         ArrayDeque<Integer> depths = new ArrayDeque<>();
         pending.add(composer);
