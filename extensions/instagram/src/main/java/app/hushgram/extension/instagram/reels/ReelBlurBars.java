@@ -714,6 +714,7 @@ public final class ReelBlurBars {
         stripFrame = null;
         liveFailed = false;
         tabBarId = -1;
+        ReelCommentBar.reset();
     }
 
     /**
@@ -990,6 +991,7 @@ public final class ReelBlurBars {
             if (bar != null && bar.isShown()) bar.invalidate();
             View host = bandsHost == null ? null : bandsHost.get();
             if (host != null) host.invalidate();
+            ReelCommentBar.invalidate();
         }
 
         /** The window gained focus, as it does coming back from the background. */
@@ -1047,6 +1049,7 @@ public final class ReelBlurBars {
                     asleep = true;
                     watchDraws(group, true);
                     dropStrip();
+                    ReelCommentBar.undress(group);
                     return;
                 }
                 asleep = false;
@@ -1066,7 +1069,9 @@ public final class ReelBlurBars {
             // asks only for the strip under itself.
             boolean full = bars.getAsBoolean();
             Bands bands = full ? bands(group, bar) : null;
-            boolean wanted = bar != null || bands != null;
+            // The Add comment bar's footer under the pager shows the strip too, with the glass tab bar on (#648).
+            boolean comment = ReelCommentBar.dress(group);
+            boolean wanted = bar != null || bands != null || comment;
             Bitmap strip = null;
             TextureView live = null;
             List<Page> found = new ArrayList<>();
@@ -1101,7 +1106,7 @@ public final class ReelBlurBars {
             pages = found;
             pagesAt = SystemClock.uptimeMillis();
             stripVideo = live == null || strip == null ? null : new WeakReference<>(live);
-            showStrip(bar, bands, strip);
+            showStrip(bar, bands, strip, comment);
         }
 
         /**
@@ -1125,6 +1130,7 @@ public final class ReelBlurBars {
                 if (bar != null) bar.invalidate();
                 View host = bandsHost == null ? null : bandsHost.get();
                 if (host != null) host.invalidate();
+                ReelCommentBar.invalidate();
                 keepLive(group);
             } catch (Throwable failure) {
                 HookStatus.threw(FamilyNames.REEL_BLUR_BARS, SCAN, failure);
@@ -1214,11 +1220,11 @@ public final class ReelBlurBars {
         }
 
         /**
-         * Shows [frame] in the strip under [bar] and in [bands], or takes this controller's strip away
-         * with no frame or neither place to show it.
+         * Shows [frame] in the strip under [bar], in [bands] and under the Add comment bar when [comment], or takes
+         * this controller's strip away with no frame or no place to show it.
          */
-        private void showStrip(@Nullable View bar, @Nullable Bands bands, @Nullable Bitmap frame) {
-            if (frame == null || (bar == null && bands == null)) {
+        private void showStrip(@Nullable View bar, @Nullable Bands bands, @Nullable Bitmap frame, boolean comment) {
+            if (frame == null || (bar == null && bands == null && !comment)) {
                 dropStrip();
                 return;
             }
@@ -1398,6 +1404,7 @@ public final class ReelBlurBars {
         void releaseAll() {
             for (View container : new ArrayList<>(backdrops.keySet())) release(container);
             dropStrip();
+            ReelCommentBar.undress(pager.get());
         }
     }
 
