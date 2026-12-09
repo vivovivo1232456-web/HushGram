@@ -1,0 +1,332 @@
+/*
+ * Copyright 2026 HushGram contributors
+ * https://github.com/SysAdminDoc/HushGram
+ */
+package app.hushgram.extension.instagram.misc;
+
+import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.assertFalse;
+import static org.junit.Assert.assertNotNull;
+import static org.junit.Assert.assertNull;
+import static org.junit.Assert.assertSame;
+import static org.junit.Assert.assertTrue;
+
+import android.app.Activity;
+import android.graphics.Bitmap;
+import android.graphics.Canvas;
+import android.graphics.Color;
+import android.graphics.Outline;
+import android.graphics.drawable.ColorDrawable;
+import android.graphics.drawable.Drawable;
+import android.graphics.drawable.GradientDrawable;
+import android.view.Gravity;
+import android.view.View;
+import android.view.ViewGroup;
+import android.widget.FrameLayout;
+import android.widget.LinearLayout;
+
+import org.junit.After;
+import org.junit.Before;
+import org.junit.Rule;
+import org.junit.Test;
+import org.junit.runner.RunWith;
+import org.robolectric.Robolectric;
+import org.robolectric.RobolectricTestRunner;
+import org.robolectric.annotation.Config;
+import org.robolectric.annotation.GraphicsMode;
+import org.robolectric.shadows.ShadowLooper;
+
+import app.hushgram.extension.instagram.settings.Settings;
+import app.hushgram.extension.shared.SettingsContextRule;
+import app.hushgram.extension.shared.diagnostics.HookStatus;
+import app.hushgram.extension.shared.settings.BaseSettings;
+import app.hushgram.extension.shared.settings.HushgramPause;
+import app.hushgram.extension.shared.settings.PauseForTests;
+
+/**
+ * Glass sheets and menus: Instagram's bottom sheet wears the glass while one shows, the fills in it come off,
+ * and everything is as Instagram had it when the sheet goes, the switch is off or the phone is too old.
+ */
+@RunWith(RobolectricTestRunner.class)
+@Config(sdk = {28, 37})
+public class GlassSheetsTest {
+    private static final int WIDE = 1080;
+    private static final int TALL = 2000;
+    private static final int SHEET_HEIGHT = 1200;
+    private static final int HOLDER_ID = 0x7f000011;
+    private static final int SHEET_ID = 0x7f000012;
+    private static final int MATCH = ViewGroup.LayoutParams.MATCH_PARENT;
+
+    @Rule public final SettingsContextRule settings = new SettingsContextRule();
+
+    private Activity activity;
+    private FrameLayout root;
+    private View screen;
+    private FrameLayout holder;
+    private FrameLayout sheet;
+    private LinearLayout content;
+    private View divider;
+    private View handle;
+    private Drawable instagramsOwn;
+
+    @Before
+    public void prepare() {
+        resetAll();
+        GlassSheets.unfollow();
+        GlassTabBar.idForTests(GlassSheets.HOLDER, HOLDER_ID);
+        GlassTabBar.idForTests(GlassSheets.SHEET, SHEET_ID);
+        activity = Robolectric.buildActivity(Activity.class).setup().get();
+        root = new FrameLayout(activity);
+        screen = new View(activity);
+        screen.setBackgroundColor(Color.RED);
+        View dimmer = new View(activity);
+        dimmer.setBackgroundColor(0x80000000);
+        holder = new FrameLayout(activity);
+        holder.setId(HOLDER_ID);
+        sheet = new FrameLayout(activity);
+        sheet.setId(SHEET_ID);
+        GradientDrawable grey = new GradientDrawable();
+        grey.setColor(0xff262626);
+        instagramsOwn = grey;
+        sheet.setBackground(grey);
+        handle = new View(activity);
+        handle.setBackgroundColor(Color.GRAY);
+        content = new LinearLayout(activity);
+        content.setOrientation(LinearLayout.VERTICAL);
+        content.setBackgroundColor(0xff262626);
+        divider = new View(activity);
+        divider.setBackgroundColor(0xff444444);
+        content.addView(divider, new LinearLayout.LayoutParams(MATCH, 3));
+        sheet.addView(content, new FrameLayout.LayoutParams(MATCH, MATCH));
+        sheet.addView(handle, new FrameLayout.LayoutParams(100, 10, Gravity.TOP | Gravity.CENTER_HORIZONTAL));
+        holder.addView(sheet, new FrameLayout.LayoutParams(MATCH, SHEET_HEIGHT, Gravity.BOTTOM));
+        root.addView(screen, new FrameLayout.LayoutParams(MATCH, MATCH));
+        root.addView(dimmer, new FrameLayout.LayoutParams(MATCH, MATCH));
+        root.addView(holder, new FrameLayout.LayoutParams(MATCH, MATCH));
+        activity.setContentView(root);
+        layout();
+    }
+
+    @After
+    public void restore() {
+        GlassSheets.unfollow();
+        GlassTabBar.idForTests(GlassSheets.HOLDER, null);
+        GlassTabBar.idForTests(GlassSheets.SHEET, null);
+        resetAll();
+    }
+
+    private static void resetAll() {
+        Settings.GLASS_SHEETS.resetToDefault();
+        BaseSettings.PAUSED.save(false);
+        PauseForTests.resume();
+        HookStatus.clear();
+    }
+
+    private void layout() {
+        ShadowLooper.idleMainLooper();
+        root.measure(View.MeasureSpec.makeMeasureSpec(WIDE, View.MeasureSpec.EXACTLY),
+                View.MeasureSpec.makeMeasureSpec(TALL, View.MeasureSpec.EXACTLY));
+        root.layout(0, 0, WIDE, TALL);
+    }
+
+    private void frame() {
+        GlassSheets.check(activity);
+    }
+
+    private boolean glassy() {
+        return sheet.getBackground() instanceof GlassSheets.SheetGlass;
+    }
+
+    @Test
+    @GraphicsMode(GraphicsMode.Mode.NATIVE)
+    @Config(sdk = 33)
+    public void offToStartLeavesTheSheetAsInstagramHasIt() {
+        frame();
+        assertFalse(glassy());
+        assertSame(instagramsOwn, sheet.getBackground());
+        assertFalse(GlassSheets.dressed());
+    }
+
+    @Test
+    @GraphicsMode(GraphicsMode.Mode.NATIVE)
+    @Config(sdk = 33)
+    public void aSheetWearsTheGlassAndItsFullWidthFillsComeOff() {
+        Settings.GLASS_SHEETS.save(true);
+        frame();
+        assertTrue(glassy());
+        assertTrue(GlassSheets.dressed());
+        assertNull("the sheet's own screen no longer hides the glass", content.getBackground());
+        assertNotNull("a thin divider is not a surface", divider.getBackground());
+        assertNotNull("the handle is not the sheet's width", handle.getBackground());
+        assertTrue(HookStatus.report().toString(), HookStatus.report().toString().contains(GlassSheets.COUNT_SHEETS));
+    }
+
+    @Test
+    @GraphicsMode(GraphicsMode.Mode.NATIVE)
+    @Config(sdk = 33)
+    public void turningTheSwitchOffGivesEverythingBack() {
+        Settings.GLASS_SHEETS.save(true);
+        frame();
+        assertTrue(glassy());
+
+        Settings.GLASS_SHEETS.save(false);
+        frame();
+        assertSame(instagramsOwn, sheet.getBackground());
+        assertTrue("its fill is back", content.getBackground() instanceof ColorDrawable);
+        assertFalse(GlassSheets.dressed());
+    }
+
+    @Test
+    @GraphicsMode(GraphicsMode.Mode.NATIVE)
+    @Config(sdk = 33)
+    public void aSheetThatGoesTakesItsGlassOffAndOneThatComesGetsItAgain() {
+        Settings.GLASS_SHEETS.save(true);
+        frame();
+        assertTrue(glassy());
+
+        sheet.setVisibility(View.GONE);
+        layout();
+        frame();
+        assertFalse(GlassSheets.dressed());
+        assertSame("Instagram's background is back on the box it keeps", instagramsOwn, sheet.getBackground());
+
+        sheet.setVisibility(View.VISIBLE);
+        layout();
+        frame();
+        assertTrue(glassy());
+        assertTrue(GlassSheets.dressed());
+    }
+
+    @Test
+    @GraphicsMode(GraphicsMode.Mode.NATIVE)
+    @Config(sdk = 33)
+    public void aBackgroundTheHostPutsBackIsCoveredAndGivenBackLater() {
+        Settings.GLASS_SHEETS.save(true);
+        frame();
+        GradientDrawable again = new GradientDrawable();
+        again.setColor(0xff111111);
+        sheet.setBackground(again);
+        frame();
+        assertTrue("the glass goes on again", glassy());
+
+        Settings.GLASS_SHEETS.save(false);
+        frame();
+        assertSame("the latest one Instagram drew is the one that comes back", again, sheet.getBackground());
+    }
+
+    @Test
+    @GraphicsMode(GraphicsMode.Mode.NATIVE)
+    @Config(sdk = 33)
+    public void theViewsBeforeTheHolderAreRecordedAsTheBackdrop() {
+        Settings.GLASS_SHEETS.save(true);
+        frame();
+        String report = HookStatus.report().toString();
+        assertTrue("no backdrop recorded: " + report, GlassSheets.recordedForTests());
+        assertFalse(report, report.contains(GlassSheets.HOOK));
+
+        // First in its parent, with nothing drawn before it, the holder has no screen to show.
+        root.removeView(holder);
+        root.addView(holder, 0, new FrameLayout.LayoutParams(MATCH, MATCH));
+        layout();
+        GlassSheets.release();
+        frame();
+        assertTrue(glassy());
+        assertFalse(GlassSheets.recordedForTests());
+    }
+
+    @Test
+    @GraphicsMode(GraphicsMode.Mode.NATIVE)
+    @Config(sdk = 33)
+    public void aSheetThatMovesIsRecordedWhereItIs() {
+        Settings.GLASS_SHEETS.save(true);
+        frame();
+        assertTrue(GlassSheets.recordedForTests());
+        sheet.setTranslationY(300f);
+        frame();
+        assertTrue("still showing the backdrop at the new place", GlassSheets.recordedForTests());
+        assertTrue(glassy());
+    }
+
+    @Test
+    @GraphicsMode(GraphicsMode.Mode.NATIVE)
+    @Config(sdk = 33)
+    public void pauseTakesTheGlassOffAndResumingPutsItBack() {
+        Settings.GLASS_SHEETS.save(true);
+        frame();
+        assertTrue(glassy());
+
+        BaseSettings.PAUSED.save(true);
+        PauseForTests.pause(HushgramPause.Reason.SWITCH);
+        frame();
+        assertFalse(glassy());
+        assertSame(instagramsOwn, sheet.getBackground());
+
+        BaseSettings.PAUSED.save(false);
+        PauseForTests.resume();
+        frame();
+        assertTrue(glassy());
+    }
+
+    @Test
+    @GraphicsMode(GraphicsMode.Mode.NATIVE)
+    @Config(sdk = 33)
+    public void aScreenWithoutInstagramsSheetHolderIsLeftAlone() {
+        GlassTabBar.idForTests(GlassSheets.HOLDER, 0x7f0000ff);
+        Settings.GLASS_SHEETS.save(true);
+        frame();
+        assertFalse(glassy());
+        assertFalse(GlassSheets.dressed());
+    }
+
+    @Test
+    @GraphicsMode(GraphicsMode.Mode.NATIVE)
+    @Config(sdk = 33)
+    public void aHolderShowingNoSheetIsLeftAlone() {
+        holder.removeAllViews();
+        layout();
+        Settings.GLASS_SHEETS.save(true);
+        frame();
+        assertFalse(GlassSheets.dressed());
+    }
+
+    /** Android 11 and older can't blur: the sheets stay as Instagram draws them. */
+    @Test
+    @Config(sdk = 28)
+    public void anOlderPhoneLeavesTheSheetAlone() {
+        Settings.GLASS_SHEETS.save(true);
+        frame();
+        assertFalse(glassy());
+        assertSame(instagramsOwn, sheet.getBackground());
+        assertFalse(GlassSheets.on());
+    }
+
+    @Test
+    public void aFillIsAnyBackgroundThatCoversWhatIsBehindIt() {
+        assertTrue(GlassSheets.fills(new ColorDrawable(Color.RED)));
+        assertTrue(GlassSheets.fills(new ColorDrawable(0x80000000)));
+        assertFalse(GlassSheets.fills(new ColorDrawable(Color.TRANSPARENT)));
+        assertFalse(GlassSheets.fills(null));
+    }
+
+    /** Off the GPU there's no blur: a firmer tint from the theme's colour, rounded at the top only. */
+    @Test
+    @GraphicsMode(GraphicsMode.Mode.NATIVE)
+    @Config(sdk = 33)
+    public void aSoftwareCanvasGetsThePlainTintRoundedAtTheTop() {
+        Settings.GLASS_SHEETS.save(true);
+        frame();
+        GlassSheets.SheetGlass glass = GlassSheets.glassForTests();
+        assertNotNull(glass);
+        glass.setBounds(0, 0, 400, 600);
+        Bitmap bitmap = Bitmap.createBitmap(400, 600, Bitmap.Config.ARGB_8888);
+        glass.draw(new Canvas(bitmap));
+        assertEquals("outside the rounded corner nothing draws", 0, Color.alpha(bitmap.getPixel(1, 1)));
+        assertTrue("the middle is tinted", Color.alpha(bitmap.getPixel(200, 300)) >= 0xd0);
+        assertTrue("the foot is square", Color.alpha(bitmap.getPixel(1, 598)) >= 0xd0);
+        assertFalse("no backdrop on a software canvas", glass.blurred);
+
+        Outline outline = new Outline();
+        glass.getOutline(outline);
+        assertFalse(outline.isEmpty());
+    }
+}

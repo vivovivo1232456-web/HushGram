@@ -2241,3 +2241,7 @@ Time on each post	게시물당 시간
 Control the reel above comments	댓글 위 릴스 제어
 # context: Summary of Control the reel above comments (#665)
 With a reel's comments open, tap the reel above them to pause or play it, or hold it to play at 2x. The comments stay open.	릴스 댓글이 열려 있을 때 위쪽 릴스를 탭하면 일시 정지하거나 재생하고, 길게 누르면 2배속으로 재생합니다. 댓글은 열린 채로 유지됩니다.
+# context: Layout switch under Glass screens; the sheets are the panels that slide up from the bottom of the screen (comments, share, a post's menu)
+Glass sheets and menus	시트와 메뉴에 유리 효과
+# context: Summary of Glass sheets and menus
+Draws the sheets that come up from the bottom of the screen, like comments, share and a post's menu, as frosted glass that blurs the screen behind them. Needs Android 12 or newer for the blur. It shows the next time a sheet opens.	댓글, 공유, 게시물 메뉴처럼 화면 아래에서 올라오는 시트를 뒤쪽 화면을 흐리게 하는 반투명 유리로 표시합니다. 흐림 효과에는 Android 12 이상이 필요합니다. 다음에 시트를 열 때 적용됩니다.

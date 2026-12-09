@@ -55,6 +55,7 @@ import app.hushgram.extension.instagram.media.BackgroundPlay;
 import app.hushgram.extension.instagram.metaai.MuseCard;
 import app.hushgram.extension.instagram.misc.MediaCache;
 import app.hushgram.extension.instagram.misc.RefreshRate;
+import app.hushgram.extension.instagram.misc.GlassSheets;
 import app.hushgram.extension.instagram.misc.GlassTabBar;
 import app.hushgram.extension.instagram.misc.PureBlackNav;
 import app.hushgram.extension.instagram.misc.StoryBands;
@@ -161,6 +162,7 @@ public final class SettingsEntry {
         }
         GlassTabBar.install(context);
         GlassChat.install(context);
+        GlassSheets.install(context);
         FullScreenBars.install(context);
         RefreshRate.install(context);
         ReelsTopBar.install(context);

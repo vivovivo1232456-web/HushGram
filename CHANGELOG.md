@@ -6,6 +6,7 @@ Every HushGram release, newest first.
 
 ### Features
 
+* `Glass sheets and menus`, new under Layout, draws the sheets that come up from the bottom of the screen, like comments, share and a post's menu, as frosted glass. The screen behind a sheet blurs through it, with a lit rim round its rounded top, and the sheet's own screen loses its solid fill so the glass shows. It needs Android 12 or newer and starts off. It comes with a new patch, `Glass screens`, which gets a switch for each screen the glass reaches next.
 * `Hide the Like button on reels` and `Hide the Comment button on reels` under Reels, and `Hide the Like button` under Feed, take those buttons and their counts away. Double tap still likes. Asked for in #668.
 * `Ask before a refresh` also asks when you tap Home, Reels or Explore while you're already on it, since that tap scrolls back to the top and reloads too. Cancel leaves the list where it was. Asked for in #655.
 * HushGram's own settings screen uses the font you pick in `Change the font` too, headings and switch labels included. Asked for in #166.

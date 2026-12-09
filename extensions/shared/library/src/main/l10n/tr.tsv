@@ -2242,3 +2242,7 @@ Time on each post	Gönderi başına süre
 Control the reel above comments	Yorumların üstündeki reel'i kontrol et
 # context: Summary of Control the reel above comments (#665)
 With a reel's comments open, tap the reel above them to pause or play it, or hold it to play at 2x. The comments stay open.	Bir reel'in yorumları açıkken üstteki reel'e dokunarak duraklat veya oynat, 2x hızda oynatmak için de basılı tut. Yorumlar açık kalır.
+# context: Layout switch under Glass screens; the sheets are the panels that slide up from the bottom of the screen (comments, share, a post's menu)
+Glass sheets and menus	Alt panellerde ve menülerde cam
+# context: Summary of Glass sheets and menus
+Draws the sheets that come up from the bottom of the screen, like comments, share and a post's menu, as frosted glass that blurs the screen behind them. Needs Android 12 or newer for the blur. It shows the next time a sheet opens.	Yorumlar, paylaş ve bir gönderinin menüsü gibi ekranın altından çıkan panelleri, arkasındaki ekranı bulanıklaştıran buzlu cam olarak çizer. Bulanıklık için Android 12 veya daha yenisi gerekir. Bir sonraki panel açılışında görünür.

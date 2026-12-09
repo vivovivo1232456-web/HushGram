@@ -1044,6 +1044,13 @@ public class Settings extends BaseSettings {
     /** The Send message box on other people's stories takes the same glass, as a pill (#391). Off to start. */
     public static final BooleanSetting GLASS_STORY_REPLY_BOX = new BooleanSetting("hushgram_glass_story_reply_box", FALSE);
 
+    /**
+     * Instagram's bottom sheets and menus (comments, share, a post's menu) are frosted glass that blurs the screen
+     * behind them ({@link app.hushgram.extension.instagram.misc.GlassSheets}). The first switch of Glass screens, one
+     * for each screen it reaches. Off to start.
+     */
+    public static final BooleanSetting GLASS_SHEETS = new BooleanSetting("hushgram_glass_sheets", FALSE);
+
     /** The message bar's gallery and microphone buttons move into the plus menu. Off to start. */
     public static final BooleanSetting MOVE_TO_PLUS_MENU = new BooleanSetting("hushgram_move_to_plus_menu", FALSE);
 

@@ -1,0 +1,558 @@
+/*
+ * Copyright 2026 HushGram contributors
+ * https://github.com/SysAdminDoc/HushGram
+ */
+package app.hushgram.extension.instagram.misc;
+
+import android.app.Activity;
+import android.app.Application;
+import android.content.Context;
+import android.content.res.Configuration;
+import android.graphics.Canvas;
+import android.graphics.Color;
+import android.graphics.ColorFilter;
+import android.graphics.ColorMatrix;
+import android.graphics.ColorMatrixColorFilter;
+import android.graphics.LinearGradient;
+import android.graphics.Outline;
+import android.graphics.Paint;
+import android.graphics.Path;
+import android.graphics.PixelFormat;
+import android.graphics.Rect;
+import android.graphics.RectF;
+import android.graphics.RenderEffect;
+import android.graphics.RenderNode;
+import android.graphics.Shader;
+import android.graphics.drawable.ColorDrawable;
+import android.graphics.drawable.Drawable;
+import android.os.Build;
+import android.os.Bundle;
+import android.os.SystemClock;
+import android.view.View;
+import android.view.ViewGroup;
+import android.view.ViewParent;
+import android.view.ViewTreeObserver;
+
+import androidx.annotation.Nullable;
+import androidx.annotation.RequiresApi;
+
+import java.lang.ref.WeakReference;
+import java.util.HashMap;
+import java.util.HashSet;
+import java.util.Map;
+import java.util.Set;
+
+import app.hushgram.extension.instagram.settings.FamilyNames;
+import app.hushgram.extension.instagram.settings.Settings;
+import app.hushgram.extension.instagram.settings.SettingsStatus;
+import app.hushgram.extension.shared.Utils;
+import app.hushgram.extension.shared.diagnostics.HookStatus;
+
+/**
+ * Glass sheets and menus: Instagram's bottom sheets (comments, share, a post's menu, the long press menus
+ * that come up from the foot of the screen) are drawn as frosted glass, the liquid tab bar's look on a
+ * large surface, with the blurred screen behind them showing through.
+ *
+ * <p>Every one of those sheets is the same host in Instagram. It keeps a holder over the screens, and in
+ * it a box that wears the sheet's rounded grey or white background, with the sheet's own screen in the box.
+ * The box is found by the names Instagram's own code looks it up by, once an activity resumes, and while
+ * one shows its background is replaced by {@link SheetGlass}: the views drawn before the holder, which are
+ * the screens and the dimmed backdrop over them, recorded into a render node at a quarter of their size and
+ * blurred, a tint over it, a sheen at the top and a lit rim round the rounded top. A sheet that moves, as one
+ * does while it comes up or is dragged, is recorded again where it is, and a screen with a video under it
+ * comes through, since videos stay on a TextureView while the switch is on.
+ *
+ * <p>Instagram fills the sheet's own screen with the sheet's colour too, which would hide the glass, so the
+ * fills of the views in the box that run its whole width are taken off, a few levels down, and given back
+ * when the glass goes. The host puts its own background back as a sheet is dragged, so it is looked at
+ * before each frame and the glass put on again.
+ *
+ * <p>Android 12 and newer only: older phones leave the sheets as Instagram draws them. Off, paused or
+ * anything thrown: the background and the fills are as Instagram had them.
+ */
+public final class GlassSheets {
+    static final String HOOK = "sheet glass";
+    static final String COUNT_SHEETS = "sheets glazed";
+    /** Where Instagram puts a bottom sheet over the screens, and the box in it that wears the sheet's background. */
+    static final String HOLDER = "layout_container_bottom_sheet";
+    static final String SHEET = "bottom_sheet_container";
+    /** How long the search for the holder waits between tries while there is none. */
+    static final long SEARCH_EVERY_MS = 400L;
+    /** The backdrop is worked out at this fraction of its size. */
+    static final int DOWNSAMPLE = 4;
+    /** The sheet's rounded top, in dp. Rounder than Instagram's, so what it draws never shows past the glass. */
+    static final int CORNER_DP = 28;
+    /** How many levels down in the sheet fills are taken off. */
+    static final int CLEAR_DEPTH = 4;
+    /** The shortest a fill can be and still be taken off, in dp: a divider is a thin full-width fill, not a surface. */
+    static final int MIN_FILL_DP = 32;
+    /** The sheet's tint, as a share of the tab bar's: a list of text over a busy screen wants more than a pill does. */
+    static final float TINT_SCALE = 1.25f;
+    /** How far down the sheet the sheen and the rim reach, in dp. */
+    static final int SHEEN_DP = 140;
+    static final int RIM_DP = 56;
+    static final int RIM_DARK = 0x80ffffff;
+    static final int RIM_LIGHT = 0x26000000;
+
+    private static boolean registered;
+    private static WeakReference<Activity> watched = new WeakReference<>(null);
+    private static ViewTreeObserver.OnPreDrawListener drawListener;
+    private static WeakReference<View> holder = new WeakReference<>(null);
+    private static WeakReference<View> failed = new WeakReference<>(null);
+    private static long searchedAt = -SEARCH_EVERY_MS;
+    @Nullable private static Dress dress;
+
+    private GlassSheets() {
+    }
+
+    /** Called as the application starts. Does nothing in a build without the patch. */
+    public static void install(Context context) {
+        try {
+            if (registered || !(context instanceof Application) || !SettingsStatus.glassScreens()) return;
+            registered = true;
+            ((Application) context).registerActivityLifecycleCallbacks(new Watcher());
+        } catch (Throwable failure) {
+            HookStatus.threw(FamilyNames.GLASS_SCREENS, "start", failure);
+        }
+    }
+
+    /** Whether the glass on sheets is wanted now. */
+    static boolean on() {
+        return Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && Utils.settingsReady() && Settings.GLASS_SHEETS.get();
+    }
+
+    /** Whether a sheet wears the glass now. For tests. */
+    static boolean dressed() {
+        return dress != null;
+    }
+
+    /** The glass the sheet wears now, or null. For tests. */
+    @Nullable
+    static SheetGlass glassForTests() {
+        Dress now = dress;
+        return now == null ? null : now.glass;
+    }
+
+    /** Whether the glass has recorded a backdrop to show. For tests. */
+    static boolean recordedForTests() {
+        Dress now = dress;
+        return now != null && now.recorded;
+    }
+
+    /**
+     * Looks at the activity's bottom sheet before a frame: puts the glass on it when one shows, or takes the
+     * glass off a sheet that is gone or no longer wanted. Never throws.
+     */
+    static void check(Activity activity) {
+        View sheet = null;
+        try {
+            if (!on()) {
+                release();
+                return;
+            }
+            View decor = activity.getWindow().getDecorView();
+            View shelf = holder(decor);
+            sheet = shelf == null ? null : sheetIn(shelf);
+            if (sheet == null || failed.get() == sheet) {
+                release();
+                return;
+            }
+            Dress now = dress;
+            if (now == null || now.sheet != sheet) {
+                release();
+                now = new Dress(sheet, shelf);
+                dress = now;
+                HookStatus.invoked(FamilyNames.GLASS_SCREENS);
+                HookStatus.counted(FamilyNames.GLASS_SCREENS, COUNT_SHEETS);
+            }
+            now.follow(SystemClock.uptimeMillis());
+        } catch (Throwable failure) {
+            // Instagram's sheet as it was, for as long as this sheet lives.
+            failed = new WeakReference<>(sheet);
+            try {
+                release();
+            } catch (Throwable ignored) {
+                // Already reporting the first failure.
+            }
+            HookStatus.threw(FamilyNames.GLASS_SCREENS, HOOK, failure);
+        }
+    }
+
+    /** Instagram's sheet holder in [decor]'s window, or null. Looked for at most every {@link #SEARCH_EVERY_MS} while there is none. */
+    @Nullable
+    private static View holder(View decor) {
+        View known = holder.get();
+        if (known != null && known.isAttachedToWindow() && known.getRootView() == decor) return known;
+        long now = SystemClock.uptimeMillis();
+        if (now - searchedAt < SEARCH_EVERY_MS) return null;
+        searchedAt = now;
+        View found = GlassTabBar.find(decor, HOLDER);
+        holder = new WeakReference<>(found);
+        return found;
+    }
+
+    /** The box wearing the sheet's background in [shelf], when a sheet shows in it, or null. */
+    @Nullable
+    private static View sheetIn(View shelf) {
+        if (!(shelf instanceof ViewGroup) || ((ViewGroup) shelf).getChildCount() == 0 || !shelf.isShown()) return null;
+        int id = GlassTabBar.id(shelf.getContext(), SHEET);
+        if (id == 0) return null;
+        View sheet = shelf.findViewById(id);
+        if (sheet == null || !sheet.isShown() || sheet.getWidth() <= 0 || sheet.getHeight() <= 0) return null;
+        return sheet;
+    }
+
+    /** Takes the glass off the sheet that wears it, and gives the views their fills back. Never throws. */
+    static void release() {
+        Dress old = dress;
+        dress = null;
+        if (old == null) return;
+        try {
+            old.takeOff();
+        } catch (Throwable failure) {
+            HookStatus.threw(FamilyNames.GLASS_SCREENS, HOOK, failure);
+        }
+    }
+
+    /** Whether [background] fills its view with colour, so the glass under it would not show. */
+    static boolean fills(@Nullable Drawable background) {
+        if (background == null || background instanceof SheetGlass) return false;
+        if (background instanceof ColorDrawable) return Color.alpha(((ColorDrawable) background).getColor()) != 0;
+        return background.getOpacity() == PixelFormat.OPAQUE;
+    }
+
+    /** One sheet's glass: puts it on before each frame, records what is under it, takes it off again. */
+    private static final class Dress {
+        final View sheet;
+        final View shelf;
+        final SheetGlass glass;
+        /** Instagram's latest background on the sheet, put back when the glass comes off. */
+        @Nullable private Drawable original;
+        /** The views in the sheet whose fill was taken off, with that fill. */
+        private final Map<View, Drawable> cleared = new HashMap<>();
+        private final Set<View> leftOut = new HashSet<>();
+        private final GlassTabBar.BlurTries tries = new GlassTabBar.BlurTries();
+        @Nullable private RenderNode node;
+        private int nodeBlurDp = -1;
+        float nodePad;
+        boolean recorded;
+        private long recordedAt;
+        private float lastX = Float.NaN;
+        private float lastY = Float.NaN;
+        private int lastWidth;
+        private int lastHeight;
+        private boolean on;
+
+        Dress(View sheet, View shelf) {
+            this.sheet = sheet;
+            this.shelf = shelf;
+            this.glass = new SheetGlass(this, sheet.getResources().getDisplayMetrics().density);
+        }
+
+        void follow(long now) {
+            putOn();
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) record(now);
+        }
+
+        private void putOn() {
+            Drawable now = sheet.getBackground();
+            if (now != glass) {
+                original = now;
+                sheet.setBackground(glass);
+            }
+            on = true;
+            glass.base = (sheet.getResources().getConfiguration().uiMode & Configuration.UI_MODE_NIGHT_MASK)
+                    == Configuration.UI_MODE_NIGHT_YES ? Color.BLACK : Color.WHITE;
+            if (sheet instanceof ViewGroup) {
+                float density = sheet.getResources().getDisplayMetrics().density;
+                clearIn((ViewGroup) sheet, sheet.getWidth(), Math.round(MIN_FILL_DP * density), 1);
+            }
+        }
+
+        private void clearIn(ViewGroup group, int wide, int tall, int depth) {
+            for (int i = 0, n = group.getChildCount(); i < n; i++) {
+                View child = group.getChildAt(i);
+                Drawable background = child.getBackground();
+                if (fills(background) && child.getWidth() >= wide - 1 && child.getHeight() >= tall) {
+                    cleared.put(child, background);
+                    child.setBackground(null);
+                }
+                if (depth < CLEAR_DEPTH && child instanceof ViewGroup) clearIn((ViewGroup) child, wide, tall, depth + 1);
+            }
+        }
+
+        void takeOff() {
+            if (!on) return;
+            on = false;
+            if (sheet.getBackground() == glass) sheet.setBackground(original);
+            for (Map.Entry<View, Drawable> entry : cleared.entrySet()) {
+                if (entry.getKey().getBackground() == null) entry.getKey().setBackground(entry.getValue());
+            }
+            cleared.clear();
+            original = null;
+            recorded = false;
+            lastX = Float.NaN;
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && node != null) node.discardDisplayList();
+        }
+
+        /**
+         * Records the views drawn before the holder, round the sheet and the blur's reach past it, into the node
+         * at a quarter of their size. It holds their render nodes, so a video playing under the sheet moves in the
+         * glass too. Recorded again when the sheet moves or every {@link GlassTabBar#RECORD_EVERY_MS}.
+         */
+        @RequiresApi(Build.VERSION_CODES.S)
+        private void record(long now) {
+            ViewParent up = shelf.getParent();
+            if (!(up instanceof ViewGroup)) {
+                recorded = false;
+                return;
+            }
+            ViewGroup source = (ViewGroup) up;
+            int index = source.indexOfChild(shelf);
+            int width = sheet.getWidth();
+            int height = sheet.getHeight();
+            if (index <= 0 || width <= 0 || height <= 0) {
+                recorded = false;
+                return;
+            }
+            float x = 0f;
+            float y = 0f;
+            for (View at = sheet; at != source; ) {
+                x += at.getX();
+                y += at.getY();
+                ViewParent next = at.getParent();
+                if (!(next instanceof View)) {
+                    recorded = false;
+                    return;
+                }
+                at = (View) next;
+                if (at != source) {
+                    x -= at.getScrollX();
+                    y -= at.getScrollY();
+                }
+            }
+            int blurDp = Settings.GLASS_TAB_BAR_BLUR_RADIUS.get();
+            boolean same = recorded && x == lastX && y == lastY && width == lastWidth && height == lastHeight
+                    && blurDp == nodeBlurDp;
+            if (same && now - recordedAt < GlassTabBar.RECORD_EVERY_MS) return;
+            if (tries.resting(now)) return;
+            try {
+                float density = sheet.getResources().getDisplayMetrics().density;
+                float scale = 1f / DOWNSAMPLE;
+                float pad = GlassBlur.radiusPx(blurDp, density);
+                float wide = width + 2 * pad;
+                float tall = height + 2 * pad;
+                int nodeWidth = Math.max(1, (int) Math.ceil(wide * scale));
+                int nodeHeight = Math.max(1, (int) Math.ceil(tall * scale));
+                RenderNode backdrop = node;
+                if (backdrop == null) {
+                    backdrop = new RenderNode("hushgram-sheet-glass");
+                    node = backdrop;
+                    nodeBlurDp = -1;
+                }
+                if (blurDp != nodeBlurDp) {
+                    float blur = GlassBlur.effectRadius(blurDp, density, scale);
+                    ColorMatrix saturate = new ColorMatrix();
+                    saturate.setSaturation(1.5f);
+                    ColorFilter colour = new ColorMatrixColorFilter(saturate);
+                    backdrop.setRenderEffect(RenderEffect.createChainEffect(
+                            RenderEffect.createColorFilterEffect(colour),
+                            RenderEffect.createBlurEffect(blur, blur, Shader.TileMode.CLAMP)));
+                    nodeBlurDp = blurDp;
+                }
+                backdrop.setPosition(0, 0, nodeWidth, nodeHeight);
+                float left = x - pad;
+                float top = y - pad;
+                Canvas recording = backdrop.beginRecording(nodeWidth, nodeHeight);
+                try {
+                    recording.scale(scale, scale);
+                    recording.translate(-left, -top);
+                    recording.clipRect(left, top, left + wide, top + tall);
+                    // Where nothing draws, the glass shows the theme's own colour and not a hole.
+                    recording.drawColor(glass.base);
+                    GlassTabBar.surfacePaths(source, index, leftOut);
+                    for (int i = 0; i < index; i++) {
+                        View sibling = source.getChildAt(i);
+                        if (sibling.getWidth() <= 0 || sibling.getBottom() <= top || sibling.getTop() >= top + tall) continue;
+                        Throwable leftOutDraw = GlassTabBar.drawLeavingOutSurfaces(recording, sibling, leftOut, 0);
+                        if (leftOutDraw != null) HookStatus.threw(FamilyNames.GLASS_SCREENS, HOOK + " view", leftOutDraw);
+                    }
+                } finally {
+                    backdrop.endRecording();
+                }
+                nodePad = pad;
+                recorded = true;
+                recordedAt = now;
+                lastX = x;
+                lastY = y;
+                lastWidth = width;
+                lastHeight = height;
+                tries.worked();
+            } catch (Throwable failure) {
+                // A recording cut short isn't shown: the sheet draws its plain tint until one works.
+                recorded = false;
+                if (tries.failed(now)) HookStatus.threw(FamilyNames.GLASS_SCREENS, HOOK, failure);
+            }
+        }
+
+        /** Draws the blurred backdrop over [bounds], the sheet's, and says whether it did. */
+        boolean drawBackdrop(Canvas canvas, Rect bounds) {
+            if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S || !recorded || node == null
+                    || !canvas.isHardwareAccelerated()) return false;
+            int saved = canvas.save();
+            try {
+                canvas.clipRect(bounds);
+                canvas.translate(bounds.left - nodePad, bounds.top - nodePad);
+                canvas.scale(DOWNSAMPLE, DOWNSAMPLE);
+                canvas.drawRenderNode(node);
+            } finally {
+                canvas.restoreToCount(saved);
+            }
+            return true;
+        }
+    }
+
+    /**
+     * The sheet's background while the glass is on: the blur, the tint over it, a sheen from the top and a lit
+     * rim that runs round the rounded top and fades down the sides.
+     */
+    static final class SheetGlass extends Drawable {
+        private final Dress owner;
+        private final float radius;
+        private final float density;
+        private final Paint paint = new Paint();
+        private final Paint sheen = new Paint();
+        private final Paint rim = new Paint(Paint.ANTI_ALIAS_FLAG);
+        private final Path shape = new Path();
+        private final Path edge = new Path();
+        private final RectF box = new RectF();
+        private final float[] corners;
+        private int sheenBottom = Integer.MIN_VALUE;
+        private int sheenTop = Integer.MIN_VALUE;
+        private boolean sheenDark;
+        private int rimTop = Integer.MIN_VALUE;
+        private int rimColour;
+        /** The colour the glass is tinted from: black on a dark screen, white on a light one. */
+        int base = Color.BLACK;
+        /** Whether the last draw had a backdrop to show. Read by tests. */
+        boolean blurred;
+
+        SheetGlass(Dress owner, float density) {
+            this.owner = owner;
+            this.density = density;
+            this.radius = CORNER_DP * density;
+            this.corners = new float[] {radius, radius, radius, radius, 0f, 0f, 0f, 0f};
+            rim.setStyle(Paint.Style.STROKE);
+            rim.setStrokeWidth(Math.max(1f, density));
+        }
+
+        @Override
+        public void draw(Canvas canvas) {
+            Rect bounds = getBounds();
+            if (bounds.isEmpty()) return;
+            box.set(bounds);
+            shape.rewind();
+            shape.addRoundRect(box, corners, Path.Direction.CW);
+            boolean dark = GlassTabBar.isDark(base);
+            int saved = canvas.save();
+            try {
+                canvas.clipPath(shape);
+                blurred = owner.drawBackdrop(canvas, bounds);
+                paint.setColor(GlassTabBar.tint(base, blurred, blurred ? TINT_SCALE : 1f));
+                canvas.drawRect(bounds, paint);
+                keepSheen(bounds, dark);
+                canvas.drawRect(bounds, sheen);
+            } finally {
+                canvas.restoreToCount(saved);
+            }
+            float inset = rim.getStrokeWidth() / 2f;
+            box.inset(inset, inset);
+            edge.rewind();
+            edge.addRoundRect(box, corners, Path.Direction.CW);
+            keepRim(bounds, dark);
+            canvas.drawPath(edge, rim);
+        }
+
+        /** Makes the sheen's gradient again when the glass's top, depth or shade changed. */
+        private void keepSheen(Rect bounds, boolean dark) {
+            int bottom = bounds.top + Math.min(bounds.height(), Math.round(SHEEN_DP * density));
+            if (sheenTop == bounds.top && sheenBottom == bottom && sheenDark == dark) return;
+            sheenTop = bounds.top;
+            sheenBottom = bottom;
+            sheenDark = dark;
+            sheen.setShader(new LinearGradient(0, bounds.top, 0, bottom,
+                    GlassTabBar.sheenTop(dark), 0x00ffffff, Shader.TileMode.CLAMP));
+        }
+
+        /** Makes the rim's gradient again when the glass's top or shade changed: lit at the top, gone [RIM_DP] down. */
+        private void keepRim(Rect bounds, boolean dark) {
+            int colour = dark ? RIM_DARK : RIM_LIGHT;
+            if (rimTop == bounds.top && rimColour == colour) return;
+            rimTop = bounds.top;
+            rimColour = colour;
+            rim.setShader(new LinearGradient(0, bounds.top, 0, bounds.top + RIM_DP * density,
+                    colour, colour & 0x00ffffff, Shader.TileMode.CLAMP));
+        }
+
+        @Override
+        public void getOutline(Outline outline) {
+            Rect bounds = getBounds();
+            // Round past the foot, so only the top corners are round.
+            outline.setRoundRect(bounds.left, bounds.top, bounds.right, bounds.bottom + Math.round(radius), radius);
+        }
+
+        @Override public void setAlpha(int alpha) { }
+        @Override public void setColorFilter(@Nullable ColorFilter colorFilter) { }
+        @Override public int getOpacity() {
+            return PixelFormat.TRANSLUCENT;
+        }
+    }
+
+    private static final class Watcher implements Application.ActivityLifecycleCallbacks {
+        @Override public void onActivityResumed(Activity activity) {
+            follow(activity);
+        }
+
+        @Override public void onActivityPaused(Activity activity) {
+            if (watched.get() == activity) unfollow();
+        }
+
+        @Override public void onActivityCreated(Activity activity, Bundle state) { }
+        @Override public void onActivityStarted(Activity activity) { }
+        @Override public void onActivityStopped(Activity activity) { }
+        @Override public void onActivitySaveInstanceState(Activity activity, Bundle state) { }
+        @Override public void onActivityDestroyed(Activity activity) { }
+    }
+
+    static void follow(Activity activity) {
+        unfollow();
+        try {
+            watched = new WeakReference<>(activity);
+            ViewTreeObserver.OnPreDrawListener listener = () -> {
+                check(activity);
+                return true;
+            };
+            activity.getWindow().getDecorView().getViewTreeObserver().addOnPreDrawListener(listener);
+            drawListener = listener;
+        } catch (Throwable failure) {
+            HookStatus.threw(FamilyNames.GLASS_SCREENS, HOOK, failure);
+        }
+    }
+
+    static void unfollow() {
+        Activity activity = watched.get();
+        ViewTreeObserver.OnPreDrawListener listener = drawListener;
+        drawListener = null;
+        watched = new WeakReference<>(null);
+        holder = new WeakReference<>(null);
+        searchedAt = -SEARCH_EVERY_MS;
+        try {
+            release();
+            if (activity == null || listener == null) return;
+            ViewTreeObserver observer = activity.getWindow().getDecorView().getViewTreeObserver();
+            if (observer.isAlive()) observer.removeOnPreDrawListener(listener);
+        } catch (Throwable failure) {
+            HookStatus.threw(FamilyNames.GLASS_SCREENS, HOOK, failure);
+        }
+    }
+}

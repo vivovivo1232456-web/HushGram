@@ -2242,3 +2242,7 @@ Time on each post	Tempo su ogni post
 Control the reel above comments	Controlla il reel sopra i commenti
 # context: Summary of Control the reel above comments (#665)
 With a reel's comments open, tap the reel above them to pause or play it, or hold it to play at 2x. The comments stay open.	Con i commenti di un reel aperti, tocca il reel sopra di essi per metterlo in pausa o riprodurlo, oppure tienilo premuto per riprodurlo a 2x. I commenti restano aperti.
+# context: Layout switch under Glass screens; the sheets are the panels that slide up from the bottom of the screen (comments, share, a post's menu)
+Glass sheets and menus	Vetro su pannelli e menu
+# context: Summary of Glass sheets and menus
+Draws the sheets that come up from the bottom of the screen, like comments, share and a post's menu, as frosted glass that blurs the screen behind them. Needs Android 12 or newer for the blur. It shows the next time a sheet opens.	Mostra i pannelli che salgono dal fondo dello schermo, come i commenti, la condivisione e il menu di un post, come vetro smerigliato che sfoca lo schermo dietro. Serve Android 12 o successivo per la sfocatura. Si vede alla prossima apertura di un pannello.

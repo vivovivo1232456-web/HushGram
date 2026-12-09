@@ -36,7 +36,8 @@ final class LayoutCategory {
         if (build.contains(PatchFamily.BOTTOM_SPACE) || build.contains(PatchFamily.PHONE_LAYOUT) || build.contains(PatchFamily.EMOJI_STYLE)
                 || build.contains(PatchFamily.ACCENT_COLOR) || build.contains(PatchFamily.LAUNCH_SCREEN)
                 || build.contains(PatchFamily.HEADER_TEXT) || build.contains(PatchFamily.FONT) || build.contains(PatchFamily.APP_ICON)
-                || build.contains(PatchFamily.SETTINGS_ROWS) || build.contains(PatchFamily.REFRESH_RATE)) {
+                || build.contains(PatchFamily.SETTINGS_ROWS) || build.contains(PatchFamily.REFRESH_RATE)
+                || build.contains(PatchFamily.GLASS_SCREENS)) {
             PreferenceCategory layout = category(screen, L10n.t("Layout"), SettingsIcons.LAYOUT,
                     L10n.t("Change how Instagram looks, from its colors to its emoji."));
             if (build.contains(PatchFamily.BOTTOM_SPACE)) {
@@ -119,6 +120,12 @@ final class LayoutCategory {
             if (build.contains(PatchFamily.APP_ICON)) {
                 layout.addPreference(mark(appIconRow(context), SettingsIcons.PHONE));
                 layout.addPreference(mark(page.customIconRow(context), SettingsIcons.STORIES));
+            }
+            if (build.contains(PatchFamily.GLASS_SCREENS)) {
+                layout.addPreference(toggle(context, Settings.GLASS_SHEETS, L10n.t("Glass sheets and menus"),
+                        L10n.t("Draws the sheets that come up from the bottom of the screen, like comments, share and a "
+                                + "post's menu, as frosted glass that blurs the screen behind them. Needs Android 12 or "
+                                + "newer for the blur. It shows the next time a sheet opens.")));
             }
             if (build.contains(PatchFamily.SETTINGS_ROWS)) layout.addPreference(page.settingsRowsRow(context));
         }

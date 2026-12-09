@@ -2157,3 +2157,7 @@ Time on each post	Thời gian mỗi bài viết
 Control the reel above comments	Điều khiển reel phía trên bình luận
 # context: Summary of Control the reel above comments (#665)
 With a reel's comments open, tap the reel above them to pause or play it, or hold it to play at 2x. The comments stay open.	Khi bình luận của reel đang mở, chạm vào reel phía trên để tạm dừng hoặc phát, hoặc giữ để phát ở tốc độ 2x. Bình luận vẫn mở.
+# context: Layout switch under Glass screens; the sheets are the panels that slide up from the bottom of the screen (comments, share, a post's menu)
+Glass sheets and menus	Kính cho bảng dưới và menu
+# context: Summary of Glass sheets and menus
+Draws the sheets that come up from the bottom of the screen, like comments, share and a post's menu, as frosted glass that blurs the screen behind them. Needs Android 12 or newer for the blur. It shows the next time a sheet opens.	Vẽ các bảng trượt lên từ cuối màn hình, như bình luận, chia sẻ và menu của bài viết, thành kính mờ làm nhòe màn hình phía sau. Cần Android 12 trở lên để có hiệu ứng mờ. Bạn sẽ thấy khi mở bảng lần tiếp theo.

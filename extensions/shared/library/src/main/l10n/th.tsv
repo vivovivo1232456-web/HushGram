@@ -2239,3 +2239,7 @@ Time on each post	เวลาในแต่ละโพสต์
 Control the reel above comments	ควบคุมรีลส์เหนือความคิดเห็น
 # context: Summary of Control the reel above comments (#665)
 With a reel's comments open, tap the reel above them to pause or play it, or hold it to play at 2x. The comments stay open.	ขณะเปิดความคิดเห็นของรีลส์ แตะรีลส์ด้านบนเพื่อหยุดชั่วคราวหรือเล่น หรือกดค้างไว้เพื่อเล่นที่ 2x ความคิดเห็นจะยังเปิดอยู่
+# context: Layout switch under Glass screens; the sheets are the panels that slide up from the bottom of the screen (comments, share, a post's menu)
+Glass sheets and menus	เอฟเฟกต์กระจกที่ชีตและเมนู
+# context: Summary of Glass sheets and menus
+Draws the sheets that come up from the bottom of the screen, like comments, share and a post's menu, as frosted glass that blurs the screen behind them. Needs Android 12 or newer for the blur. It shows the next time a sheet opens.	ทำให้ชีตที่เลื่อนขึ้นมาจากด้านล่างของหน้าจอ เช่น ความคิดเห็น แชร์ และเมนูของโพสต์ เป็นกระจกฝ้าที่เบลอหน้าจอที่อยู่ด้านหลัง ต้องใช้ Android 12 ขึ้นไปสำหรับเอฟเฟกต์เบลอ จะเห็นผลเมื่อเปิดชีตครั้งถัดไป
