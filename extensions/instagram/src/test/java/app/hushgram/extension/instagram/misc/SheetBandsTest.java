@@ -1,0 +1,317 @@
+/*
+ * Copyright 2026 HushGram contributors
+ * https://github.com/SysAdminDoc/HushGram
+ */
+package app.hushgram.extension.instagram.misc;
+
+import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.assertFalse;
+import static org.junit.Assert.assertNotNull;
+import static org.junit.Assert.assertNull;
+import static org.junit.Assert.assertTrue;
+
+import android.app.Activity;
+import android.content.Context;
+import android.graphics.Bitmap;
+import android.graphics.Canvas;
+import android.graphics.Color;
+import android.graphics.Rect;
+import android.view.Gravity;
+import android.view.View;
+import android.view.ViewGroup;
+import android.widget.FrameLayout;
+import android.widget.LinearLayout;
+import android.widget.RelativeLayout;
+
+import org.junit.Before;
+import org.junit.Test;
+import org.junit.runner.RunWith;
+import org.robolectric.Robolectric;
+import org.robolectric.RobolectricTestRunner;
+import org.robolectric.annotation.Config;
+import org.robolectric.annotation.GraphicsMode;
+import org.robolectric.shadows.ShadowLooper;
+
+/**
+ * The list in a sheet, the comments, running on up under the sheet's top and down under its foot, so the glass
+ * there has rows to blur. The sheet is as Instagram 454 lays a comments sheet out: a handle above the list, the
+ * comment box under it, and the list between them taking what is left.
+ */
+@RunWith(RobolectricTestRunner.class)
+@GraphicsMode(GraphicsMode.Mode.NATIVE)
+@Config(sdk = 33)
+public class SheetBandsTest {
+    private static final int WIDE = 1080;
+    private static final int TALL = 2000;
+    private static final int SHEET_HEIGHT = 1200;
+    private static final int HEADER = 60;
+    private static final int FOOTER = 200;
+    private static final int MATCH = ViewGroup.LayoutParams.MATCH_PARENT;
+
+    private Activity activity;
+    private FrameLayout root;
+    private FrameLayout sheet;
+    private ViewGroup content;
+    private View header;
+    private RecyclerView list;
+    private View footer;
+    private SheetBands bands;
+
+    /** The comments' list, named as Instagram's is, with rows enough to scroll. */
+    private static final class RecyclerView extends FrameLayout {
+        boolean scrolls = true;
+
+        RecyclerView(Context context) {
+            super(context);
+        }
+
+        @Override
+        public boolean canScrollVertically(int direction) {
+            return scrolls;
+        }
+    }
+
+    @Before
+    public void open() {
+        activity = Robolectric.buildActivity(Activity.class).setup().get();
+        root = new FrameLayout(activity);
+        sheet = new FrameLayout(activity);
+        header = new View(activity);
+        header.setBackgroundColor(Color.GRAY);
+        footer = new View(activity);
+        footer.setBackgroundColor(Color.DKGRAY);
+        list = new RecyclerView(activity);
+        for (int i = 0; i < 3; i++) {
+            View row = new View(activity);
+            row.setBackgroundColor(Color.RED);
+            FrameLayout.LayoutParams at = new FrameLayout.LayoutParams(MATCH, 300);
+            at.topMargin = i * 300;
+            list.addView(row, at);
+        }
+        LinearLayout column = new LinearLayout(activity);
+        column.setOrientation(LinearLayout.VERTICAL);
+        column.addView(header, new LinearLayout.LayoutParams(MATCH, HEADER));
+        column.addView(list, new LinearLayout.LayoutParams(MATCH, 0, 1f));
+        column.addView(footer, new LinearLayout.LayoutParams(MATCH, FOOTER));
+        content = column;
+        show();
+        bands = new SheetBands(sheet);
+    }
+
+    private void show() {
+        sheet.removeAllViews();
+        root.removeAllViews();
+        sheet.addView(content, new FrameLayout.LayoutParams(MATCH, MATCH));
+        root.addView(sheet, new FrameLayout.LayoutParams(MATCH, SHEET_HEIGHT, Gravity.BOTTOM));
+        activity.setContentView(root);
+        layout();
+    }
+
+    private void layout() {
+        ShadowLooper.idleMainLooper();
+        // The window is taller than the screen the sheet sits in, so its foot is the sheet's own.
+        activity.getWindow().getDecorView().layout(0, 0, WIDE, 2 * TALL);
+        root.measure(View.MeasureSpec.makeMeasureSpec(WIDE, View.MeasureSpec.EXACTLY),
+                View.MeasureSpec.makeMeasureSpec(TALL, View.MeasureSpec.EXACTLY));
+        root.layout(0, 0, WIDE, TALL);
+    }
+
+    private static int windowTop(View view) {
+        int[] at = new int[2];
+        view.getLocationInWindow(at);
+        return at[1];
+    }
+
+    /** The handle and the comment box stay where they were; the list is pulled out to the sheet's top and foot. */
+    @Test
+    public void theListRunsOnUnderTheTopAndTheFoot() {
+        int top = windowTop(sheet);
+        bands.follow(1000L);
+        assertTrue(bands.reaching());
+        assertEquals(HEADER, bands.topGap());
+        assertEquals(FOOTER, bands.bottomGap());
+        layout();
+        assertEquals("the list starts at the sheet's top", top, windowTop(list));
+        assertEquals("and ends at its foot", top + SHEET_HEIGHT, windowTop(list) + list.getHeight());
+        assertEquals("the handle stays", top, windowTop(header));
+        assertEquals("and so does the comment box", top + SHEET_HEIGHT - FOOTER, windowTop(footer));
+        assertEquals(HEADER, list.getPaddingTop());
+        assertEquals(FOOTER, list.getPaddingBottom());
+        assertFalse("the list draws out there", list.getClipToPadding());
+        assertFalse("and so does what holds it", content.getClipChildren());
+        assertFalse(sheet.getClipChildren());
+
+        bands.follow(1100L);
+        assertEquals("only the middle of the list is drawn sharp", new Rect(0, HEADER, WIDE, SHEET_HEIGHT - FOOTER),
+                list.getClipBounds());
+    }
+
+    /** Checked once the layout has had its time, the pull holds, and it isn't made twice. */
+    @Test
+    public void thePullHoldsOnceTheLayoutHasComeOut() {
+        bands.follow(1000L);
+        layout();
+        bands.follow(2000L);
+        assertTrue(bands.reaching());
+        bands.follow(2500L);
+        assertTrue(bands.reaching());
+        assertEquals(HEADER, list.getPaddingTop());
+        assertEquals(-HEADER, ((ViewGroup.MarginLayoutParams) list.getLayoutParams()).topMargin);
+    }
+
+    /** Everything goes back as it was. */
+    @Test
+    public void everythingIsGivenBack() {
+        int top = windowTop(sheet);
+        bands.follow(1000L);
+        layout();
+        bands.release();
+        layout();
+        assertFalse(bands.reaching());
+        assertEquals(top + HEADER, windowTop(list));
+        assertEquals(0, ((ViewGroup.MarginLayoutParams) list.getLayoutParams()).topMargin);
+        assertEquals(0, ((ViewGroup.MarginLayoutParams) list.getLayoutParams()).bottomMargin);
+        assertEquals(0, list.getPaddingTop());
+        assertEquals(0, list.getPaddingBottom());
+        assertTrue(list.getClipToPadding());
+        assertTrue(content.getClipChildren());
+        assertNull(list.getClipBounds());
+    }
+
+    /** A list that doesn't scroll has nothing to go behind the glass. */
+    @Test
+    public void aListThatDoesNotScrollIsLeftAlone() {
+        list.scrolls = false;
+        bands.follow(1000L);
+        assertFalse(bands.reaching());
+        assertEquals(0, ((ViewGroup.MarginLayoutParams) list.getLayoutParams()).topMargin);
+    }
+
+    /** A layout this doesn't pull, since the list's parent isn't a frame or a column, is left as Instagram has it. */
+    @Test
+    public void aLayoutThisDoesNotMoveIsLeftAlone() {
+        RelativeLayout relative = new RelativeLayout(activity);
+        header.setId(101);
+        footer.setId(103);
+        RelativeLayout.LayoutParams head = new RelativeLayout.LayoutParams(MATCH, HEADER);
+        head.addRule(RelativeLayout.ALIGN_PARENT_TOP);
+        RelativeLayout.LayoutParams foot = new RelativeLayout.LayoutParams(MATCH, FOOTER);
+        foot.addRule(RelativeLayout.ALIGN_PARENT_BOTTOM);
+        RelativeLayout.LayoutParams between = new RelativeLayout.LayoutParams(MATCH, MATCH);
+        between.addRule(RelativeLayout.BELOW, 101);
+        between.addRule(RelativeLayout.ABOVE, 103);
+        ((ViewGroup) header.getParent()).removeAllViews();
+        relative.addView(header, head);
+        relative.addView(footer, foot);
+        relative.addView(list, between);
+        content = relative;
+        show();
+        bands = new SheetBands(sheet);
+        bands.follow(1000L);
+        assertFalse(bands.reaching());
+        assertEquals(0, list.getPaddingTop());
+    }
+
+    /**
+     * A layout that puts the list where it likes, whatever its margins say, doesn't come out as asked: everything is put
+     * back, and it is given up after a few tries.
+     */
+    @Test
+    public void aLayoutThatDoesNotComeOutIsPutBackAndGivenUp() {
+        FrameLayout pinned = new FrameLayout(activity) {
+            @Override
+            protected void onLayout(boolean changed, int left, int top, int right, int bottom) {
+                header.layout(0, 0, right - left, HEADER);
+                list.layout(0, HEADER, right - left, bottom - top - FOOTER);
+                footer.layout(0, bottom - top - FOOTER, right - left, bottom - top);
+            }
+        };
+        ((ViewGroup) header.getParent()).removeAllViews();
+        pinned.addView(header, new FrameLayout.LayoutParams(MATCH, HEADER));
+        pinned.addView(list, new FrameLayout.LayoutParams(MATCH, MATCH));
+        pinned.addView(footer, new FrameLayout.LayoutParams(MATCH, FOOTER));
+        content = pinned;
+        show();
+        bands = new SheetBands(sheet);
+
+        long now = 1000L;
+        for (int round = 0; round <= SheetBands.RETRIES; round++) {
+            bands.follow(now);
+            assertTrue("pulled for a moment", bands.reaching());
+            layout();
+            now += SheetBands.SETTLE_MS + 10;
+            bands.follow(now);
+            assertFalse("then put back", bands.reaching());
+            assertEquals(0, list.getPaddingTop());
+            assertEquals(0, ((ViewGroup.MarginLayoutParams) list.getLayoutParams()).topMargin);
+            now += SheetBands.SEARCH_EVERY_MS + 10;
+        }
+        bands.follow(now);
+        assertFalse("given up", bands.reaching());
+    }
+
+    /** A view before the list in a frame, in a band, is brought to the front so it is touched before the list is. */
+    @Test
+    public void aHandleBeforeTheListInAFrameIsBroughtToTheFront() {
+        FrameLayout frame = new FrameLayout(activity);
+        ((ViewGroup) header.getParent()).removeAllViews();
+        frame.addView(header, new FrameLayout.LayoutParams(MATCH, HEADER, Gravity.TOP));
+        FrameLayout.LayoutParams between = new FrameLayout.LayoutParams(MATCH, MATCH);
+        between.topMargin = HEADER;
+        between.bottomMargin = FOOTER;
+        frame.addView(list, between);
+        frame.addView(footer, new FrameLayout.LayoutParams(MATCH, FOOTER, Gravity.BOTTOM));
+        content = frame;
+        show();
+        bands = new SheetBands(sheet);
+        assertTrue(frame.indexOfChild(header) < frame.indexOfChild(list));
+        bands.follow(1000L);
+        assertTrue(bands.reaching());
+        assertTrue("the handle is over the list now", frame.indexOfChild(header) > frame.indexOfChild(list));
+        layout();
+        assertEquals(windowTop(sheet), windowTop(list));
+    }
+
+    /** Instagram's lines in the bands are clear while the glass is on, and back when it goes. */
+    @Test
+    public void aLineInABandIsClearedAndGivenBack() {
+        View line = new View(activity);
+        line.setBackgroundColor(Color.WHITE);
+        content.addView(line, 1, new LinearLayout.LayoutParams(MATCH, 1));
+        layout();
+        bands.follow(1000L);
+        assertTrue(bands.reaching());
+        assertEquals(0f, line.getAlpha(), 0f);
+        assertEquals("the handle is not a line", 1f, header.getAlpha(), 0f);
+        bands.release();
+        assertEquals(1f, line.getAlpha(), 0f);
+    }
+
+    /** A list that leaves the sheet is let go of. */
+    @Test
+    public void aListThatLeavesIsLetGo() {
+        bands.follow(1000L);
+        assertTrue(bands.reaching());
+        content.removeView(list);
+        bands.follow(1100L);
+        assertFalse(bands.reaching());
+    }
+
+    /** The rows in the bands are blurred on the GPU: a canvas that isn't one draws nothing and doesn't throw. */
+    @Test
+    public void aSoftwareCanvasDrawsNothing() {
+        bands.follow(1000L);
+        layout();
+        Bitmap bitmap = Bitmap.createBitmap(WIDE, SHEET_HEIGHT, Bitmap.Config.ARGB_8888);
+        bands.draw(new Canvas(bitmap), Color.BLACK);
+        assertEquals(0, Color.alpha(bitmap.getPixel(10, 10)));
+        assertNotNull(list.getClipBounds());
+    }
+
+    @Test
+    public void theListIsTheWidestAndTallestRecyclerView() {
+        assertEquals(list, SheetBands.listIn(sheet));
+        assertTrue(SheetBands.isRecycler(list));
+        assertFalse(SheetBands.isRecycler(header));
+    }
+}

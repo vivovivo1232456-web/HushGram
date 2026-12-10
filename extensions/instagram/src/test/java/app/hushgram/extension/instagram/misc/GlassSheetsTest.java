@@ -55,6 +55,7 @@ public class GlassSheetsTest {
     private static final int SHEET_HEIGHT = 1200;
     private static final int HOLDER_ID = 0x7f000011;
     private static final int SHEET_ID = 0x7f000012;
+    private static final int DIMMER_ID = 0x7f000013;
     private static final int MATCH = ViewGroup.LayoutParams.MATCH_PARENT;
 
     @Rule public final SettingsContextRule settings = new SettingsContextRule();
@@ -75,12 +76,14 @@ public class GlassSheetsTest {
         GlassSheets.unfollow();
         GlassTabBar.idForTests(GlassSheets.HOLDER, HOLDER_ID);
         GlassTabBar.idForTests(GlassSheets.SHEET, SHEET_ID);
+        GlassTabBar.idForTests(GlassTabBar.SHEET_DIMMER, DIMMER_ID);
         activity = Robolectric.buildActivity(Activity.class).setup().get();
         root = new FrameLayout(activity);
         screen = new View(activity);
         screen.setBackgroundColor(Color.RED);
         View dimmer = new View(activity);
         dimmer.setBackgroundColor(0x80000000);
+        dimmer.setId(DIMMER_ID);
         holder = new FrameLayout(activity);
         holder.setId(HOLDER_ID);
         sheet = new FrameLayout(activity);
@@ -112,6 +115,7 @@ public class GlassSheetsTest {
         GlassSheets.unfollow();
         GlassTabBar.idForTests(GlassSheets.HOLDER, null);
         GlassTabBar.idForTests(GlassSheets.SHEET, null);
+        GlassTabBar.idForTests(GlassTabBar.SHEET_DIMMER, null);
         resetAll();
     }
 
@@ -223,6 +227,7 @@ public class GlassSheetsTest {
         String report = HookStatus.report().toString();
         assertTrue("no backdrop recorded: " + report, GlassSheets.recordedForTests());
         assertFalse(report, report.contains(GlassSheets.HOOK));
+        assertEquals("the screen is recorded and the black dimmed over it is not", 1, GlassSheets.drawnViewsForTests());
 
         // First in its parent, with nothing drawn before it, the holder has no screen to show.
         root.removeView(holder);
@@ -306,6 +311,56 @@ public class GlassSheetsTest {
         assertTrue(GlassSheets.fills(new ColorDrawable(0x80000000)));
         assertFalse(GlassSheets.fills(new ColorDrawable(Color.TRANSPARENT)));
         assertFalse(GlassSheets.fills(null));
+    }
+
+    /** Instagram's sheets are rounded shapes filled with a gray, which a drawable calls translucent for its corners. */
+    @Test
+    @GraphicsMode(GraphicsMode.Mode.NATIVE)
+    @Config(sdk = 33)
+    public void aRoundedShapeWithAColourInItsMiddleIsAFill() {
+        GradientDrawable rounded = new GradientDrawable();
+        rounded.setColor(0xff191c1f);
+        rounded.setCornerRadii(new float[] {40f, 40f, 40f, 40f, 0f, 0f, 0f, 0f});
+        assertTrue(GlassSheets.fills(rounded));
+        GradientDrawable almost = new GradientDrawable();
+        almost.setColor(0xf2262626);
+        almost.setCornerRadius(40f);
+        assertTrue("a 95% gray covers the glass too", GlassSheets.fills(almost));
+        GradientDrawable faint = new GradientDrawable();
+        faint.setColor(0x20ffffff);
+        faint.setCornerRadius(40f);
+        assertFalse("a faint wash lets it show", GlassSheets.fills(faint));
+        GradientDrawable outline = new GradientDrawable();
+        outline.setColor(Color.TRANSPARENT);
+        outline.setStroke(3, Color.WHITE);
+        outline.setCornerRadius(40f);
+        assertFalse("an outline has nothing in its middle", GlassSheets.fills(outline));
+        GradientDrawable fresh = new GradientDrawable();
+        fresh.setColor(0xff191c1f);
+        fresh.setCornerRadius(20f);
+        fresh.setBounds(1, 2, 3, 4);
+        assertTrue(GlassSheets.fills(fresh));
+        assertEquals("the bounds it had are put back", new android.graphics.Rect(1, 2, 3, 4), fresh.getBounds());
+    }
+
+    /** A screen inside the sheet a few levels down, a little narrower than it, is no less a cover. */
+    @Test
+    @GraphicsMode(GraphicsMode.Mode.NATIVE)
+    @Config(sdk = 33)
+    public void aFillSeveralLevelsDownAndNotQuiteTheSheetsWidthComesOff() {
+        ViewGroup inner = content;
+        for (int level = 0; level < 4; level++) {
+            FrameLayout next = new FrameLayout(activity);
+            inner.addView(next, new ViewGroup.LayoutParams(MATCH, MATCH));
+            inner = next;
+        }
+        View screenFill = new View(activity);
+        screenFill.setBackgroundColor(0xff191c1f);
+        inner.addView(screenFill, new ViewGroup.LayoutParams(Math.round(WIDE * 0.9f), 400));
+        layout();
+        Settings.GLASS_SHEETS.save(true);
+        frame();
+        assertNull(screenFill.getBackground());
     }
 
     /** Off the GPU there's no blur: a firmer tint from the theme's colour, rounded at the top only. */

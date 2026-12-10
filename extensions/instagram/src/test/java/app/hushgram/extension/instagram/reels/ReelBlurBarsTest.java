@@ -1317,4 +1317,17 @@ public class ReelBlurBarsTest {
         assertFalse(ReelBlurBars.drawBeside(canvas, page, new Rect(0, 0, WIDTH, 100)));
         assertFalse(ReelBlurBars.drawBeside(canvas, null, new Rect(0, 0, WIDTH, 100)));
     }
+
+    /**
+     * The cover that fills a page around a picture smaller than it, and the bands under the system bars, are blurred on the
+     * GPU too: on a canvas that isn't one, or with nothing to put it in, they draw nothing and say so.
+     */
+    @Test
+    public void aCoverIsNotDrawnWhereItCannotBe() {
+        android.graphics.Canvas canvas = canvas();
+        assertFalse(ReelBlurBars.drawCover(canvas, video, page, 0, 0, WIDTH, 100));
+        assertFalse(ReelBlurBars.drawCover(canvas, video, null, 0, 0, WIDTH, 100));
+        assertFalse(ReelBlurBars.drawBeyond(canvas, page, video, 0, 0, WIDTH, 100, true));
+        assertFalse(ReelBlurBars.drawBeyond(canvas, null, video, 0, 0, WIDTH, 100, false));
+    }
 }

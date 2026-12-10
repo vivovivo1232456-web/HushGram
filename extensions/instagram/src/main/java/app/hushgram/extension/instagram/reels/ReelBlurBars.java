@@ -214,6 +214,16 @@ public final class ReelBlurBars {
     private static int liveNext;
     @Nullable private static RenderEffect liveBlur;
     private static float liveBlurPx;
+    /**
+     * How far the cover drawn behind a picture smaller than its page is blurred, in dp of the screen. It is stretched
+     * to fill the window, so what it shows is a good deal larger than the video is, and wants more blur than the bars
+     * that only run the picture's edge on.
+     */
+    static final float COVER_BLUR_DP = 18f;
+    /** The cover is worked out at 1 over this much of its size and scaled up, which blurs as wide at a sixteenth of the cost. */
+    static final int COVER_DOWN = 4;
+    @Nullable private static RenderEffect coverBlur;
+    private static float coverBlurPx;
     /** Set once the live strip has thrown, so the small blurred copy is painted instead from then on. */
     private static volatile boolean liveFailed;
     /** The step a failure drawing the live strip is reported under. */
@@ -318,9 +328,14 @@ public final class ReelBlurBars {
             }
             float scale = (right - left) / shown.getWidth();
             LivePages live = owner.livePages();
+            // A page whose picture doesn't fill it has no live pages, but its video still draws the bands.
+            TextureView beside = live == null ? owner.besideVideo() : null;
+            View host = bandsHost == null ? null : bandsHost.get();
             boolean drew = false;
             if (bandTop > top) {
-                if (live == null || !drawLive(canvas, live, shown, left, top, right, bandTop, bandTop, true)) {
+                boolean liveTop = live != null && drawLive(canvas, live, shown, left, top, right, bandTop, bandTop, true);
+                if (!liveTop && beside != null) liveTop = drawBeyond(canvas, host, beside, left, top, right, bandTop, true);
+                if (!liveTop) {
                     int saved = canvas.save();
                     canvas.clipRect(left, top, right, bandTop);
                     canvas.translate(left, bandTop);
@@ -328,13 +343,14 @@ public final class ReelBlurBars {
                     canvas.drawBitmap(shown, 0, 0, STRIP_PAINT);
                     canvas.restoreToCount(saved);
                 }
-                View host = bandsHost == null ? null : bandsHost.get();
                 boolean darkIcons = host != null && darkStatusIcons.test(host);
                 canvas.drawRect(left, top, right, bandTop, darkIcons ? STATUS_LIGHT : STATUS_DIM);
                 drew = true;
             }
             if (bandBottom < bottom) {
-                if (live == null || !drawLive(canvas, live, shown, left, bandBottom, right, bottom, bandAnchor, false)) {
+                boolean liveBottom = live != null && drawLive(canvas, live, shown, left, bandBottom, right, bottom, bandAnchor, false);
+                if (!liveBottom && beside != null) liveBottom = drawBeyond(canvas, host, beside, left, bandBottom, right, bottom, false);
+                if (!liveBottom) {
                     int saved = canvas.save();
                     canvas.clipRect(left, bandBottom, right, bottom);
                     canvas.translate(left, bandAnchor + shown.getHeight() * scale);
@@ -422,6 +438,11 @@ public final class ReelBlurBars {
             liveBlur = RenderEffect.createBlurEffect(blur, blur, Shader.TileMode.CLAMP);
             liveBlurPx = blur;
         }
+        return pooledNode(width, height, liveBlur);
+    }
+
+    /** The next of the live nodes, [width] by [height], blurring with [effect]. */
+    private static RenderNode pooledNode(int width, int height, RenderEffect effect) {
         RenderNode node = liveNodes[liveNext];
         if (node == null) {
             node = new RenderNode("hushgram:live-strip");
@@ -430,8 +451,121 @@ public final class ReelBlurBars {
         liveNext = (liveNext + 1) % LIVE_NODES;
         node.setPosition(0, 0, width, height);
         node.setClipToBounds(true);
-        node.setRenderEffect(liveBlur);
+        node.setRenderEffect(effect);
         return node;
+    }
+
+    /**
+     * Draws the playing [video] itself, stretched to cover [target]'s whole window and blurred on the GPU, into [left],
+     * [top], [right], [bottom] of [canvas], which is [target]'s: the part of one backdrop that every piece of the screen
+     * around a picture smaller than its page shares, the sides beside it, the status bar's band and the navigation bar's,
+     * so they run on from each other and follow every frame the video shows, as the bars above and below a wide
+     * picture do ({@link #drawReflection}). The video is placed as the small copy of it is: centred, at the larger of
+     * the two scales that make it reach the window's edges. Says false, having drawn nothing, where {@link #drawLive}
+     * would, and for good once it has thrown.
+     */
+    static boolean drawCover(Canvas canvas, TextureView video, @Nullable View target, float left, float top, float right,
+                             float bottom) {
+        if (target == null || Build.VERSION.SDK_INT < LIVE_SDK || liveFailed || !canvas.isHardwareAccelerated()) return false;
+        try {
+            int width = Math.round(right - left);
+            int height = Math.round(bottom - top);
+            View decor = target.getRootView();
+            if (width <= 0 || height <= 0 || decor.getWidth() <= 0 || decor.getHeight() <= 0 || video.getWidth() <= 0
+                    || video.getHeight() <= 0 || !video.isAvailable() || !video.isAttachedToWindow()) {
+                return false;
+            }
+            Matrix transform = new Matrix();
+            video.getTransform(transform);
+            RectF content = new RectF(0, 0, video.getWidth(), video.getHeight());
+            transform.mapRect(content);
+            if (content.width() < 1f || content.height() < 1f) return false;
+            int[] at = new int[2];
+            target.getLocationInWindow(at);
+            float scale = Math.max(decor.getWidth() / content.width(), decor.getHeight() / content.height());
+            float density = video.getResources().getDisplayMetrics().density;
+            float blur = COVER_BLUR_DP * density / COVER_DOWN;
+            if (coverBlur == null || coverBlurPx != blur) {
+                coverBlur = RenderEffect.createBlurEffect(blur, blur, Shader.TileMode.CLAMP);
+                coverBlurPx = blur;
+            }
+            int nodeWidth = (width + COVER_DOWN - 1) / COVER_DOWN;
+            int nodeHeight = (height + COVER_DOWN - 1) / COVER_DOWN;
+            RenderNode node = pooledNode(nodeWidth, nodeHeight, coverBlur);
+            Canvas recording = node.beginRecording(nodeWidth, nodeHeight);
+            try {
+                recording.scale(1f / COVER_DOWN, 1f / COVER_DOWN);
+                recording.translate(decor.getWidth() / 2f - (at[0] + left) - content.centerX() * scale,
+                        decor.getHeight() / 2f - (at[1] + top) - content.centerY() * scale);
+                recording.scale(scale, scale);
+                video.draw(recording);
+            } finally {
+                node.endRecording();
+            }
+            int saved = canvas.save();
+            canvas.translate(left, top);
+            canvas.clipRect(0, 0, width, height);
+            canvas.scale(COVER_DOWN, COVER_DOWN);
+            canvas.drawRenderNode(node);
+            canvas.restoreToCount(saved);
+            return true;
+        } catch (Throwable failure) {
+            liveFailed = true;
+            HookStatus.threw(FamilyNames.REEL_BLUR_BARS, DRAW_REFLECTION, failure);
+            return false;
+        }
+    }
+
+    /**
+     * Draws a band of [target]'s canvas, [left] to [right] and [top] to [bottom], above the page (the status bar's) when
+     * [above], otherwise below it (the navigation bar's), from [video] of a page whose picture doesn't fill it: run on
+     * from the picture's top or bottom edge when the picture spans the window, as the bars above and below it are, and
+     * as one backdrop that covers the window ({@link #drawCover}) when it doesn't, as while comments are open
+     * under a reel shrunk above them. Says false, having drawn nothing, where those would. Never throws.
+     */
+    static boolean drawBeyond(Canvas canvas, @Nullable View target, TextureView video, float left, float top, float right,
+                              float bottom, boolean above) {
+        try {
+            if (target == null || !video.isAttachedToWindow() || video.getWidth() <= 0 || video.getHeight() <= 0) return false;
+            RectF picture = new RectF();
+            Rect box = new Rect();
+            if (!pictureInWindow(video, picture, box)) return false;
+            int[] at = new int[2];
+            target.getLocationInWindow(at);
+            float windowWidth = target.getRootView().getWidth();
+            boolean spans = picture.left <= SIDE_SLACK && picture.right >= windowWidth - SIDE_SLACK;
+            if (!spans) return drawCover(canvas, video, target, left, top, right, bottom);
+            float axis = above ? Math.max(picture.top - at[1], bottom) : Math.min(picture.bottom - at[1], top);
+            return drawReflection(canvas, video, left, top, right, bottom, axis, box.left - at[0], box.top - at[1],
+                    picture.left - at[0], picture.right - at[0]);
+        } catch (Throwable failure) {
+            HookStatus.threw(FamilyNames.REEL_BLUR_BARS, DRAW_REFLECTION, failure);
+            return false;
+        }
+    }
+
+    /**
+     * Where [video]'s picture is, with the video's own transform applied and the scale of the views it sits in, and where
+     * its view starts, both in its window's coordinates. False when it isn't in a window.
+     */
+    static boolean pictureInWindow(TextureView video, RectF picture, Rect box) {
+        View root = video.getRootView();
+        if (!(root instanceof ViewGroup) || video.getWidth() <= 0 || video.getHeight() <= 0) return false;
+        box.set(0, 0, video.getWidth(), video.getHeight());
+        try {
+            ((ViewGroup) root).offsetDescendantRectToMyCoords(video, box);
+        } catch (IllegalArgumentException gone) {
+            return false;
+        }
+        Matrix transform = new Matrix();
+        video.getTransform(transform);
+        RectF content = new RectF(0, 0, video.getWidth(), video.getHeight());
+        transform.mapRect(content);
+        float across = box.width() / (float) video.getWidth();
+        float down = box.height() / (float) video.getHeight();
+        picture.set(content.left * across, content.top * down, content.right * across, content.bottom * down);
+        picture.offset(box.left, box.top);
+        return true;
     }
 
     /**
@@ -529,6 +663,12 @@ public final class ReelBlurBars {
         video.getTransform(scratch);
         picture.set(0, 0, video.getWidth(), video.getHeight());
         scratch.mapRect(picture);
+        // Views the video sits in may be scaled, as when comments shrink the reel above them: box is then smaller than the view.
+        if (video.getWidth() > 0 && video.getHeight() > 0 && (box.width() != video.getWidth() || box.height() != video.getHeight())) {
+            float across = box.width() / (float) video.getWidth();
+            float down = box.height() / (float) video.getHeight();
+            picture.set(picture.left * across, picture.top * down, picture.right * across, picture.bottom * down);
+        }
         picture.offset(box.left, box.top);
         return true;
     }
@@ -1122,12 +1262,23 @@ public final class ReelBlurBars {
                 }
                 ReelCommentBar.invalidate();
             }
-            if (!liveOn || stripOwner != this) return;
+            if (stripOwner != this || (!liveOn && besideVideo() == null)) return;
             View bar = barRef == null ? null : barRef.get();
             if (bar != null && bar.isShown()) bar.invalidate();
             View host = bandsHost == null ? null : bandsHost.get();
             if (host != null) host.invalidate();
             ReelCommentBar.invalidate();
+        }
+
+        /**
+         * The video of the page on screen whose picture doesn't fill it, when the bands under the system bars can be drawn
+         * from it every frame, or null.
+         */
+        @Nullable
+        TextureView besideVideo() {
+            if (!liveWanted()) return null;
+            TextureView video = sideVideo == null ? null : sideVideo.get();
+            return video != null && video.isAttachedToWindow() ? video : null;
         }
 
         /** The window gained focus, as it does coming back from the background. */
@@ -1688,7 +1839,14 @@ public final class ReelBlurBars {
                         || source.getHeight() <= 0 || !placeIn(source, host, transform, picture, box)) {
                     return;
                 }
-                if (picture.left > bounds.left + SIDE_SLACK || picture.right < bounds.right - SIDE_SLACK) return;
+                if (picture.left > bounds.left + SIDE_SLACK || picture.right < bounds.right - SIDE_SLACK) {
+                    // A picture smaller than its page, as when comments shrink it above them: the whole page behind it is the
+                    // video, stretched to cover the window and blurred, live, the same backdrop the bands under the bars draw from.
+                    if (drawCover(canvas, source, host, bounds.left, bounds.top, bounds.right, bounds.bottom)) {
+                        canvas.drawRect(bounds, dim);
+                    }
+                    return;
+                }
                 if (picture.top > bounds.top + 1f
                         && drawReflection(canvas, source, bounds.left, bounds.top, bounds.right, picture.top, picture.top,
                         box.left, box.top, picture.left, picture.right)) {

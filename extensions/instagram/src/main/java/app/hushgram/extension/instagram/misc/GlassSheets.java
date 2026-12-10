@@ -8,6 +8,7 @@ import android.app.Activity;
 import android.app.Application;
 import android.content.Context;
 import android.content.res.Configuration;
+import android.graphics.Bitmap;
 import android.graphics.Canvas;
 import android.graphics.Color;
 import android.graphics.ColorFilter;
@@ -41,6 +42,7 @@ import java.util.HashMap;
 import java.util.HashSet;
 import java.util.Map;
 import java.util.Set;
+import java.util.WeakHashMap;
 
 import app.hushgram.extension.instagram.settings.FamilyNames;
 import app.hushgram.extension.instagram.settings.Settings;
@@ -73,6 +75,7 @@ import app.hushgram.extension.shared.diagnostics.HookStatus;
 public final class GlassSheets {
     static final String HOOK = "sheet glass";
     static final String COUNT_SHEETS = "sheets glazed";
+    static final String COUNT_FILLS = "sheet fills taken off";
     /** Where Instagram puts a bottom sheet over the screens, and the box in it that wears the sheet's background. */
     static final String HOLDER = "layout_container_bottom_sheet";
     static final String SHEET = "bottom_sheet_container";
@@ -82,12 +85,22 @@ public final class GlassSheets {
     static final int DOWNSAMPLE = 4;
     /** The sheet's rounded top, in dp. Rounder than Instagram's, so what it draws never shows past the glass. */
     static final int CORNER_DP = 28;
-    /** How many levels down in the sheet fills are taken off. */
-    static final int CLEAR_DEPTH = 4;
+    /** How many levels down in the sheet fills are taken off. Instagram's own screens sit a few levels in. */
+    static final int CLEAR_DEPTH = 7;
+    /** How much of the sheet's width a view has to run to have its fill taken off, as a share. Instagram insets some screens a little. */
+    static final float FILL_SHARE = 0.6f;
+    /** How opaque a drawable has to paint at its middle, 0 to 255, to count as a fill: the 95% grays Instagram uses cover the glass too. */
+    static final int FILL_ALPHA = 0xA0;
+    /** The side of the small picture a shape is drawn into to see whether it fills, in px. */
+    static final int PROBE = 16;
     /** The shortest a fill can be and still be taken off, in dp: a divider is a thin full-width fill, not a surface. */
     static final int MIN_FILL_DP = 32;
-    /** The sheet's tint, as a share of the tab bar's: a list of text over a busy screen wants more than a pill does. */
-    static final float TINT_SCALE = 1.25f;
+    /**
+     * How much of the sheet's colour goes over the blur, 0 to 255: text over a busy screen wants more than a pill does,
+     * and light glass, whose text is dark, more than dark.
+     */
+    static final int TINT_DARK = 0xA2;
+    static final int TINT_LIGHT = 0xC8;
     /** How far down the sheet the sheen and the rim reach, in dp. */
     static final int SHEEN_DP = 140;
     static final int RIM_DP = 56;
@@ -131,6 +144,19 @@ public final class GlassSheets {
     static SheetGlass glassForTests() {
         Dress now = dress;
         return now == null ? null : now.glass;
+    }
+
+    /** How many views before the holder the backdrop holds. For tests. */
+    static int drawnViewsForTests() {
+        Dress now = dress;
+        return now == null ? 0 : now.drawnViews;
+    }
+
+    /** The bands of the list in the sheet, or null. For tests. */
+    @Nullable
+    static SheetBands bandsForTests() {
+        Dress now = dress;
+        return now == null ? null : now.bands;
     }
 
     /** Whether the glass has recorded a backdrop to show. For tests. */
@@ -214,11 +240,43 @@ public final class GlassSheets {
         }
     }
 
+    /** What each background has been found to do, by the drawable, so a shape is drawn into a small picture once. */
+    private static final Map<Drawable, Boolean> PAINTS_OVER = new WeakHashMap<>();
+
     /** Whether [background] fills its view with colour, so the glass under it would not show. */
     static boolean fills(@Nullable Drawable background) {
         if (background == null || background instanceof SheetGlass) return false;
         if (background instanceof ColorDrawable) return Color.alpha(((ColorDrawable) background).getColor()) != 0;
-        return background.getOpacity() == PixelFormat.OPAQUE;
+        int opacity = background.getOpacity();
+        if (opacity == PixelFormat.OPAQUE) return true;
+        if (opacity == PixelFormat.TRANSPARENT) return false;
+        return paintsOverMiddle(background);
+    }
+
+    /**
+     * Whether a shape, a layer list or a selector, which says it is translucent because its corners are, paints a
+     * colour over its middle: Instagram's sheets are rounded shapes filled with the theme's gray. Drawn once into a
+     * small picture, where its bounds are put back after. False when it can't be drawn.
+     */
+    private static boolean paintsOverMiddle(Drawable background) {
+        Boolean known = PAINTS_OVER.get(background);
+        if (known != null) return known;
+        boolean filled = false;
+        Rect was = background.copyBounds();
+        Bitmap probe = null;
+        try {
+            probe = Bitmap.createBitmap(PROBE, PROBE, Bitmap.Config.ARGB_8888);
+            background.setBounds(0, 0, PROBE, PROBE);
+            background.draw(new Canvas(probe));
+            filled = Color.alpha(probe.getPixel(PROBE / 2, PROBE / 2)) >= FILL_ALPHA;
+        } catch (Throwable ignored) {
+            filled = false;
+        } finally {
+            background.setBounds(was);
+            if (probe != null) probe.recycle();
+        }
+        PAINTS_OVER.put(background, filled);
+        return filled;
     }
 
     /** One sheet's glass: puts it on before each frame, records what is under it, takes it off again. */
@@ -226,6 +284,10 @@ public final class GlassSheets {
         final View sheet;
         final View shelf;
         final SheetGlass glass;
+        /** The list in the sheet, run on up under the top and down under the foot, drawn as glass there. */
+        final SheetBands bands;
+        /** How many of the views before the holder the last backdrop recorded. For tests. */
+        int drawnViews;
         /** Instagram's latest background on the sheet, put back when the glass comes off. */
         @Nullable private Drawable original;
         /** The views in the sheet whose fill was taken off, with that fill. */
@@ -247,11 +309,15 @@ public final class GlassSheets {
             this.sheet = sheet;
             this.shelf = shelf;
             this.glass = new SheetGlass(this, sheet.getResources().getDisplayMetrics().density);
+            this.bands = new SheetBands(sheet);
         }
 
         void follow(long now) {
             putOn();
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) record(now);
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                record(now);
+                bands.follow(now);
+            }
         }
 
         private void putOn() {
@@ -265,7 +331,7 @@ public final class GlassSheets {
                     == Configuration.UI_MODE_NIGHT_YES ? Color.BLACK : Color.WHITE;
             if (sheet instanceof ViewGroup) {
                 float density = sheet.getResources().getDisplayMetrics().density;
-                clearIn((ViewGroup) sheet, sheet.getWidth(), Math.round(MIN_FILL_DP * density), 1);
+                clearIn((ViewGroup) sheet, Math.round(sheet.getWidth() * FILL_SHARE), Math.round(MIN_FILL_DP * density), 1);
             }
         }
 
@@ -273,15 +339,17 @@ public final class GlassSheets {
             for (int i = 0, n = group.getChildCount(); i < n; i++) {
                 View child = group.getChildAt(i);
                 Drawable background = child.getBackground();
-                if (fills(background) && child.getWidth() >= wide - 1 && child.getHeight() >= tall) {
+                if (fills(background) && child.getWidth() >= wide && child.getHeight() >= tall) {
                     cleared.put(child, background);
                     child.setBackground(null);
+                    HookStatus.counted(FamilyNames.GLASS_SCREENS, COUNT_FILLS);
                 }
                 if (depth < CLEAR_DEPTH && child instanceof ViewGroup) clearIn((ViewGroup) child, wide, tall, depth + 1);
             }
         }
 
         void takeOff() {
+            bands.release();
             if (!on) return;
             on = false;
             if (sheet.getBackground() == glass) sheet.setBackground(original);
@@ -371,12 +439,18 @@ public final class GlassSheets {
                     // Where nothing draws, the glass shows the theme's own colour and not a hole.
                     recording.drawColor(glass.base);
                     GlassTabBar.surfacePaths(source, index, leftOut);
+                    int dimmer = GlassTabBar.id(sheet.getContext(), GlassTabBar.SHEET_DIMMER);
+                    int drawn = 0;
                     for (int i = 0; i < index; i++) {
                         View sibling = source.getChildAt(i);
+                        // The screen is what the glass blurs, not the black Instagram dims it with: that would make the glass a black one.
+                        if (dimmer != 0 && sibling.getId() == dimmer) continue;
                         if (sibling.getWidth() <= 0 || sibling.getBottom() <= top || sibling.getTop() >= top + tall) continue;
                         Throwable leftOutDraw = GlassTabBar.drawLeavingOutSurfaces(recording, sibling, leftOut, 0);
                         if (leftOutDraw != null) HookStatus.threw(FamilyNames.GLASS_SCREENS, HOOK + " view", leftOutDraw);
+                        drawn++;
                     }
+                    drawnViews = drawn;
                 } finally {
                     backdrop.endRecording();
                 }
@@ -458,10 +532,13 @@ public final class GlassSheets {
             try {
                 canvas.clipPath(shape);
                 blurred = owner.drawBackdrop(canvas, bounds);
-                paint.setColor(GlassTabBar.tint(base, blurred, blurred ? TINT_SCALE : 1f));
+                paint.setColor(blurred ? (base & 0x00ffffff) | ((dark ? TINT_DARK : TINT_LIGHT) << 24)
+                        : GlassTabBar.tint(base, false, 1f));
                 canvas.drawRect(bounds, paint);
                 keepSheen(bounds, dark);
                 canvas.drawRect(bounds, sheen);
+                // The list under the sheet's top and foot, blurred, over the glass and under what Instagram draws there.
+                owner.bands.draw(canvas, base);
             } finally {
                 canvas.restoreToCount(saved);
             }

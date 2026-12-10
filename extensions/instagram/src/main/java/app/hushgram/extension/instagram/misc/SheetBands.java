@@ -1,0 +1,595 @@
+/*
+ * Copyright 2026 HushGram contributors
+ * https://github.com/SysAdminDoc/HushGram
+ */
+package app.hushgram.extension.instagram.misc;
+
+import android.graphics.Canvas;
+import android.graphics.Paint;
+import android.graphics.Rect;
+import android.graphics.RenderEffect;
+import android.graphics.RenderNode;
+import android.graphics.Shader;
+import android.os.Build;
+import android.view.View;
+import android.view.ViewGroup;
+import android.view.ViewParent;
+import android.widget.FrameLayout;
+import android.widget.LinearLayout;
+
+import androidx.annotation.Nullable;
+import androidx.annotation.RequiresApi;
+
+import java.util.ArrayDeque;
+import java.util.ArrayList;
+import java.util.HashMap;
+import java.util.List;
+import java.util.Map;
+
+import app.hushgram.extension.instagram.settings.FamilyNames;
+import app.hushgram.extension.shared.diagnostics.HookStatus;
+
+/**
+ * Has the list in a sheet, the comments, run on up under the sheet's top and down under its foot, and draws what is
+ * there as glass: the list's rows, blurred, with the sheet's colour over them, so a comment that scrolls up to the
+ * top is not cut off at a line but goes behind the glass, and the box under the comments (the emoji row and the
+ * field) has the comments behind it too.
+ *
+ * <p>Instagram lays a sheet out with the list between its top and its foot, the handle above it and the comment
+ * box below. When the list is the biggest RecyclerView in the sheet and can scroll, and a view that holds it,
+ * as high as the list, sits in a FrameLayout or a vertical LinearLayout, that view is pulled up by the room above the
+ * list with a negative top margin, and down by the room below with a negative bottom margin, which makes it taller by
+ * that much, and the list is padded by the same, so its first and last rows rest where they did. Every parent from
+ * there up to the sheet stops clipping, so the list draws out there. The list itself is only drawn between the two,
+ * through its clip bounds, so a row never shows sharp under the glass, and the glass the sheet's background draws
+ * ({@link GlassSheets.SheetGlass}) shows there instead: a copy of the rows that reach into each band, recorded small
+ * every frame and blurred on the GPU. What Instagram draws on the bands, the handle and the box, stays on top of the
+ * glass, since the list draws nothing there; one that comes before the list in a FrameLayout is brought to the front,
+ * so it is touched before the list is.
+ *
+ * <p>The layout has to come out as asked: the view pulled up at the sheet's top, or its foot at the sheet's, and its
+ * other end where it was. Otherwise everything is put back and the list is tried again a few times before it is
+ * given up. Thin full-width views in the bands, which are Instagram's lines, are made clear. Everything is put back
+ * as it was when the glass goes. Android 12 and newer. Main thread only.
+ */
+final class SheetBands {
+    static final String HOOK = "sheet bands";
+    static final String COUNT_REACHED = "sheet bands reached";
+    static final String COUNT_REFUSED = "sheet bands refused";
+    /** How long the search for the list waits between tries while there is none. */
+    static final long SEARCH_EVERY_MS = 400L;
+    /** How long a pull waits for the layout to come out before it is checked, in ms. */
+    static final long SETTLE_MS = 300L;
+    /** How many times a pull may be let go of and made again for one list, before it is given up. */
+    static final int RETRIES = 3;
+    /** How many parents up from the list the view to pull is looked for. */
+    static final int DEPTH = 12;
+    /** How deep into the sheet its list is looked for. */
+    static final int LIST_DEPTH = 24;
+    /** How far off the list's edge a view's may be, in dp, and still be taken as the same edge. */
+    static final float TOLERANCE_DP = 3f;
+    /** The least room above or below the list that is a band, in dp. */
+    static final int MIN_BAND_DP = 8;
+    /** The thickest a line is, in dp. */
+    static final int LINE_DP = 2;
+    /** The rows in a band are recorded at 1 over this much of their size. */
+    static final int DOWNSAMPLE = 4;
+    /** How far the rows in a band are blurred, in dp of the screen. */
+    static final float BLUR_DP = 14f;
+    /** How much of the sheet's colour goes over the blurred rows, 0 to 255. */
+    static final int TINT = 0x4a;
+
+    private final View sheet;
+    /** The parents told not to clip, with whether they clipped their children and their padding. */
+    private final Map<ViewGroup, boolean[]> unclipped = new HashMap<>();
+    /** The lines made clear, with the opacity they had. */
+    private final Map<View, Float> lines = new HashMap<>();
+    private final Paint tint = new Paint();
+    private final Rect clip = new Rect();
+    private final Rect at = new Rect();
+
+    @Nullable private View list;
+    @Nullable private View refused;
+    @Nullable private View tried;
+    private int lets;
+    private long searchedAt = -SEARCH_EVERY_MS;
+    private long linesAt = -SEARCH_EVERY_MS;
+
+    /** The room the list reaches into above it and below it, in px, 0 while it doesn't. */
+    private int topGap;
+    private int bottomGap;
+    @Nullable private View topMover;
+    @Nullable private View bottomMover;
+    private int topMargin;
+    private int bottomMargin;
+    private int listPaddingTop;
+    private int listPaddingBottom;
+    private boolean listClips;
+    @Nullable private Rect listClip;
+    /** Where the view pulled up ended, and the view pulled down started, from the sheet's top, before the pulls. */
+    private int topFoot;
+    private int bottomHead;
+    private long pulledAt;
+    private boolean settled;
+
+    @Nullable private RenderNode topNode;
+    @Nullable private RenderNode bottomNode;
+    private float nodeBlur = -1f;
+    @Nullable private RenderEffect effect;
+
+    SheetBands(View sheet) {
+        this.sheet = sheet;
+    }
+
+    /** Whether the list reaches under the sheet's top or foot now. */
+    boolean reaching() {
+        return topGap > 0 || bottomGap > 0;
+    }
+
+    int topGap() {
+        return topGap;
+    }
+
+    int bottomGap() {
+        return bottomGap;
+    }
+
+    /**
+     * Looks at the sheet before a frame: finds its list and pulls it, keeps it pulled while the layout holds, and
+     * records the rows in the bands. Never throws.
+     */
+    void follow(long now) {
+        try {
+            View current = list;
+            if (current != null && (!current.isAttachedToWindow() || !current.isShown() || current.getWidth() <= 0)) {
+                release();
+                current = null;
+            }
+            if (current == null) {
+                if (now - searchedAt < SEARCH_EVERY_MS) return;
+                searchedAt = now;
+                View found = listIn(sheet);
+                if (found == null || found == refused || !scrolls(found)) return;
+                if (tried != found) {
+                    tried = found;
+                    lets = 0;
+                }
+                if (!pull(found, now)) return;
+                current = found;
+            }
+            if (!holds(current, now)) {
+                release();
+                if (++lets > RETRIES) refused = current;
+                HookStatus.counted(FamilyNames.GLASS_SCREENS, COUNT_REFUSED);
+                return;
+            }
+            keepClip(current);
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) record(current);
+            if (now - linesAt >= SEARCH_EVERY_MS) {
+                linesAt = now;
+                clearLines(current);
+            }
+        } catch (Throwable failure) {
+            // The list as Instagram lays it out, for as long as this sheet lives.
+            try {
+                refused = list;
+                release();
+            } catch (Throwable ignored) {
+                // Already reporting the first failure.
+            }
+            HookStatus.threw(FamilyNames.GLASS_SCREENS, HOOK, failure);
+        }
+    }
+
+    /** Where the sheet's foot is, in the window, when its top is at [top]: the box's own, or the window's when the box runs past it. */
+    private int bottomOf(int top) {
+        int foot = top + sheet.getHeight();
+        int window = sheet.getRootView().getHeight();
+        return window > 0 ? Math.min(foot, window) : foot;
+    }
+
+    /** Whether [recycler] has more rows than fit: a list that doesn't scroll has nothing to go behind the glass. */
+    private static boolean scrolls(View recycler) {
+        return recycler.canScrollVertically(1) || recycler.canScrollVertically(-1);
+    }
+
+    /**
+     * Pulls the list up and down as far as the sheet's top and foot, when the layout is one this moves. False, with
+     * nothing left moved, when there is no room or no view to pull.
+     */
+    private boolean pull(View recycler, long now) {
+        float density = sheet.getResources().getDisplayMetrics().density;
+        int tolerance = Math.max(1, Math.round(TOLERANCE_DP * density));
+        int[] where = new int[2];
+        sheet.getLocationInWindow(where);
+        int sheetTop = where[1];
+        int sheetBottom = bottomOf(sheetTop);
+        recycler.getLocationInWindow(where);
+        int listTop = where[1];
+        int listBottom = listTop + recycler.getHeight();
+        int minimum = Math.round(MIN_BAND_DP * density);
+        int most = (sheetBottom - sheetTop) / 2;
+        int above = listTop - sheetTop;
+        int below = sheetBottom - listBottom;
+        if (above < minimum || above > most) above = 0;
+        if (below < minimum || below > most) below = 0;
+        View upper = above > 0 ? mover(recycler, true, listTop, tolerance) : null;
+        View lower = below > 0 ? mover(recycler, false, listBottom, tolerance) : null;
+        if (upper == null) above = 0;
+        if (lower == null) below = 0;
+        if (above == 0 && below == 0) return false;
+        List<View> forward = new ArrayList<>();
+        bringForward(recycler, sheetTop, sheetBottom, above, below, forward);
+        for (View view : forward) view.bringToFront();
+        View lowest = above > 0 ? upper : lower;
+        for (ViewParent up = lowest == null ? null : lowest.getParent(); up instanceof ViewGroup; up = up.getParent()) {
+            unclip((ViewGroup) up);
+            if (up == sheet) break;
+        }
+        if (above > 0 && lower != null && below > 0) {
+            for (ViewParent up = lower.getParent(); up instanceof ViewGroup; up = up.getParent()) {
+                unclip((ViewGroup) up);
+                if (up == sheet) break;
+            }
+        }
+        listPaddingTop = recycler.getPaddingTop();
+        listPaddingBottom = recycler.getPaddingBottom();
+        ViewGroup group = recycler instanceof ViewGroup ? (ViewGroup) recycler : null;
+        listClips = group == null || group.getClipToPadding();
+        listClip = recycler.getClipBounds();
+        if (above > 0) {
+            upper.getLocationInWindow(where);
+            topFoot = where[1] + upper.getHeight() - sheetTop;
+            ViewGroup.MarginLayoutParams params = (ViewGroup.MarginLayoutParams) upper.getLayoutParams();
+            topMargin = params.topMargin;
+            params.topMargin -= above;
+            upper.setLayoutParams(params);
+        }
+        if (below > 0) {
+            lower.getLocationInWindow(where);
+            bottomHead = where[1] - sheetTop;
+            ViewGroup.MarginLayoutParams params = (ViewGroup.MarginLayoutParams) lower.getLayoutParams();
+            bottomMargin = params.bottomMargin;
+            params.bottomMargin -= below;
+            lower.setLayoutParams(params);
+        }
+        recycler.setPadding(recycler.getPaddingLeft(), listPaddingTop + above, recycler.getPaddingRight(), listPaddingBottom + below);
+        if (group != null) group.setClipToPadding(false);
+        list = recycler;
+        topMover = above > 0 ? upper : null;
+        bottomMover = below > 0 ? lower : null;
+        topGap = above;
+        bottomGap = below;
+        pulledAt = now;
+        settled = false;
+        sheet.invalidate();
+        HookStatus.counted(FamilyNames.GLASS_SCREENS, COUNT_REACHED);
+        return true;
+    }
+
+    /**
+     * The highest view from [recycler] up to the sheet, in a parent this can pull, whose top, or foot, is the list's.
+     * Null when there is none, or the list isn't in the sheet.
+     */
+    @Nullable
+    private View mover(View recycler, boolean top, int edge, int tolerance) {
+        View found = null;
+        View view = recycler;
+        int[] where = new int[2];
+        for (int depth = 0; view != null && depth < DEPTH; depth++) {
+            ViewParent up = view.getParent();
+            if (!(up instanceof ViewGroup)) return null;
+            ViewGroup parent = (ViewGroup) up;
+            view.getLocationInWindow(where);
+            int at = top ? where[1] : where[1] + view.getHeight();
+            if (Math.abs(at - edge) <= tolerance && movable(view, parent)) found = view;
+            if (parent == sheet) return found;
+            view = parent;
+        }
+        return null;
+    }
+
+    /** Whether [view] can be pulled by a negative margin that makes it taller, in [parent]. */
+    private static boolean movable(View view, ViewGroup parent) {
+        boolean stacks = parent instanceof FrameLayout
+                || (parent instanceof LinearLayout && ((LinearLayout) parent).getOrientation() == LinearLayout.VERTICAL);
+        return stacks && view.getLayoutParams() instanceof ViewGroup.MarginLayoutParams;
+    }
+
+    /**
+     * The views that lie in the top band or the bottom one and come before the list's branch in a FrameLayout, so they
+     * would be drawn under the list and touched after it: each no taller than its band, to be brought to the front.
+     * A vertical LinearLayout's views before the list stay where they are, since the list only draws between the bands,
+     * and so does not cover what Instagram draws in them.
+     */
+    private void bringForward(View recycler, int sheetTop, int sheetBottom, int above, int below, List<View> forward) {
+        int[] where = new int[2];
+        View view = recycler;
+        for (int depth = 0; view != null && depth < DEPTH; depth++) {
+            ViewParent up = view.getParent();
+            if (!(up instanceof ViewGroup)) return;
+            ViewGroup parent = (ViewGroup) up;
+            int index = parent.indexOfChild(view);
+            if (parent instanceof FrameLayout) {
+                for (int i = 0; i < index; i++) {
+                    View other = parent.getChildAt(i);
+                    if (other.getVisibility() == View.GONE || other.getWidth() <= 0 || other.getHeight() <= 0) continue;
+                    other.getLocationInWindow(where);
+                    int top = where[1];
+                    int bottom = top + other.getHeight();
+                    boolean inTop = above > 0 && bottom > sheetTop && top < sheetTop + above;
+                    boolean inBottom = below > 0 && bottom > sheetBottom - below && top < sheetBottom;
+                    int room = inTop ? above : below;
+                    if ((inTop || inBottom) && other.getHeight() <= room + 1 && other.getZ() <= view.getZ()) forward.add(other);
+                }
+            }
+            if (parent == sheet) return;
+            view = parent;
+        }
+    }
+
+    /**
+     * Whether the layout came out as asked, once it has had time to: the view pulled up at the sheet's top with its foot
+     * where it was, and the view pulled down at the sheet's foot with its top where it was.
+     */
+    private boolean holds(View recycler, long now) {
+        if (now - pulledAt < SETTLE_MS) return true;
+        float density = sheet.getResources().getDisplayMetrics().density;
+        int tolerance = Math.max(1, Math.round(TOLERANCE_DP * density));
+        int[] where = new int[2];
+        sheet.getLocationInWindow(where);
+        int sheetTop = where[1];
+        int sheetBottom = bottomOf(sheetTop);
+        View upper = topMover;
+        View lower = bottomMover;
+        // One view pulled both ways is taller at both ends, so each end is checked against what the other pull moved.
+        boolean one = upper != null && upper == lower;
+        if (upper != null) {
+            if (!upper.isAttachedToWindow()) return false;
+            upper.getLocationInWindow(where);
+            if (Math.abs(where[1] - sheetTop) > tolerance) return false;
+            int foot = topFoot + (one ? bottomGap : 0);
+            if (!settled && Math.abs(where[1] + upper.getHeight() - sheetTop - foot) > tolerance) return false;
+        }
+        if (lower != null) {
+            if (!lower.isAttachedToWindow()) return false;
+            lower.getLocationInWindow(where);
+            if (Math.abs(where[1] + lower.getHeight() - sheetBottom) > tolerance) return false;
+            int head = bottomHead - (one ? topGap : 0);
+            if (!settled && Math.abs(where[1] - sheetTop - head) > tolerance) return false;
+        }
+        settled = true;
+        return true;
+    }
+
+    /** Has the list draw only between the bands, so a row never shows sharp where the glass is. */
+    private void keepClip(View recycler) {
+        clip.set(0, topGap, recycler.getWidth(), Math.max(topGap, recycler.getHeight() - bottomGap));
+        recycler.setClipBounds(clip);
+    }
+
+    private void unclip(ViewGroup group) {
+        if (unclipped.containsKey(group)) return;
+        unclipped.put(group, new boolean[] {group.getClipChildren(), group.getClipToPadding()});
+        group.setClipChildren(false);
+        if (group.getPaddingTop() > 0 || group.getPaddingBottom() > 0) group.setClipToPadding(false);
+    }
+
+    /** Makes thin full-width views in the bands, Instagram's lines, clear. */
+    private void clearLines(View recycler) {
+        float density = sheet.getResources().getDisplayMetrics().density;
+        int thin = Math.max(1, Math.round(LINE_DP * density));
+        int tolerance = Math.max(1, Math.round(TOLERANCE_DP * density));
+        int[] where = new int[2];
+        sheet.getLocationInWindow(where);
+        int sheetTop = where[1];
+        int sheetBottom = bottomOf(sheetTop);
+        ArrayDeque<View> pending = new ArrayDeque<>();
+        ArrayDeque<Integer> depths = new ArrayDeque<>();
+        pending.add(sheet);
+        depths.add(0);
+        while (!pending.isEmpty()) {
+            View view = pending.poll();
+            int depth = depths.poll();
+            if (view != sheet && view.getVisibility() == View.VISIBLE && view.getHeight() > 0 && view.getHeight() <= thin
+                    && view.getWidth() >= sheet.getWidth() * 0.7f && view.getAlpha() > 0f) {
+                view.getLocationInWindow(where);
+                boolean inTop = topGap > 0 && where[1] >= sheetTop - tolerance && where[1] <= sheetTop + topGap + tolerance;
+                boolean inBottom = bottomGap > 0 && where[1] >= sheetBottom - bottomGap - tolerance
+                        && where[1] <= sheetBottom + tolerance;
+                if (inTop || inBottom) {
+                    lines.put(view, view.getAlpha());
+                    view.setAlpha(0f);
+                }
+                continue;
+            }
+            if (view == recycler || !(view instanceof ViewGroup) || depth >= LIST_DEPTH) continue;
+            ViewGroup group = (ViewGroup) view;
+            for (int i = 0; i < group.getChildCount(); i++) {
+                pending.add(group.getChildAt(i));
+                depths.add(depth + 1);
+            }
+        }
+    }
+
+    /**
+     * Records the rows that reach into each band, small, into the band's node. The sheet's background draws the nodes;
+     * a node holds what was last recorded into it, so recording here, before the frame, shows the frame's rows without
+     * the sheet being drawn again.
+     */
+    @RequiresApi(Build.VERSION_CODES.S)
+    private void record(View recycler) {
+        float density = sheet.getResources().getDisplayMetrics().density;
+        float blur = BLUR_DP * density / DOWNSAMPLE;
+        if (effect == null || nodeBlur != blur) {
+            effect = RenderEffect.createBlurEffect(blur, blur, Shader.TileMode.CLAMP);
+            nodeBlur = blur;
+            topNode = null;
+            bottomNode = null;
+        }
+        int height = recycler.getHeight();
+        topNode = topGap > 0 ? band(topNode, recycler, 0, topGap) : null;
+        bottomNode = bottomGap > 0 ? band(bottomNode, recycler, height - bottomGap, height) : null;
+    }
+
+    @RequiresApi(Build.VERSION_CODES.S)
+    @Nullable
+    private RenderNode band(@Nullable RenderNode node, View recycler, int from, int to) {
+        int width = recycler.getWidth();
+        int height = to - from;
+        if (width <= 0 || height <= 0 || !(recycler instanceof ViewGroup)) return node;
+        float scale = 1f / DOWNSAMPLE;
+        int nodeWidth = Math.max(1, (int) Math.ceil(width * scale));
+        int nodeHeight = Math.max(1, (int) Math.ceil(height * scale));
+        RenderNode out = node;
+        if (out == null) {
+            out = new RenderNode("hushgram-sheet-band");
+            out.setRenderEffect(effect);
+        }
+        out.setPosition(0, 0, nodeWidth, nodeHeight);
+        Canvas recording = out.beginRecording(nodeWidth, nodeHeight);
+        try {
+            recording.scale(scale, scale);
+            recording.translate(0, -from);
+            recording.clipRect(0, from, width, to);
+            ViewGroup rows = (ViewGroup) recycler;
+            for (int i = 0; i < rows.getChildCount(); i++) {
+                View row = rows.getChildAt(i);
+                if (row.getVisibility() != View.VISIBLE) continue;
+                float dy = row.getTranslationY();
+                if (row.getBottom() + dy <= from || row.getTop() + dy >= to) continue;
+                int saved = recording.save();
+                recording.translate(row.getLeft() + row.getTranslationX(), row.getTop() + dy);
+                row.draw(recording);
+                recording.restoreToCount(saved);
+            }
+        } finally {
+            out.endRecording();
+        }
+        return out;
+    }
+
+    /**
+     * Draws the blurred rows of each band over the sheet's own glass, in the sheet's coordinates, with a little of
+     * [base], the sheet's colour, over them. Nothing before Android 12, on a canvas that isn't the GPU's, or while the
+     * list doesn't reach.
+     */
+    void draw(Canvas canvas, int base) {
+        View recycler = list;
+        if (recycler == null || !reaching() || Build.VERSION.SDK_INT < Build.VERSION_CODES.S || !canvas.isHardwareAccelerated()) {
+            return;
+        }
+        at.set(0, 0, recycler.getWidth(), recycler.getHeight());
+        try {
+            sheet.offsetDescendantRectToMyCoords(recycler, at);
+        } catch (IllegalArgumentException gone) {
+            return;
+        }
+        tint.setColor((base & 0x00ffffff) | (TINT << 24));
+        int width = recycler.getWidth();
+        if (topGap > 0 && topNode != null) paint(canvas, topNode, at.left, at.top, width, topGap);
+        if (bottomGap > 0 && bottomNode != null) {
+            paint(canvas, bottomNode, at.left, at.top + recycler.getHeight() - bottomGap, width, bottomGap);
+        }
+    }
+
+    @RequiresApi(Build.VERSION_CODES.S)
+    private void paint(Canvas canvas, RenderNode node, int x, int y, int width, int height) {
+        int saved = canvas.save();
+        try {
+            canvas.translate(x, y);
+            canvas.clipRect(0, 0, width, height);
+            canvas.save();
+            canvas.scale(DOWNSAMPLE, DOWNSAMPLE);
+            canvas.drawRenderNode(node);
+            canvas.restore();
+            canvas.drawRect(0, 0, width, height, tint);
+        } finally {
+            canvas.restoreToCount(saved);
+        }
+    }
+
+    /** Puts everything back as Instagram had it. Safe to call again. */
+    void release() {
+        View upper = topMover;
+        if (upper != null && upper.getLayoutParams() instanceof ViewGroup.MarginLayoutParams) {
+            ViewGroup.MarginLayoutParams params = (ViewGroup.MarginLayoutParams) upper.getLayoutParams();
+            params.topMargin = topMargin;
+            upper.setLayoutParams(params);
+        }
+        View lower = bottomMover;
+        if (lower != null && lower.getLayoutParams() instanceof ViewGroup.MarginLayoutParams) {
+            ViewGroup.MarginLayoutParams params = (ViewGroup.MarginLayoutParams) lower.getLayoutParams();
+            params.bottomMargin = bottomMargin;
+            lower.setLayoutParams(params);
+        }
+        View recycler = list;
+        if (recycler != null) {
+            if (reaching()) {
+                recycler.setPadding(recycler.getPaddingLeft(), listPaddingTop, recycler.getPaddingRight(), listPaddingBottom);
+                if (recycler instanceof ViewGroup) ((ViewGroup) recycler).setClipToPadding(listClips);
+            }
+            recycler.setClipBounds(listClip);
+        }
+        for (Map.Entry<ViewGroup, boolean[]> entry : unclipped.entrySet()) {
+            entry.getKey().setClipChildren(entry.getValue()[0]);
+            entry.getKey().setClipToPadding(entry.getValue()[1]);
+        }
+        unclipped.clear();
+        for (Map.Entry<View, Float> entry : lines.entrySet()) entry.getKey().setAlpha(entry.getValue());
+        lines.clear();
+        boolean was = reaching();
+        topMover = null;
+        bottomMover = null;
+        list = null;
+        topGap = 0;
+        bottomGap = 0;
+        settled = false;
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            if (topNode != null) topNode.discardDisplayList();
+            if (bottomNode != null) bottomNode.discardDisplayList();
+        }
+        topNode = null;
+        bottomNode = null;
+        if (was) sheet.invalidate();
+    }
+
+    /** The widest and tallest RecyclerView under [root], the sheet's list, or null when it has none showing. */
+    @Nullable
+    static View listIn(View root) {
+        View best = null;
+        long area = 0;
+        ArrayDeque<View> pending = new ArrayDeque<>();
+        ArrayDeque<Integer> depths = new ArrayDeque<>();
+        pending.add(root);
+        depths.add(0);
+        while (!pending.isEmpty()) {
+            View view = pending.poll();
+            int depth = depths.poll();
+            if (view != root && isRecycler(view) && view.isShown() && view.getWidth() >= root.getWidth() * 0.8f) {
+                long size = (long) view.getWidth() * view.getHeight();
+                if (size > area) {
+                    best = view;
+                    area = size;
+                }
+                continue;
+            }
+            if (view instanceof ViewGroup && depth < LIST_DEPTH) {
+                ViewGroup group = (ViewGroup) view;
+                for (int i = 0; i < group.getChildCount(); i++) {
+                    pending.add(group.getChildAt(i));
+                    depths.add(depth + 1);
+                }
+            }
+        }
+        return best;
+    }
+
+    /** Whether [view] is one of Instagram's RecyclerViews, by the class name it keeps. */
+    static boolean isRecycler(View view) {
+        for (Class<?> type = view.getClass(); type != null; type = type.getSuperclass()) {
+            if (type.getSimpleName().equals("RecyclerView")) return true;
+        }
+        return false;
+    }
+}

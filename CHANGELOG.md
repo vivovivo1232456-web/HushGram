@@ -6,6 +6,10 @@ Every HushGram release, newest first.
 
 ### Features
 
+* The comments sheet is glass where it was cut off. The list now runs on up under the sheet's top and down under the emoji row and the comment box, and those two bands blur the comments that scroll behind them, with Instagram's lines there taken away. It comes with `Glass sheets and menus`, and where the layout isn't one it can pull, the sheet is left as it was.
+* Behind a reel shrunk above open comments, the sides, the status bar's band and the navigation bar's now blur the playing video live, as the bars above and below a wide picture do, instead of a still copy.
+* `Glass sheets and menus` shows through now: the black Instagram dims the screen with is left out of what the glass blurs, the glass is a little less dark, and the gray Instagram fills a sheet with is taken off even where it's a rounded shape, or sits a few levels in.
+
 * `Glass sheets and menus`, new under Layout, draws the sheets that come up from the bottom of the screen, like comments, share and a post's menu, as frosted glass. The screen behind a sheet blurs through it, with a lit rim round its rounded top, and the sheet's own screen loses its solid fill so the glass shows. It needs Android 12 or newer and starts off. It comes with a new patch, `Glass screens`, which gets a switch for each screen the glass reaches next.
 * `Hide the Like button on reels` and `Hide the Comment button on reels` under Reels, and `Hide the Like button` under Feed, take those buttons and their counts away. Double tap still likes. Asked for in #668.
 * `Ask before a refresh` also asks when you tap Home, Reels or Explore while you're already on it, since that tap scrolls back to the top and reloads too. Cancel leaves the list where it was. Asked for in #655.
