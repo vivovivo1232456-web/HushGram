@@ -479,9 +479,10 @@ final class SheetBands {
         if (recycler == null || !reaching() || Build.VERSION.SDK_INT < Build.VERSION_CODES.S || !canvas.isHardwareAccelerated()) {
             return;
         }
+        if (!(sheet instanceof ViewGroup)) return;
         at.set(0, 0, recycler.getWidth(), recycler.getHeight());
         try {
-            sheet.offsetDescendantRectToMyCoords(recycler, at);
+            ((ViewGroup) sheet).offsetDescendantRectToMyCoords(recycler, at);
         } catch (IllegalArgumentException gone) {
             return;
         }
