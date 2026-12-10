@@ -73,6 +73,7 @@ public class GlassSheetsTest {
     @Before
     public void prepare() {
         resetAll();
+        SheetReport.clearForTests();
         GlassSheets.unfollow();
         GlassTabBar.idForTests(GlassSheets.HOLDER, HOLDER_ID);
         GlassTabBar.idForTests(GlassSheets.SHEET, SHEET_ID);
@@ -227,7 +228,14 @@ public class GlassSheetsTest {
         String report = HookStatus.report().toString();
         assertTrue("no backdrop recorded: " + report, GlassSheets.recordedForTests());
         assertFalse(report, report.contains(GlassSheets.HOOK));
-        assertEquals("the screen is recorded and the black dimmed over it is not", 1, GlassSheets.drawnViewsForTests());
+        int drawn = GlassSheets.drawnViewsForTests();
+        assertTrue("the screen is recorded", drawn >= 1);
+        // The black Instagram dims the screen with is not drawn into the glass, so taking it away changes nothing.
+        root.removeViewAt(1);
+        layout();
+        GlassSheets.release();
+        frame();
+        assertEquals("the dimmer was left out", drawn, GlassSheets.drawnViewsForTests());
 
         // First in its parent, with nothing drawn before it, the holder has no screen to show.
         root.removeView(holder);
@@ -383,5 +391,94 @@ public class GlassSheetsTest {
         Outline outline = new Outline();
         glass.getOutline(outline);
         assertFalse(outline.isEmpty());
+    }
+
+    /** Instagram's screens may sit in another branch of the window than the sheet's holder: they are under it all the same. */
+    @Test
+    @GraphicsMode(GraphicsMode.Mode.NATIVE)
+    @Config(sdk = 33)
+    public void screensInAnotherBranchAreRecordedToo() {
+        root.removeAllViews();
+        FrameLayout screens = new FrameLayout(activity);
+        screens.addView(screen, new FrameLayout.LayoutParams(MATCH, MATCH));
+        FrameLayout overlay = new FrameLayout(activity);
+        View dimmer = new View(activity);
+        dimmer.setId(DIMMER_ID);
+        dimmer.setBackgroundColor(0x80000000);
+        overlay.addView(dimmer, new FrameLayout.LayoutParams(MATCH, MATCH));
+        overlay.addView(holder, new FrameLayout.LayoutParams(MATCH, MATCH));
+        root.addView(screens, new FrameLayout.LayoutParams(MATCH, MATCH));
+        root.addView(overlay, new FrameLayout.LayoutParams(MATCH, MATCH));
+        layout();
+        Settings.GLASS_SHEETS.save(true);
+        frame();
+        assertTrue("the screen under the overlay is recorded", GlassSheets.recordedForTests());
+        assertEquals("only the screen, not the dimmer", 1, GlassSheets.drawnViewsForTests());
+    }
+
+    /** The sheet's screens are the views of its width that aren't a handle or a line. */
+    @Test
+    public void theSheetsScreensAreWhatGetsTheInkEffect() {
+        java.util.List<View> targets = GlassSheets.inkTargets(sheet);
+        assertEquals(1, targets.size());
+        assertSame(content, targets.get(0));
+        assertFalse(targets.contains(handle));
+    }
+
+    /** The shader names the two things it is given. */
+    @Test
+    public void theInkShaderTakesTheScreenAndTheShade() {
+        assertTrue(GlassSheets.INK_SHADER.contains("uniform shader content;"));
+        assertTrue(GlassSheets.INK_SHADER.contains("uniform float light;"));
+        assertTrue(GlassSheets.INK_SHADER.contains("half4 main(float2 xy)"));
+    }
+
+    /** Android 12 can blur but has no shaders to write: the fills come off and nothing is given the ink effect. */
+    @Test
+    @GraphicsMode(GraphicsMode.Mode.NATIVE)
+    @Config(sdk = 31)
+    public void anAndroid12PhoneGetsTheFillsOffAndNoInk() {
+        Settings.GLASS_SHEETS.save(true);
+        frame();
+        assertTrue(glassy());
+        assertNull(content.getBackground());
+        assertEquals(0, GlassSheets.inkedForTests());
+    }
+
+    /** On Android 13 the screens are given the effect, or it is reported as failed; either way the glass stays and all comes off. */
+    @Test
+    @GraphicsMode(GraphicsMode.Mode.NATIVE)
+    @Config(sdk = 33)
+    public void theInkEffectIsTriedOnAndGivenBack() {
+        Settings.GLASS_SHEETS.save(true);
+        frame();
+        assertTrue(glassy());
+        String report = HookStatus.report().toString();
+        assertTrue(report, report.contains(GlassSheets.COUNT_INK) || report.contains(GlassSheets.COUNT_INK_FAILED));
+
+        Settings.GLASS_SHEETS.save(false);
+        frame();
+        assertEquals(0, GlassSheets.inkedForTests());
+        assertFalse(GlassSheets.dressed());
+    }
+
+    /** What the sheet looked like is kept for the report, which is made after it is gone. */
+    @Test
+    @GraphicsMode(GraphicsMode.Mode.NATIVE)
+    @Config(sdk = 33)
+    public void theSheetsLayoutIsKeptForTheDiagnosticReport() {
+        Settings.GLASS_SHEETS.save(true);
+        frame();
+        GlassSheets.reportForTests(GlassSheets.REPORT_FIRST_MS);
+        String text = String.join("\n", SheetReport.all());
+        assertTrue(text, text.contains("glass: backdrop"));
+        assertTrue(text, text.contains("ink: "));
+        assertTrue(text, text.contains("bands: "));
+        assertTrue("the sheet's own views are listed", text.contains("LinearLayout"));
+        assertTrue("and the fill the glass took off", text.contains("its fill was taken off"));
+
+        Settings.GLASS_SHEETS.save(false);
+        frame();
+        assertFalse("the report outlives the sheet", SheetReport.all().isEmpty());
     }
 }

@@ -17,6 +17,7 @@ import java.util.List;
 import java.util.Set;
 
 import app.hushgram.extension.instagram.misc.ScreenReport;
+import app.hushgram.extension.instagram.misc.SheetReport;
 import app.hushgram.extension.instagram.misc.VersionCode;
 import app.hushgram.extension.shared.L10n;
 import app.hushgram.extension.shared.Logger;
@@ -830,12 +831,13 @@ public enum PatchFamily {
     }
 
     /**
-     * Registers the [PATCHES] and [SCREEN] report sections, and tells Hook status which families no
+     * Registers the [PATCHES], [SCREEN] and [SHEET] report sections, and tells Hook status which families no
      * pause reaches, so a paused export marks only the ones a switch runs. Registering twice keeps one.
      */
     public static void registerDiagnostics() {
         LogBufferManager.registerReportSection(REPORT);
         LogBufferManager.registerReportSection(ScreenReport.SECTION);
+        LogBufferManager.registerReportSection(SheetReport.SECTION);
         for (PatchFamily family : values()) {
             if (family.switches.isEmpty() && family.staysWhilePaused != null) HookStatus.runsWhilePaused(family.patchName);
         }

@@ -248,6 +248,19 @@ public class SheetBandsTest {
         }
         bands.follow(now);
         assertFalse("given up", bands.reaching());
+        assertTrue(bands.note(), bands.note().contains("given up"));
+        assertTrue("and why the last pull let go is kept", bands.note().contains("px"));
+    }
+
+    /** What the last look found is kept, for the diagnostic report. */
+    @Test
+    public void whatWasFoundIsKeptForTheReport() {
+        list.scrolls = false;
+        bands.follow(1000L);
+        assertTrue(bands.note(), bands.note().contains("does not scroll"));
+        list.scrolls = true;
+        bands.follow(1000L + SheetBands.SEARCH_EVERY_MS + 10);
+        assertTrue(bands.note(), bands.note().startsWith("pulled"));
     }
 
     /** A view before the list in a frame, in a band, is brought to the front so it is touched before the list is. */

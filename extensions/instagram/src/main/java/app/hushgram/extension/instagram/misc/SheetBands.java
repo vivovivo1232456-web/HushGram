@@ -111,6 +111,10 @@ final class SheetBands {
     private int bottomHead;
     private long pulledAt;
     private boolean settled;
+    /** What the last look at the sheet found or decided, for the diagnostic report. */
+    private String note = "not looked at yet";
+    /** Why the last check of the layout failed. */
+    private String why = "";
 
     @Nullable private RenderNode topNode;
     @Nullable private RenderNode bottomNode;
@@ -128,6 +132,11 @@ final class SheetBands {
 
     int topGap() {
         return topGap;
+    }
+
+    /** What the last look at the sheet found or decided, for the diagnostic report. */
+    String note() {
+        return note;
     }
 
     int bottomGap() {
@@ -149,7 +158,18 @@ final class SheetBands {
                 if (now - searchedAt < SEARCH_EVERY_MS) return;
                 searchedAt = now;
                 View found = listIn(sheet);
-                if (found == null || found == refused || !scrolls(found)) return;
+                if (found == null) {
+                    note = "no list in the sheet";
+                    return;
+                }
+                if (found == refused) {
+                    note = "the list was given up after " + lets + " tries; last: " + why;
+                    return;
+                }
+                if (!scrolls(found)) {
+                    note = "the list does not scroll (" + found.getWidth() + "x" + found.getHeight() + ")";
+                    return;
+                }
                 if (tried != found) {
                     tried = found;
                     lets = 0;
@@ -159,6 +179,7 @@ final class SheetBands {
             }
             if (!holds(current, now)) {
                 release();
+                note = "the layout did not come out (" + why + "), try " + (lets + 1);
                 if (++lets > RETRIES) refused = current;
                 HookStatus.counted(FamilyNames.GLASS_SCREENS, COUNT_REFUSED);
                 return;
@@ -211,13 +232,21 @@ final class SheetBands {
         int most = (sheetBottom - sheetTop) / 2;
         int above = listTop - sheetTop;
         int below = sheetBottom - listBottom;
+        int rawAbove = above;
+        int rawBelow = below;
         if (above < minimum || above > most) above = 0;
         if (below < minimum || below > most) below = 0;
         View upper = above > 0 ? mover(recycler, true, listTop, tolerance) : null;
         View lower = below > 0 ? mover(recycler, false, listBottom, tolerance) : null;
         if (upper == null) above = 0;
         if (lower == null) below = 0;
-        if (above == 0 && below == 0) return false;
+        if (above == 0 && below == 0) {
+            note = "nothing to pull: room above " + rawAbove + " below " + rawBelow + " (least " + minimum + ", most " + most
+                    + "), a view to pull up: " + (upper == null ? "none" : SheetReport.name(upper.getClass()))
+                    + ", down: " + (lower == null ? "none" : SheetReport.name(lower.getClass()))
+                    + "; the list's parent is " + parentName(recycler);
+            return false;
+        }
         List<View> forward = new ArrayList<>();
         bringForward(recycler, sheetTop, sheetBottom, above, below, forward);
         for (View view : forward) view.bringToFront();
@@ -263,8 +292,16 @@ final class SheetBands {
         pulledAt = now;
         settled = false;
         sheet.invalidate();
+        note = "pulled: above " + above + " below " + below + ", up " + (upper == null || above == 0 ? "none"
+                : SheetReport.name(upper.getClass()) + " in " + parentName(upper)) + ", down " + (lower == null || below == 0 ? "none"
+                : SheetReport.name(lower.getClass()) + " in " + parentName(lower));
         HookStatus.counted(FamilyNames.GLASS_SCREENS, COUNT_REACHED);
         return true;
+    }
+
+    private static String parentName(View view) {
+        ViewParent up = view.getParent();
+        return up == null ? "none" : SheetReport.name(up.getClass());
     }
 
     /**
@@ -345,21 +382,30 @@ final class SheetBands {
         // One view pulled both ways is taller at both ends, so each end is checked against what the other pull moved.
         boolean one = upper != null && upper == lower;
         if (upper != null) {
-            if (!upper.isAttachedToWindow()) return false;
+            if (!upper.isAttachedToWindow()) return no("the view pulled up is gone");
             upper.getLocationInWindow(where);
-            if (Math.abs(where[1] - sheetTop) > tolerance) return false;
+            if (Math.abs(where[1] - sheetTop) > tolerance) return no("the view pulled up starts " + (where[1] - sheetTop) + " px from the top");
             int foot = topFoot + (one ? bottomGap : 0);
-            if (!settled && Math.abs(where[1] + upper.getHeight() - sheetTop - foot) > tolerance) return false;
+            int off = where[1] + upper.getHeight() - sheetTop - foot;
+            if (!settled && Math.abs(off) > tolerance) return no("the view pulled up ends " + off + " px off");
         }
         if (lower != null) {
-            if (!lower.isAttachedToWindow()) return false;
+            if (!lower.isAttachedToWindow()) return no("the view pulled down is gone");
             lower.getLocationInWindow(where);
-            if (Math.abs(where[1] + lower.getHeight() - sheetBottom) > tolerance) return false;
+            int end = where[1] + lower.getHeight() - sheetBottom;
+            if (Math.abs(end) > tolerance) return no("the view pulled down ends " + end + " px from the foot");
             int head = bottomHead - (one ? topGap : 0);
-            if (!settled && Math.abs(where[1] - sheetTop - head) > tolerance) return false;
+            int off = where[1] - sheetTop - head;
+            if (!settled && Math.abs(off) > tolerance) return no("the view pulled down starts " + off + " px off");
         }
         settled = true;
         return true;
+    }
+
+    /** Says why the layout didn't hold, and false. */
+    private boolean no(String reason) {
+        why = reason;
+        return false;
     }
 
     /** Has the list draw only between the bands, so a row never shows sharp where the glass is. */

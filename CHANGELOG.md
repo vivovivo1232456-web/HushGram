@@ -6,6 +6,9 @@ Every HushGram release, newest first.
 
 ### Features
 
+* The bundle Morphe Manager shows is named CaramelIN, built on HushGram, and its version is 0.1.0. Instagram's settings still say HushGram.
+* Sheets are glass where they were still solid. What Instagram paints a sheet's screen with, a rounded gray, a fill the screen draws itself or one a few levels too deep, is taken out of the picture by an effect on the sheet's screens, so the blur shows behind the text and the pictures (Android 13 and newer; older phones have the fills taken off as before). The blur is made of everything drawn under the sheet, not only the holder's neighbours, and the glass is a little lighter.
+* A new [SHEET] part of the diagnostic report lists the last two sheets' views, which of them wear a fill, whether the comments' list was pulled under the top and foot and, if not, why. It reads no text.
 * The comments sheet is glass where it was cut off. The list now runs on up under the sheet's top and down under the emoji row and the comment box, and those two bands blur the comments that scroll behind them, with Instagram's lines there taken away. It comes with `Glass sheets and menus`, and where the layout isn't one it can pull, the sheet is left as it was.
 * Behind a reel shrunk above open comments, the sides, the status bar's band and the navigation bar's now blur the playing video live, as the bars above and below a wide picture do, instead of a still copy.
 * `Glass sheets and menus` shows through now: the black Instagram dims the screen with is left out of what the glass blurs, the glass is a little less dark, and the gray Instagram fills a sheet with is taken off even where it's a rounded shape, or sits a few levels in.

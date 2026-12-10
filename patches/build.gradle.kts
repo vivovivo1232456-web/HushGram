@@ -692,8 +692,8 @@ group = "app.morphe"
 
 patches {
     about {
-        name = "HushGram"
-        description = "HushGram patches for the Instagram app, built for Morphe. Hides ads, cleans tracking keys off the links you share, keeps usage events on your phone, and keeps a patched build from locking you out."
+        name = "CaramelIN"
+        description = "CaramelIN (built on HushGram) patches for the Instagram app, built for Morphe. Hides ads, cleans tracking keys off the links you share, keeps usage events on your phone, and keeps a patched build from locking you out."
         source = "https://github.com/SysAdminDoc/HushGram"
         author = "SysAdminDoc"
         contact = "https://github.com/SysAdminDoc/HushGram/issues"

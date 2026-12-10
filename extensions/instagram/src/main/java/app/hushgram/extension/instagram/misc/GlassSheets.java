@@ -23,6 +23,7 @@ import android.graphics.Rect;
 import android.graphics.RectF;
 import android.graphics.RenderEffect;
 import android.graphics.RenderNode;
+import android.graphics.RuntimeShader;
 import android.graphics.Shader;
 import android.graphics.drawable.ColorDrawable;
 import android.graphics.drawable.Drawable;
@@ -38,8 +39,10 @@ import androidx.annotation.Nullable;
 import androidx.annotation.RequiresApi;
 
 import java.lang.ref.WeakReference;
+import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.HashSet;
+import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.WeakHashMap;
@@ -66,8 +69,11 @@ import app.hushgram.extension.shared.diagnostics.HookStatus;
  *
  * <p>Instagram fills the sheet's own screen with the sheet's colour too, which would hide the glass, so the
  * fills of the views in the box that run its whole width are taken off, a few levels down, and given back
- * when the glass goes. The host puts its own background back as a sheet is dragged, so it is looked at
- * before each frame and the glass put on again.
+ * when the glass goes. A fill that a view draws itself, or sits deeper, is made see-through by an effect on the
+ * sheet's screens that takes the sheet's colour out of what they draw ({@link #INK_SHADER}, Android 13 and newer),
+ * and what the glass blurs is everything drawn under the sheet, whichever branch of the window it is in. The host
+ * puts its own background back as a sheet is dragged, so it is looked at before each frame and the glass put on
+ * again. What the sheet looked like is kept for the diagnostic report ({@link SheetReport}).
  *
  * <p>Android 12 and newer only: older phones leave the sheets as Instagram draws them. Off, paused or
  * anything thrown: the background and the fills are as Instagram had them.
@@ -76,6 +82,13 @@ public final class GlassSheets {
     static final String HOOK = "sheet glass";
     static final String COUNT_SHEETS = "sheets glazed";
     static final String COUNT_FILLS = "sheet fills taken off";
+    static final String COUNT_INK = "sheet screens given the ink effect";
+    static final String COUNT_INK_FAILED = "sheet ink effect failed";
+    /** The shortest a view of the sheet's width can be to get the ink effect, in dp: the handle and a line are not the sheet's screen. */
+    static final int INK_MIN_DP = 48;
+    /** How long after a sheet comes up its layout is written to the diagnostic report, and then again, in ms. */
+    static final long REPORT_FIRST_MS = 800L;
+    static final long REPORT_SECOND_MS = 3000L;
     /** Where Instagram puts a bottom sheet over the screens, and the box in it that wears the sheet's background. */
     static final String HOLDER = "layout_container_bottom_sheet";
     static final String SHEET = "bottom_sheet_container";
@@ -99,8 +112,8 @@ public final class GlassSheets {
      * How much of the sheet's colour goes over the blur, 0 to 255: text over a busy screen wants more than a pill does,
      * and light glass, whose text is dark, more than dark.
      */
-    static final int TINT_DARK = 0xA2;
-    static final int TINT_LIGHT = 0xC8;
+    static final int TINT_DARK = 0x8C;
+    static final int TINT_LIGHT = 0xC0;
     /** How far down the sheet the sheen and the rim reach, in dp. */
     static final int SHEEN_DP = 140;
     static final int RIM_DP = 56;
@@ -114,6 +127,8 @@ public final class GlassSheets {
     private static WeakReference<View> failed = new WeakReference<>(null);
     private static long searchedAt = -SEARCH_EVERY_MS;
     @Nullable private static Dress dress;
+    /** The number of the latest sheet dressed, for the report. */
+    private static int serial;
 
     private GlassSheets() {
     }
@@ -157,6 +172,18 @@ public final class GlassSheets {
     static SheetBands bandsForTests() {
         Dress now = dress;
         return now == null ? null : now.bands;
+    }
+
+    /** How many views of the sheet have the ink effect now. For tests. */
+    static int inkedForTests() {
+        Dress now = dress;
+        return now == null ? 0 : now.inked.size();
+    }
+
+    /** Has the sheet's layout written to the report as if [ageMs] had passed since it came up. For tests. */
+    static void reportForTests(long ageMs) {
+        Dress now = dress;
+        if (now != null) now.report(now.startedAt + ageMs);
     }
 
     /** Whether the glass has recorded a backdrop to show. For tests. */
@@ -279,6 +306,23 @@ public final class GlassSheets {
         return filled;
     }
 
+    /** One ancestor of the sheet's holder: the views it draws before the one the holder is in, and where the sheet is in it. */
+    private static final class Level {
+        final ViewGroup parent;
+        /** How many of its children come before the one the holder is in. */
+        final int index;
+        /** The sheet's place in [parent], in the pixels its children are placed in. */
+        final float x;
+        final float y;
+
+        Level(ViewGroup parent, int index, float x, float y) {
+            this.parent = parent;
+            this.index = index;
+            this.x = x;
+            this.y = y;
+        }
+    }
+
     /** One sheet's glass: puts it on before each frame, records what is under it, takes it off again. */
     private static final class Dress {
         final View sheet;
@@ -292,7 +336,14 @@ public final class GlassSheets {
         @Nullable private Drawable original;
         /** The views in the sheet whose fill was taken off, with that fill. */
         private final Map<View, Drawable> cleared = new HashMap<>();
+        /** The views of the sheet that have the ink effect now. */
+        final Set<View> inked = new HashSet<>();
+        @Nullable private RenderEffect inkEffect;
+        private boolean inkLight;
+        private boolean inkFailed;
+        private String inkNote = "not tried";
         private final Set<View> leftOut = new HashSet<>();
+        private final Set<View> scratch = new HashSet<>();
         private final GlassTabBar.BlurTries tries = new GlassTabBar.BlurTries();
         @Nullable private RenderNode node;
         private int nodeBlurDp = -1;
@@ -304,6 +355,9 @@ public final class GlassSheets {
         private int lastWidth;
         private int lastHeight;
         private boolean on;
+        private final int number = ++serial;
+        private long startedAt = -1L;
+        private int reported;
 
         Dress(View sheet, View shelf) {
             this.sheet = sheet;
@@ -313,11 +367,13 @@ public final class GlassSheets {
         }
 
         void follow(long now) {
+            if (startedAt < 0L) startedAt = now;
             putOn();
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
                 record(now);
                 bands.follow(now);
             }
+            report(now);
         }
 
         private void putOn() {
@@ -333,6 +389,7 @@ public final class GlassSheets {
                 float density = sheet.getResources().getDisplayMetrics().density;
                 clearIn((ViewGroup) sheet, Math.round(sheet.getWidth() * FILL_SHARE), Math.round(MIN_FILL_DP * density), 1);
             }
+            ink();
         }
 
         private void clearIn(ViewGroup group, int wide, int tall, int depth) {
@@ -348,8 +405,63 @@ public final class GlassSheets {
             }
         }
 
+        /**
+         * Gives the sheet's own screens the ink effect, which makes what Instagram paints the sheet's colour, whatever
+         * paints it, see-through and leaves the text and pictures as they are, so the glass shows behind them
+         * ({@link #INK_SHADER}). Taking the fills off the views that wear them can't reach a fill that a view draws
+         * itself, or one a few levels too deep. Android 13 and newer: before it a phone has the fills taken off only.
+         */
+        private void ink() {
+            if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) {
+                inkNote = "needs Android 13, this is " + Build.VERSION.SDK_INT;
+                return;
+            }
+            if (inkFailed || !(sheet instanceof ViewGroup)) return;
+            try {
+                List<View> targets = inkTargets((ViewGroup) sheet);
+                if (targets.isEmpty()) {
+                    inkNote = "no screen in the sheet is wide enough";
+                    return;
+                }
+                boolean light = glass.base == Color.WHITE;
+                if (inkEffect == null || light != inkLight) {
+                    inkEffect = Ink.effect(light);
+                    inkLight = light;
+                    for (View view : inked) view.setRenderEffect(inkEffect);
+                }
+                for (View view : targets) {
+                    if (inked.add(view)) {
+                        view.setRenderEffect(inkEffect);
+                        HookStatus.counted(FamilyNames.GLASS_SCREENS, COUNT_INK);
+                    }
+                }
+                inkNote = "on " + inked.size() + " view(s), " + (light ? "light" : "dark");
+            } catch (Throwable failure) {
+                // The fills taken off are all the sheet has, for as long as it lives.
+                inkFailed = true;
+                inkNote = "failed: " + SheetReport.name(failure.getClass()) + " " + failure.getMessage();
+                dropInk();
+                HookStatus.counted(FamilyNames.GLASS_SCREENS, COUNT_INK_FAILED);
+            }
+        }
+
+        private void dropInk() {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                for (View view : inked) {
+                    try {
+                        view.setRenderEffect(null);
+                    } catch (Throwable ignored) {
+                        // The view is as it is.
+                    }
+                }
+            }
+            inked.clear();
+            inkEffect = null;
+        }
+
         void takeOff() {
             bands.release();
+            dropInk();
             if (!on) return;
             on = false;
             if (sheet.getBackground() == glass) sheet.setBackground(original);
@@ -364,41 +476,51 @@ public final class GlassSheets {
         }
 
         /**
-         * Records the views drawn before the holder, round the sheet and the blur's reach past it, into the node
-         * at a quarter of their size. It holds their render nodes, so a video playing under the sheet moves in the
-         * glass too. Recorded again when the sheet moves or every {@link GlassTabBar#RECORD_EVERY_MS}.
+         * The ancestors of the holder, from its parent out to the window, each with how many of its views come before
+         * the one the holder is in and where the sheet is in it, or null when the sheet isn't in a window. What the
+         * glass blurs is everything drawn under the sheet, which is not only the holder's neighbours: Instagram's
+         * screens may sit in another branch of the window.
          */
-        @RequiresApi(Build.VERSION_CODES.S)
-        private void record(long now) {
-            ViewParent up = shelf.getParent();
-            if (!(up instanceof ViewGroup)) {
-                recorded = false;
-                return;
-            }
-            ViewGroup source = (ViewGroup) up;
-            int index = source.indexOfChild(shelf);
-            int width = sheet.getWidth();
-            int height = sheet.getHeight();
-            if (index <= 0 || width <= 0 || height <= 0) {
-                recorded = false;
-                return;
-            }
+        @Nullable
+        private List<Level> levels() {
+            List<Level> out = new ArrayList<>();
             float x = 0f;
             float y = 0f;
-            for (View at = sheet; at != source; ) {
+            boolean fromHolder = false;
+            View at = sheet;
+            for (int depth = 0; depth < 100; depth++) {
                 x += at.getX();
                 y += at.getY();
                 ViewParent next = at.getParent();
-                if (!(next instanceof View)) {
-                    recorded = false;
-                    return;
-                }
-                at = (View) next;
-                if (at != source) {
-                    x -= at.getScrollX();
-                    y -= at.getScrollY();
-                }
+                if (!(next instanceof ViewGroup)) break;
+                ViewGroup parent = (ViewGroup) next;
+                if (at == shelf) fromHolder = true;
+                if (fromHolder) out.add(new Level(parent, parent.indexOfChild(at), x, y));
+                x -= parent.getScrollX();
+                y -= parent.getScrollY();
+                at = parent;
             }
+            return fromHolder && !out.isEmpty() ? out : null;
+        }
+
+        /**
+         * Records everything drawn under the sheet, round the sheet and the blur's reach past it, into the node at a
+         * quarter of its size: from the window's outermost views in, each ancestor of the holder's views that come before
+         * the branch the holder is in. It holds their render nodes, so a video playing under the sheet moves in the glass
+         * too. Recorded again when the sheet moves or every {@link GlassTabBar#RECORD_EVERY_MS}.
+         */
+        @RequiresApi(Build.VERSION_CODES.S)
+        private void record(long now) {
+            List<Level> levels = levels();
+            int width = sheet.getWidth();
+            int height = sheet.getHeight();
+            if (levels == null || width <= 0 || height <= 0) {
+                recorded = false;
+                return;
+            }
+            Level outermost = levels.get(levels.size() - 1);
+            float x = outermost.x;
+            float y = outermost.y;
             int blurDp = Settings.GLASS_TAB_BAR_BLUR_RADIUS.get();
             boolean same = recorded && x == lastX && y == lastY && width == lastWidth && height == lastHeight
                     && blurDp == nodeBlurDp;
@@ -429,30 +551,45 @@ public final class GlassSheets {
                     nodeBlurDp = blurDp;
                 }
                 backdrop.setPosition(0, 0, nodeWidth, nodeHeight);
-                float left = x - pad;
-                float top = y - pad;
+                int dimmer = GlassTabBar.id(sheet.getContext(), GlassTabBar.SHEET_DIMMER);
+                // Each SurfaceView on the way is drawn round, so a video on one stays where it plays.
+                leftOut.clear();
+                for (Level level : levels) {
+                    GlassTabBar.surfacePaths(level.parent, level.index, scratch);
+                    leftOut.addAll(scratch);
+                }
+                int drawn = 0;
                 Canvas recording = backdrop.beginRecording(nodeWidth, nodeHeight);
                 try {
-                    recording.scale(scale, scale);
-                    recording.translate(-left, -top);
-                    recording.clipRect(left, top, left + wide, top + tall);
                     // Where nothing draws, the glass shows the theme's own colour and not a hole.
                     recording.drawColor(glass.base);
-                    GlassTabBar.surfacePaths(source, index, leftOut);
-                    int dimmer = GlassTabBar.id(sheet.getContext(), GlassTabBar.SHEET_DIMMER);
-                    int drawn = 0;
-                    for (int i = 0; i < index; i++) {
-                        View sibling = source.getChildAt(i);
-                        // The screen is what the glass blurs, not the black Instagram dims it with: that would make the glass a black one.
-                        if (dimmer != 0 && sibling.getId() == dimmer) continue;
-                        if (sibling.getWidth() <= 0 || sibling.getBottom() <= top || sibling.getTop() >= top + tall) continue;
-                        Throwable leftOutDraw = GlassTabBar.drawLeavingOutSurfaces(recording, sibling, leftOut, 0);
-                        if (leftOutDraw != null) HookStatus.threw(FamilyNames.GLASS_SCREENS, HOOK + " view", leftOutDraw);
-                        drawn++;
+                    for (int k = levels.size() - 1; k >= 0; k--) {
+                        Level level = levels.get(k);
+                        float left = level.x - pad;
+                        float top = level.y - pad;
+                        int saved = recording.save();
+                        recording.scale(scale, scale);
+                        recording.translate(-left, -top);
+                        recording.clipRect(left, top, left + wide, top + tall);
+                        for (int i = 0; i < level.index; i++) {
+                            View sibling = level.parent.getChildAt(i);
+                            // The screen is what the glass blurs, not the black Instagram dims it with: that would make the glass a black one.
+                            if (dimmer != 0 && sibling.getId() == dimmer) continue;
+                            if (sibling.getWidth() <= 0 || sibling.getBottom() <= top || sibling.getTop() >= top + tall) continue;
+                            Throwable leftOutDraw = GlassTabBar.drawLeavingOutSurfaces(recording, sibling, leftOut, 0);
+                            if (leftOutDraw != null) HookStatus.threw(FamilyNames.GLASS_SCREENS, HOOK + " view", leftOutDraw);
+                            drawn++;
+                        }
+                        recording.restoreToCount(saved);
                     }
                     drawnViews = drawn;
                 } finally {
                     backdrop.endRecording();
+                }
+                if (drawn == 0) {
+                    // Nothing is under the sheet to show: the plain tint, which is the glass without a picture.
+                    recorded = false;
+                    return;
                 }
                 nodePad = pad;
                 recorded = true;
@@ -469,6 +606,58 @@ public final class GlassSheets {
             }
         }
 
+        /** Writes the sheet's layout to the diagnostic report a little after it came up, and again later. Never throws. */
+        private void report(long now) {
+            long age = now - startedAt;
+            int due = age >= REPORT_SECOND_MS ? 2 : age >= REPORT_FIRST_MS ? 1 : 0;
+            if (due <= reported) return;
+            reported = due;
+            try {
+                SheetReport.keep(number, snapshot(age));
+            } catch (Throwable ignored) {
+                // A report that can't be written leaves the sheet as it is.
+            }
+        }
+
+        private List<String> snapshot(long age) {
+            List<String> lines = new ArrayList<>();
+            int[] at = new int[2];
+            sheet.getLocationInWindow(at);
+            View window = sheet.getRootView();
+            lines.add("sheet " + number + " after " + age + " ms: box " + sheet.getWidth() + "x" + sheet.getHeight() + " at "
+                    + at[0] + "," + at[1] + ", window " + window.getWidth() + "x" + window.getHeight() + ", android "
+                    + Build.VERSION.SDK_INT);
+            lines.add("glass: backdrop " + (recorded ? "recorded" : "not recorded") + ", " + drawnViews
+                    + " views drawn into it, last draw " + (glass.blurred ? "blurred" : "plain tint") + ", fills taken off "
+                    + cleared.size());
+            lines.add("ink: " + inkNote);
+            lines.add("bands: " + bands.note());
+            List<Level> levels = levels();
+            if (levels == null) {
+                lines.add("under the sheet: the sheet isn't in a window");
+            } else {
+                for (int k = 0; k < levels.size(); k++) {
+                    Level level = levels.get(k);
+                    StringBuilder before = new StringBuilder();
+                    for (int i = 0; i < level.index && i < 8; i++) {
+                        View sibling = level.parent.getChildAt(i);
+                        if (i > 0) before.append("; ");
+                        before.append(SheetReport.name(sibling.getClass()));
+                        String id = SheetReport.idName(sibling);
+                        if (id != null) before.append(" id ").append(id);
+                        before.append(' ').append(sibling.getWidth()).append('x').append(sibling.getHeight());
+                        if (sibling.getVisibility() != View.VISIBLE) before.append(" hidden");
+                    }
+                    String id = SheetReport.idName(level.parent);
+                    lines.add("under " + k + ": " + SheetReport.name(level.parent.getClass()) + (id == null ? "" : " id " + id)
+                            + " has " + level.parent.getChildCount() + " views, the sheet's branch is number " + level.index
+                            + (before.length() == 0 ? "" : ", before it: " + before));
+                }
+            }
+            lines.addAll(SheetReport.tree(sheet, cleared.keySet(), inked));
+            return lines;
+        }
+
         /** Draws the blurred backdrop over [bounds], the sheet's, and says whether it did. */
         boolean drawBackdrop(Canvas canvas, Rect bounds) {
             if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S || !recorded || node == null
@@ -483,6 +672,58 @@ public final class GlassSheets {
                 canvas.restoreToCount(saved);
             }
             return true;
+        }
+    }
+
+    /**
+     * The views of [box], the sheet, that are its screens: shown, as wide as {@link #FILL_SHARE} of it and not a thin
+     * line or a handle. They get the ink effect.
+     */
+    static List<View> inkTargets(ViewGroup box) {
+        List<View> out = new ArrayList<>();
+        float density = box.getResources().getDisplayMetrics().density;
+        int wide = Math.round(box.getWidth() * FILL_SHARE);
+        int tall = Math.round(INK_MIN_DP * density);
+        for (int i = 0, n = box.getChildCount(); i < n; i++) {
+            View child = box.getChildAt(i);
+            if (child.getVisibility() == View.VISIBLE && child.getWidth() >= wide && child.getHeight() >= tall) out.add(child);
+        }
+        return out;
+    }
+
+    /**
+     * What the ink effect does to each pixel of a sheet's screen, in AGSL. The screen is drawn as it was, with the
+     * sheet's colour behind it, which for a dark sheet is black or a near black, and this takes that colour out of the
+     * picture the way a colour is taken out into see-through: how far a pixel is from the sheet's colour, at its
+     * brightest channel, is how much of it is left, and its colour is the part that is left. White text over black is
+     * white and as strong as the text covers the pixel, so its edges stay clean, and a fill of the sheet's gray, which is
+     * as far from black as a tenth of white, goes clear. A light sheet is the same from white. What is drawn on the
+     * sheet is then drawn over the glass.
+     */
+    static final String INK_SHADER = ""
+            + "uniform shader content;\n"
+            + "uniform float light;\n"
+            + "half4 main(float2 xy) {\n"
+            + "    half4 c = content.eval(xy);\n"
+            + "    if (c.a <= 0.0) return c;\n"
+            + "    half3 rgb = c.rgb / c.a;\n"
+            + "    half3 d = light > 0.5 ? half3(1.0) - rgb : rgb;\n"
+            + "    half m = max(d.r, max(d.g, d.b));\n"
+            + "    half a = clamp((m - 0.14) / 0.86, 0.0, 1.0);\n"
+            + "    if (a <= 0.0) return half4(0.0);\n"
+            + "    half3 ink = d / m;\n"
+            + "    if (light > 0.5) ink = half3(1.0) - ink;\n"
+            + "    a = a * c.a;\n"
+            + "    return half4(ink * a, a);\n"
+            + "}\n";
+
+    /** Kept apart so a phone before Android 13 never loads what it needs. */
+    @RequiresApi(Build.VERSION_CODES.TIRAMISU)
+    private static final class Ink {
+        static RenderEffect effect(boolean light) {
+            RuntimeShader shader = new RuntimeShader(INK_SHADER);
+            shader.setFloatUniform("light", light ? 1f : 0f);
+            return RenderEffect.createRuntimeShaderEffect(shader, "content");
         }
     }
 
