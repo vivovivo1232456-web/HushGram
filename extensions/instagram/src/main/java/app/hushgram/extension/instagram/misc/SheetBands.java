@@ -51,11 +51,20 @@ import app.hushgram.extension.shared.diagnostics.HookStatus;
  * other end where it was. Otherwise everything is put back and the list is tried again a few times before it is
  * given up. Thin full-width views in the bands, which are Instagram's lines, are made clear. Everything is put back
  * as it was when the glass goes. Android 12 and newer. Main thread only.
+ *
+ * <p>A layout that can't be pulled, or didn't come out, gets the bands inside the list instead: the list is padded by
+ * {@link #INNER_DP} at its top and foot, so its first and last rows rest where they did, it draws only between the
+ * strips, and the rows that scroll into a strip show blurred there. That needs nothing of the layout round the list.
  */
 final class SheetBands {
     static final String HOOK = "sheet bands";
     static final String COUNT_REACHED = "sheet bands reached";
     static final String COUNT_REFUSED = "sheet bands refused";
+    static final String COUNT_INNER = "sheet list edges blurred inside the list";
+    /** How tall the strips at the list's top and foot are when the layout can't be pulled, in dp. */
+    static final int INNER_DP = 26;
+    /** How often Instagram may put its own padding back on a list before the strips inside it are let go. */
+    static final int REAPPLY_LIMIT = 20;
     /** How long the search for the list waits between tries while there is none. */
     static final long SEARCH_EVERY_MS = 400L;
     /** How long a pull waits for the layout to come out before it is checked, in ms. */
@@ -111,6 +120,9 @@ final class SheetBands {
     private int bottomHead;
     private long pulledAt;
     private boolean settled;
+    /** Whether the bands are strips inside the list, as its layout could not be pulled out. */
+    private boolean inner;
+    private int reapplied;
     /** What the last look at the sheet found or decided, for the diagnostic report. */
     private String note = "not looked at yet";
     /** Why the last check of the layout failed. */
@@ -132,6 +144,11 @@ final class SheetBands {
 
     int topGap() {
         return topGap;
+    }
+
+    /** Whether the bands are strips inside the list rather than the list run on past its box. */
+    boolean inner() {
+        return inner;
     }
 
     /** What the last look at the sheet found or decided, for the diagnostic report. */
@@ -174,13 +191,17 @@ final class SheetBands {
                     tried = found;
                     lets = 0;
                 }
-                if (!pull(found, now)) return;
+                // A layout that can't be pulled, or didn't come out when it was, gets strips inside the list instead.
+                boolean pulled = lets <= RETRIES && pull(found, now);
+                if (!pulled && !inner(found, now)) return;
                 current = found;
             }
             if (!holds(current, now)) {
+                // Strips inside the list that Instagram won't let stand are not tried again for this list.
+                if (inner) refused = current;
                 release();
                 note = "the layout did not come out (" + why + "), try " + (lets + 1);
-                if (++lets > RETRIES) refused = current;
+                lets++;
                 HookStatus.counted(FamilyNames.GLASS_SCREENS, COUNT_REFUSED);
                 return;
             }
@@ -299,6 +320,60 @@ final class SheetBands {
         return true;
     }
 
+    /**
+     * Makes the bands strips inside the list, at its top and foot, for a layout that can't be pulled: the list gets that
+     * much padding more at each end, so its first and last rows rest where they would, and draws only between the
+     * strips, and the rows that scroll into a strip show blurred there, as they do in a pulled band. False when the list
+     * is too short for them.
+     */
+    private boolean inner(View recycler, long now) {
+        if (!(recycler instanceof ViewGroup)) return false;
+        float density = sheet.getResources().getDisplayMetrics().density;
+        int edge = Math.min(Math.round(INNER_DP * density), recycler.getHeight() / 6);
+        if (edge < Math.round(MIN_BAND_DP * density)) {
+            note = "no room for strips inside the list (" + recycler.getHeight() + " px tall)";
+            return false;
+        }
+        String earlier = note;
+        ViewGroup group = (ViewGroup) recycler;
+        listPaddingTop = group.getPaddingTop();
+        listPaddingBottom = group.getPaddingBottom();
+        listClips = group.getClipToPadding();
+        listClip = recycler.getClipBounds();
+        group.setPadding(group.getPaddingLeft(), listPaddingTop + edge, group.getPaddingRight(), listPaddingBottom + edge);
+        group.setClipToPadding(false);
+        list = recycler;
+        topMover = null;
+        bottomMover = null;
+        topGap = edge;
+        bottomGap = edge;
+        inner = true;
+        reapplied = 0;
+        pulledAt = now;
+        settled = true;
+        sheet.invalidate();
+        note = "strips of " + edge + " px inside the list, whose parent is " + parentName(recycler) + "; pulling it out: " + earlier;
+        HookStatus.counted(FamilyNames.GLASS_SCREENS, COUNT_INNER);
+        return true;
+    }
+
+    /**
+     * Gives the list the padding of the strips again when Instagram has set its own over it, taking that as the list's
+     * own padding from then on. False after it has done so {@link #REAPPLY_LIMIT} times: it is not letting go of it.
+     */
+    private boolean keepPadding(View recycler) {
+        ViewGroup group = (ViewGroup) recycler;
+        if (group.getPaddingTop() == listPaddingTop + topGap && group.getPaddingBottom() == listPaddingBottom + bottomGap) {
+            return true;
+        }
+        if (++reapplied > REAPPLY_LIMIT) return no("Instagram keeps changing the list's padding");
+        listPaddingTop = group.getPaddingTop();
+        listPaddingBottom = group.getPaddingBottom();
+        group.setPadding(group.getPaddingLeft(), listPaddingTop + topGap, group.getPaddingRight(), listPaddingBottom + bottomGap);
+        group.setClipToPadding(false);
+        return true;
+    }
+
     private static String parentName(View view) {
         ViewParent up = view.getParent();
         return up == null ? "none" : SheetReport.name(up.getClass());
@@ -370,6 +445,7 @@ final class SheetBands {
      * where it was, and the view pulled down at the sheet's foot with its top where it was.
      */
     private boolean holds(View recycler, long now) {
+        if (inner) return keepPadding(recycler);
         if (now - pulledAt < SETTLE_MS) return true;
         float density = sheet.getResources().getDisplayMetrics().density;
         int tolerance = Math.max(1, Math.round(TOLERANCE_DP * density));
@@ -430,6 +506,14 @@ final class SheetBands {
         sheet.getLocationInWindow(where);
         int sheetTop = where[1];
         int sheetBottom = bottomOf(sheetTop);
+        // A pulled list's bands run to the sheet's edges; strips inside the list are at the list's own.
+        int topFrom = sheetTop;
+        int bottomTo = sheetBottom;
+        if (inner) {
+            recycler.getLocationInWindow(where);
+            topFrom = where[1];
+            bottomTo = where[1] + recycler.getHeight();
+        }
         ArrayDeque<View> pending = new ArrayDeque<>();
         ArrayDeque<Integer> depths = new ArrayDeque<>();
         pending.add(sheet);
@@ -440,9 +524,9 @@ final class SheetBands {
             if (view != sheet && view.getVisibility() == View.VISIBLE && view.getHeight() > 0 && view.getHeight() <= thin
                     && view.getWidth() >= sheet.getWidth() * 0.7f && view.getAlpha() > 0f) {
                 view.getLocationInWindow(where);
-                boolean inTop = topGap > 0 && where[1] >= sheetTop - tolerance && where[1] <= sheetTop + topGap + tolerance;
-                boolean inBottom = bottomGap > 0 && where[1] >= sheetBottom - bottomGap - tolerance
-                        && where[1] <= sheetBottom + tolerance;
+                boolean inTop = topGap > 0 && where[1] >= topFrom - tolerance && where[1] <= topFrom + topGap + tolerance;
+                boolean inBottom = bottomGap > 0 && where[1] >= bottomTo - bottomGap - tolerance
+                        && where[1] <= bottomTo + tolerance;
                 if (inTop || inBottom) {
                     lines.put(view, view.getAlpha());
                     view.setAlpha(0f);
@@ -586,6 +670,7 @@ final class SheetBands {
         for (Map.Entry<View, Float> entry : lines.entrySet()) entry.getKey().setAlpha(entry.getValue());
         lines.clear();
         boolean was = reaching();
+        inner = false;
         topMover = null;
         bottomMover = null;
         list = null;

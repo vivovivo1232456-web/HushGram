@@ -187,9 +187,12 @@ public class SheetBandsTest {
         assertEquals(0, ((ViewGroup.MarginLayoutParams) list.getLayoutParams()).topMargin);
     }
 
-    /** A layout this doesn't pull, since the list's parent isn't a frame or a column, is left as Instagram has it. */
+    /**
+     * A layout this doesn't pull, since the list's parent isn't a frame or a column, is left as Instagram has it, and the
+     * list gets the strips inside it instead.
+     */
     @Test
-    public void aLayoutThisDoesNotMoveIsLeftAlone() {
+    public void aLayoutThisDoesNotMoveGetsStripsInsideTheList() {
         RelativeLayout relative = new RelativeLayout(activity);
         header.setId(101);
         footer.setId(103);
@@ -207,17 +210,75 @@ public class SheetBandsTest {
         content = relative;
         show();
         bands = new SheetBands(sheet);
+        int top = windowTop(list);
         bands.follow(1000L);
+        assertTrue(bands.note(), bands.reaching());
+        assertTrue("the strips are inside the list", bands.inner());
+        assertTrue(bands.note(), bands.note().contains("inside the list"));
+        assertTrue(bands.topGap() > 0);
+        assertEquals(bands.topGap(), list.getPaddingTop());
+        assertEquals(bands.bottomGap(), list.getPaddingBottom());
+        assertFalse(list.getClipToPadding());
+        layout();
+        assertEquals("the list itself stays where it was", top, windowTop(list));
+        bands.follow(1100L);
+        assertEquals("only between the strips is drawn sharp", new Rect(0, bands.topGap(), WIDE, list.getHeight() - bands.bottomGap()),
+                list.getClipBounds());
+
+        bands.release();
         assertFalse(bands.reaching());
+        assertFalse(bands.inner());
         assertEquals(0, list.getPaddingTop());
+        assertEquals(0, list.getPaddingBottom());
+        assertTrue(list.getClipToPadding());
+        assertNull(list.getClipBounds());
+    }
+
+    /** Instagram setting its own padding on the list is taken as the list's own, and the strips are put on it again. */
+    @Test
+    public void paddingInstagramSetsOnTheListKeepsTheStrips() {
+        aLayoutThisDoesNotMoveGetsStripsInsideTheList();
+        bands = new SheetBands(sheet);
+        bands.follow(5000L);
+        assertTrue(bands.inner());
+        int edge = bands.topGap();
+        list.setPadding(0, 10, 0, 20);
+        bands.follow(5100L);
+        assertTrue("still there", bands.reaching());
+        assertEquals(10 + edge, list.getPaddingTop());
+        assertEquals(20 + edge, list.getPaddingBottom());
+        bands.release();
+        assertEquals("what Instagram set is what comes back", 10, list.getPaddingTop());
+        assertEquals(20, list.getPaddingBottom());
+    }
+
+    /** A list whose padding Instagram keeps setting is let go, and not tried again. */
+    @Test
+    public void aListThatKeepsItsPaddingIsLetGoOfAndGivenUp() {
+        aLayoutThisDoesNotMoveGetsStripsInsideTheList();
+        bands = new SheetBands(sheet);
+        long now = 5000L;
+        bands.follow(now);
+        assertTrue(bands.inner());
+        for (int i = 0; i <= SheetBands.REAPPLY_LIMIT + 1; i++) {
+            list.setPadding(0, 100 + i, 0, 100 + i);
+            now += 10;
+            bands.follow(now);
+        }
+        assertFalse("let go", bands.reaching());
+        now += SheetBands.SEARCH_EVERY_MS + 10;
+        bands.follow(now);
+        assertFalse("and not tried again", bands.reaching());
+        assertTrue(bands.note(), bands.note().contains("given up"));
+        assertTrue("with why", bands.note().contains("padding"));
     }
 
     /**
      * A layout that puts the list where it likes, whatever its margins say, doesn't come out as asked: everything is put
-     * back, and it is given up after a few tries.
+     * back, and after a few tries the bands are strips inside the list.
      */
     @Test
-    public void aLayoutThatDoesNotComeOutIsPutBackAndGivenUp() {
+    public void aLayoutThatDoesNotComeOutIsPutBackAndGetsStripsInside() {
         FrameLayout pinned = new FrameLayout(activity) {
             @Override
             protected void onLayout(boolean changed, int left, int top, int right, int bottom) {
@@ -247,8 +308,11 @@ public class SheetBandsTest {
             now += SheetBands.SEARCH_EVERY_MS + 10;
         }
         bands.follow(now);
-        assertFalse("given up", bands.reaching());
-        assertTrue(bands.note(), bands.note().contains("given up"));
+        assertTrue("the strips inside the list are all that is left", bands.reaching());
+        assertTrue(bands.inner());
+        assertEquals(bands.topGap(), list.getPaddingTop());
+        assertEquals("the list itself is where Instagram puts it", 0, ((ViewGroup.MarginLayoutParams) list.getLayoutParams()).topMargin);
+        assertTrue(bands.note(), bands.note().contains("inside the list"));
         assertTrue("and why the last pull let go is kept", bands.note().contains("px"));
     }
 

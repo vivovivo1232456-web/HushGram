@@ -117,4 +117,38 @@ public class SheetReportTest {
         assertEquals(SheetReport.MAX_LINES + 1, lines.size());
         assertTrue(lines.get(lines.size() - 1).contains("left out"));
     }
+
+    /** A look is written once while it stays the same, with the seconds since the first, and only the latest are kept. */
+    @Test
+    public void whatTheSearchFoundIsAHistoryOfChanges() {
+        SheetReport.look(10_000L, "no sheet holder");
+        SheetReport.look(10_500L, "no sheet holder");
+        SheetReport.look(13_400L, "dressed sheet 1");
+        List<String> lines = SheetReport.all();
+        assertEquals(2, lines.size());
+        assertEquals("look 0.0 s after the first: no sheet holder", lines.get(0));
+        assertEquals("look 3.4 s after the first: dressed sheet 1", lines.get(1));
+
+        for (int i = 0; i < SheetReport.KEEP_LOOKS + 5; i++) SheetReport.look(20_000L + i, "look number " + i);
+        lines = SheetReport.all();
+        assertEquals(SheetReport.KEEP_LOOKS, lines.size());
+        assertTrue(lines.get(lines.size() - 1).contains("look number " + (SheetReport.KEEP_LOOKS + 4)));
+    }
+
+    /** The looks that cost something to make are due once in a while, not every frame. */
+    @Test
+    public void aCostlyLookIsDueOnlyNowAndThen() {
+        assertTrue(SheetReport.lookDue(5_000L));
+        SheetReport.look(5_000L, "something");
+        assertFalse(SheetReport.lookDue(5_000L + SheetReport.LOOK_EVERY_MS - 1));
+        assertTrue(SheetReport.lookDue(5_000L + SheetReport.LOOK_EVERY_MS));
+    }
+
+    /** Views with sheet in their id, whichever window they are in, are what a window without the holder is searched for. */
+    @Test
+    public void aWindowIsSearchedForViewsWithSheetInTheirId() {
+        FrameLayout box = new FrameLayout(activity);
+        box.addView(new View(activity));
+        assertTrue(SheetReport.sheetLike(box), SheetReport.sheetLike(box).startsWith("no view with sheet in its id"));
+    }
 }

@@ -122,6 +122,7 @@ public class GlassSheetsTest {
 
     private static void resetAll() {
         Settings.GLASS_SHEETS.resetToDefault();
+        Settings.GLASS_TAB_BAR_BLUR_RADIUS.resetToDefault();
         BaseSettings.PAUSED.save(false);
         PauseForTests.resume();
         HookStatus.clear();
@@ -480,5 +481,49 @@ public class GlassSheetsTest {
         Settings.GLASS_SHEETS.save(false);
         frame();
         assertFalse("the report outlives the sheet", SheetReport.all().isEmpty());
+    }
+
+    /** A sheet carries text over the picture, so its blur is twice the bar's slider and never under the sheets' own least. */
+    @Test
+    public void theSheetsBlurIsHeavierThanTheTabBars() {
+        Settings.GLASS_TAB_BAR_BLUR_RADIUS.save(8);
+        assertEquals(GlassSheets.SHEET_BLUR_DP, GlassSheets.sheetBlurDp());
+        Settings.GLASS_TAB_BAR_BLUR_RADIUS.save(20);
+        assertEquals(40, GlassSheets.sheetBlurDp());
+        assertTrue(GlassSheets.SHEET_BLUR_DP > Settings.GLASS_TAB_BAR_BLUR_RADIUS.defaultValue);
+    }
+
+    /** What the search for a sheet found is kept as a history, a line each time it changed. */
+    @Test
+    @GraphicsMode(GraphicsMode.Mode.NATIVE)
+    @Config(sdk = 33)
+    public void theSearchForASheetKeepsAHistory() {
+        Settings.GLASS_SHEETS.save(true);
+        frame();
+        String text = String.join("\n", SheetReport.all());
+        assertTrue(text, text.contains("dressed sheet"));
+        assertTrue(text, text.contains("in " + SheetReport.name(activity.getClass())));
+
+        holder.removeAllViews();
+        layout();
+        // The search writes what it finds about a window without a sheet only so often.
+        ShadowLooper.idleMainLooper(SheetReport.LOOK_EVERY_MS + 100L, java.util.concurrent.TimeUnit.MILLISECONDS);
+        frame();
+        text = String.join("\n", SheetReport.all());
+        assertTrue("and the sheet going", text.contains("the holder has no sheet"));
+        assertTrue("with the views that have sheet in their id", text.contains("sheet in"));
+    }
+
+    /** A window without Instagram's holder says so, and what has sheet in its id instead. */
+    @Test
+    @GraphicsMode(GraphicsMode.Mode.NATIVE)
+    @Config(sdk = 33)
+    public void aWindowWithoutTheHolderSaysWhatItHasInstead() {
+        GlassTabBar.idForTests(GlassSheets.HOLDER, 0x7f0000ff);
+        Settings.GLASS_SHEETS.save(true);
+        frame();
+        String text = String.join("\n", SheetReport.all());
+        assertTrue(text, text.contains("no sheet holder in"));
+        assertTrue(text, text.contains("bottom_sheet") || text.contains("no view with sheet in its id"));
     }
 }

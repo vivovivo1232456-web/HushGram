@@ -84,6 +84,13 @@ public final class GlassSheets {
     static final String COUNT_FILLS = "sheet fills taken off";
     static final String COUNT_INK = "sheet screens given the ink effect";
     static final String COUNT_INK_FAILED = "sheet ink effect failed";
+    /**
+     * The least the sheets blur what is under them, in dp. A sheet carries text over the picture, so its glass wants a
+     * blur that turns the picture into shapes, which the tab bar's pill, a few dp over a strip, does not.
+     */
+    static final int SHEET_BLUR_DP = 26;
+    /** How much brighter the blurred picture is than the screen it was, so the glass reads as light and not as a dark pane. */
+    static final float LIFT = 1.12f;
     /** The shortest a view of the sheet's width can be to get the ink effect, in dp: the handle and a line are not the sheet's screen. */
     static final int INK_MIN_DP = 48;
     /** How long after a sheet comes up its layout is written to the diagnostic report, and then again, in ms. */
@@ -144,6 +151,11 @@ public final class GlassSheets {
         }
     }
 
+    /** The blur of the sheets' glass in dp: twice the tab bar's slider, and never under {@link #SHEET_BLUR_DP}. */
+    static int sheetBlurDp() {
+        return Math.max(SHEET_BLUR_DP, Settings.GLASS_TAB_BAR_BLUR_RADIUS.get() * 2);
+    }
+
     /** Whether the glass on sheets is wanted now. */
     static boolean on() {
         return Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && Utils.settingsReady() && Settings.GLASS_SHEETS.get();
@@ -199,26 +211,47 @@ public final class GlassSheets {
     static void check(Activity activity) {
         View sheet = null;
         try {
+            long now = SystemClock.uptimeMillis();
             if (!on()) {
+                SheetReport.look(now, "glass on sheets is off or this phone is before Android 12");
                 release();
                 return;
             }
             View decor = activity.getWindow().getDecorView();
             View shelf = holder(decor);
-            sheet = shelf == null ? null : sheetIn(shelf);
-            if (sheet == null || failed.get() == sheet) {
+            if (shelf == null) {
+                if (SheetReport.lookDue(now)) {
+                    SheetReport.look(now, "no sheet holder in " + SheetReport.name(activity.getClass()) + ", "
+                            + SheetReport.sheetLike(decor));
+                }
                 release();
                 return;
             }
-            Dress now = dress;
-            if (now == null || now.sheet != sheet) {
+            sheet = sheetIn(shelf);
+            if (sheet == null) {
+                if (SheetReport.lookDue(now)) {
+                    SheetReport.look(now, "the holder has no sheet in " + SheetReport.name(activity.getClass()) + ", "
+                            + whyNoSheet(shelf) + ", " + SheetReport.sheetLike(decor));
+                }
                 release();
-                now = new Dress(sheet, shelf);
-                dress = now;
+                return;
+            }
+            if (failed.get() == sheet) {
+                SheetReport.look(now, "gave up on a sheet after an error, which is in the hook list");
+                release();
+                return;
+            }
+            Dress dressed = dress;
+            if (dressed == null || dressed.sheet != sheet) {
+                release();
+                dressed = new Dress(sheet, shelf);
+                dress = dressed;
                 HookStatus.invoked(FamilyNames.GLASS_SCREENS);
                 HookStatus.counted(FamilyNames.GLASS_SCREENS, COUNT_SHEETS);
+                SheetReport.look(now, "dressed sheet " + dressed.number + " in " + SheetReport.name(activity.getClass()) + ", box "
+                        + sheet.getWidth() + "x" + sheet.getHeight());
             }
-            now.follow(SystemClock.uptimeMillis());
+            dressed.follow(now);
         } catch (Throwable failure) {
             // Instagram's sheet as it was, for as long as this sheet lives.
             failed = new WeakReference<>(sheet);
@@ -229,6 +262,18 @@ public final class GlassSheets {
             }
             HookStatus.threw(FamilyNames.GLASS_SCREENS, HOOK, failure);
         }
+    }
+
+    /** Why [shelf], the holder, has no sheet to dress, for the report. */
+    private static String whyNoSheet(View shelf) {
+        if (!(shelf instanceof ViewGroup) || ((ViewGroup) shelf).getChildCount() == 0) return "the holder has no views in it";
+        if (!shelf.isShown()) return "the holder is not shown";
+        int id = GlassTabBar.id(shelf.getContext(), SHEET);
+        if (id == 0) return "the sheet's id is not in this app";
+        View box = shelf.findViewById(id);
+        if (box == null) return "the holder's " + ((ViewGroup) shelf).getChildCount() + " views have no box with the sheet's id";
+        if (!box.isShown()) return "the box is not shown";
+        return "the box is " + box.getWidth() + "x" + box.getHeight();
     }
 
     /** Instagram's sheet holder in [decor]'s window, or null. Looked for at most every {@link #SEARCH_EVERY_MS} while there is none. */
@@ -355,7 +400,7 @@ public final class GlassSheets {
         private int lastWidth;
         private int lastHeight;
         private boolean on;
-        private final int number = ++serial;
+        final int number = ++serial;
         private long startedAt = -1L;
         private int reported;
 
@@ -521,7 +566,7 @@ public final class GlassSheets {
             Level outermost = levels.get(levels.size() - 1);
             float x = outermost.x;
             float y = outermost.y;
-            int blurDp = Settings.GLASS_TAB_BAR_BLUR_RADIUS.get();
+            int blurDp = sheetBlurDp();
             boolean same = recorded && x == lastX && y == lastY && width == lastWidth && height == lastHeight
                     && blurDp == nodeBlurDp;
             if (same && now - recordedAt < GlassTabBar.RECORD_EVERY_MS) return;
@@ -544,6 +589,9 @@ public final class GlassSheets {
                     float blur = GlassBlur.effectRadius(blurDp, density, scale);
                     ColorMatrix saturate = new ColorMatrix();
                     saturate.setSaturation(1.5f);
+                    ColorMatrix lift = new ColorMatrix();
+                    lift.setScale(LIFT, LIFT, LIFT, 1f);
+                    saturate.postConcat(lift);
                     ColorFilter colour = new ColorMatrixColorFilter(saturate);
                     backdrop.setRenderEffect(RenderEffect.createChainEffect(
                             RenderEffect.createColorFilterEffect(colour),

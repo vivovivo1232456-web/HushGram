@@ -11,6 +11,7 @@ import android.view.ViewGroup;
 
 import androidx.annotation.Nullable;
 
+import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
@@ -37,6 +38,14 @@ public final class SheetReport {
     /** A list shows this many of its rows, no deeper. */
     static final int LIST_ROWS = 2;
 
+    /** How many looks are kept. */
+    static final int KEEP_LOOKS = 12;
+    /** How often, in ms, the sheet search writes what it found while there is no sheet to dress. */
+    static final long LOOK_EVERY_MS = 1200L;
+    /** The most views looked through for ones with "sheet" in their id, and the most written. */
+    static final int LOOK_VIEWS = 2500;
+    static final int LOOK_FOUND = 6;
+
     private static final class Entry {
         final int serial;
         List<String> lines;
@@ -48,6 +57,11 @@ public final class SheetReport {
     }
 
     private static final List<Entry> KEPT = new ArrayList<>();
+    /** What the search for a sheet found, each time that changed: the latest {@link #KEEP_LOOKS}, with when. */
+    private static final List<String> LOOKS = new ArrayList<>();
+    private static long firstLookAt = -1L;
+    private static long lastLookAt = Long.MIN_VALUE / 2;
+    private static String lastLook = "";
 
     /** The section, registered with the others when the settings open. */
     public static final LogBufferManager.ReportSection SECTION = new LogBufferManager.ReportSection() {
@@ -80,12 +94,67 @@ public final class SheetReport {
     /** Forgets everything. For tests. */
     static synchronized void clearForTests() {
         KEPT.clear();
+        LOOKS.clear();
+        firstLookAt = -1L;
+        lastLookAt = Long.MIN_VALUE / 2;
+        lastLook = "";
+    }
+
+    /** Whether a look that costs something is due at [now] (uptime, ms): at most one in {@link #LOOK_EVERY_MS}. */
+    static synchronized boolean lookDue(long now) {
+        return now - lastLookAt >= LOOK_EVERY_MS;
+    }
+
+    /**
+     * Writes what the search for a sheet found at [now] (uptime, ms), unless the last look found the same: the report
+     * then reads as the history of the sheets, each look with the seconds since the first.
+     */
+    static synchronized void look(long now, String found) {
+        lastLookAt = now;
+        if (found.equals(lastLook)) return;
+        lastLook = found;
+        if (firstLookAt < 0L) firstLookAt = now;
+        long seconds10 = Math.max(0L, now - firstLookAt) / 100L;
+        LOOKS.add("look " + seconds10 / 10 + "." + seconds10 % 10 + " s after the first: " + found);
+        while (LOOKS.size() > KEEP_LOOKS) LOOKS.remove(0);
     }
 
     static synchronized List<String> all() {
-        List<String> out = new ArrayList<>();
+        List<String> out = new ArrayList<>(LOOKS);
         for (Entry entry : KEPT) out.addAll(entry.lines);
         return out;
+    }
+
+    /** The views under [root] that have "sheet" in their id, class, id and size, for the look at a window without a sheet. */
+    static String sheetLike(View root) {
+        List<String> found = new ArrayList<>();
+        int total = 0;
+        int seen = 0;
+        ArrayDeque<View> pending = new ArrayDeque<>();
+        pending.add(root);
+        while (!pending.isEmpty() && seen < LOOK_VIEWS) {
+            View view = pending.poll();
+            seen++;
+            String id = idName(view);
+            if (id != null && id.toLowerCase(Locale.ROOT).contains("sheet")) {
+                total++;
+                if (found.size() < LOOK_FOUND) {
+                    found.add(name(view.getClass()) + " id " + id + " " + view.getWidth() + "x" + view.getHeight()
+                            + (view.isShown() ? " shown" : " not shown"));
+                }
+            }
+            if (view instanceof ViewGroup) {
+                ViewGroup group = (ViewGroup) view;
+                for (int i = 0; i < group.getChildCount(); i++) pending.add(group.getChildAt(i));
+            }
+        }
+        if (found.isEmpty()) return "no view with sheet in its id among " + seen + " views";
+        StringBuilder text = new StringBuilder(total + " with sheet in the id: ");
+        for (int i = 0; i < found.size(); i++) {
+            if (i > 0) text.append("; ");
+            text.append(found.get(i));
+        }
+        return text.toString();
     }
 
     /**
