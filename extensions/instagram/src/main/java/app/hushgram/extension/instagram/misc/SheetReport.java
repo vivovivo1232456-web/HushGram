@@ -125,6 +125,19 @@ public final class SheetReport {
         return out;
     }
 
+    /** The first frames of [failure], class, method and line, the glass's own or nearest, for the history of looks. */
+    static String where(Throwable failure) {
+        StackTraceElement[] frames = failure.getStackTrace();
+        StringBuilder text = new StringBuilder();
+        for (int i = 0; i < frames.length && i < 3; i++) {
+            String className = frames[i].getClassName();
+            if (i > 0) text.append(" from ");
+            text.append(className.substring(className.lastIndexOf('.') + 1)).append('.').append(frames[i].getMethodName())
+                    .append(" line ").append(frames[i].getLineNumber());
+        }
+        return frames.length == 0 ? "no frames" : text.toString();
+    }
+
     /** The views under [root] that have "sheet" in their id, class, id and size, for the look at a window without a sheet. */
     static String sheetLike(View root) {
         List<String> found = new ArrayList<>();

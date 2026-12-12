@@ -249,12 +249,20 @@ public final class GlassSheets {
                 HookStatus.invoked(FamilyNames.GLASS_SCREENS);
                 HookStatus.counted(FamilyNames.GLASS_SCREENS, COUNT_SHEETS);
                 SheetReport.look(now, "dressed sheet " + dressed.number + " in " + SheetReport.name(activity.getClass()) + ", box "
-                        + sheet.getWidth() + "x" + sheet.getHeight());
+                        + sheet.getWidth() + "x" + sheet.getHeight() + ", " + ((ViewGroup) shelf).getChildCount()
+                        + " views in the holder and " + (sheet instanceof ViewGroup ? ((ViewGroup) sheet).getChildCount() : 0)
+                        + " in the box");
             }
             dressed.follow(now);
         } catch (Throwable failure) {
             // Instagram's sheet as it was, for as long as this sheet lives.
             failed = new WeakReference<>(sheet);
+            try {
+                SheetReport.look(SystemClock.uptimeMillis(), "gave up on a sheet after " + SheetReport.name(failure.getClass())
+                        + " " + failure.getMessage() + " at " + SheetReport.where(failure));
+            } catch (Throwable ignored) {
+                // The report is only a note.
+            }
             try {
                 release();
             } catch (Throwable ignored) {
@@ -481,9 +489,11 @@ public final class GlassSheets {
                     }
                 }
                 inkNote = "on " + inked.size() + " view(s), " + (light ? "light" : "dark");
+                bands.look(light, true);
             } catch (Throwable failure) {
                 // The fills taken off are all the sheet has, for as long as it lives.
                 inkFailed = true;
+                bands.look(inkLight, false);
                 inkNote = "failed: " + SheetReport.name(failure.getClass()) + " " + failure.getMessage();
                 dropInk();
                 HookStatus.counted(FamilyNames.GLASS_SCREENS, COUNT_INK_FAILED);
@@ -773,6 +783,12 @@ public final class GlassSheets {
             shader.setFloatUniform("light", light ? 1f : 0f);
             return RenderEffect.createRuntimeShaderEffect(shader, "content");
         }
+    }
+
+    /** The ink effect for a dark or a light sheet, for the rows the bands blur. Android 13 and newer. */
+    @RequiresApi(Build.VERSION_CODES.TIRAMISU)
+    static RenderEffect inkEffect(boolean light) {
+        return Ink.effect(light);
     }
 
     /**

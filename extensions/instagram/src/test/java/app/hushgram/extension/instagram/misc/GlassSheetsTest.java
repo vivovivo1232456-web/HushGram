@@ -503,6 +503,7 @@ public class GlassSheetsTest {
         String text = String.join("\n", SheetReport.all());
         assertTrue(text, text.contains("dressed sheet"));
         assertTrue(text, text.contains("in " + SheetReport.name(activity.getClass())));
+        assertTrue("how full the holder and the box are", text.contains("views in the holder and"));
 
         holder.removeAllViews();
         layout();

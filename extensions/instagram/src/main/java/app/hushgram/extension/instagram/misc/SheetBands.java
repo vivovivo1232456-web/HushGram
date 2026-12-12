@@ -9,6 +9,7 @@ import android.graphics.Paint;
 import android.graphics.Rect;
 import android.graphics.RenderEffect;
 import android.graphics.RenderNode;
+import android.graphics.RuntimeShader;
 import android.graphics.Shader;
 import android.os.Build;
 import android.view.View;
@@ -52,6 +53,10 @@ import app.hushgram.extension.shared.diagnostics.HookStatus;
  * given up. Thin full-width views in the bands, which are Instagram's lines, are made clear. Everything is put back
  * as it was when the glass goes. Android 12 and newer. Main thread only.
  *
+ * <p>The rows blurred in a band have the sheet's colour taken out of them (the ink effect, Android 13) so the band is
+ * the glass with the blurred rows in it and not a dark strip, and the sharp rows fade out into the band over a few dp
+ * ({@link #FADE_SHADER}) instead of being cut at it.
+ *
  * <p>A layout that can't be pulled, or didn't come out, gets the bands inside the list instead: the list is padded by
  * {@link #INNER_DP} at its top and foot, so its first and last rows rest where they did, it draws only between the
  * strips, and the rows that scroll into a strip show blurred there. That needs nothing of the layout round the list.
@@ -62,7 +67,7 @@ final class SheetBands {
     static final String COUNT_REFUSED = "sheet bands refused";
     static final String COUNT_INNER = "sheet list edges blurred inside the list";
     /** How tall the strips at the list's top and foot are when the layout can't be pulled, in dp. */
-    static final int INNER_DP = 26;
+    static final int INNER_DP = 36;
     /** How often Instagram may put its own padding back on a list before the strips inside it are let go. */
     static final int REAPPLY_LIMIT = 20;
     /** How long the search for the list waits between tries while there is none. */
@@ -84,7 +89,25 @@ final class SheetBands {
     /** The rows in a band are recorded at 1 over this much of their size. */
     static final int DOWNSAMPLE = 4;
     /** How far the rows in a band are blurred, in dp of the screen. */
-    static final float BLUR_DP = 14f;
+    static final float BLUR_DP = 12f;
+    /** How far, in dp, the sharp rows fade out at a band, as they go into the blurred ones. */
+    static final float FADE_DP = 36f;
+    /**
+     * What the fade does to the list, in AGSL: a row is as strong as it is far from the band, from nothing at the
+     * band's outer edge to all of it {@code FADE_DP} in, so the sharp rows go into the blurred ones behind them and
+     * there is no line where one stops. {@code edges} are, in the list's own pixels, where the top fade starts and ends
+     * and where the foot's does.
+     */
+    static final String FADE_SHADER = ""
+            + "uniform shader content;\n"
+            + "uniform float4 edges;\n"
+            + "half4 main(float2 xy) {\n"
+            + "    float up = clamp((xy.y - edges.x) / max(edges.y - edges.x, 1.0), 0.0, 1.0);\n"
+            + "    float down = clamp((edges.w - xy.y) / max(edges.w - edges.z, 1.0), 0.0, 1.0);\n"
+            + "    float a = up * down;\n"
+            + "    a = a * a * (3.0 - 2.0 * a);\n"
+            + "    return content.eval(xy) * half(a);\n"
+            + "}\n";
     /** How much of the sheet's colour goes over the blurred rows, 0 to 255. */
     static final int TINT = 0x4a;
 
@@ -123,6 +146,16 @@ final class SheetBands {
     /** Whether the bands are strips inside the list, as its layout could not be pulled out. */
     private boolean inner;
     private int reapplied;
+    /** Whether the list has the fade on it, and what it was made for, so it is made again only when they change. */
+    private boolean fading;
+    private boolean fadeFailed;
+    private int fadedHeight = -1;
+    private int fadedTop = -1;
+    private int fadedBottom = -1;
+    private String fadeNote = "";
+    /** Whether the glass is light, and whether the rows in the bands are given the ink effect like the sheet's screens. */
+    private boolean light;
+    private boolean ink;
     /** What the last look at the sheet found or decided, for the diagnostic report. */
     private String note = "not looked at yet";
     /** Why the last check of the layout failed. */
@@ -153,7 +186,20 @@ final class SheetBands {
 
     /** What the last look at the sheet found or decided, for the diagnostic report. */
     String note() {
-        return note;
+        return fadeNote.isEmpty() ? note : note + "; " + fadeNote;
+    }
+
+    /** Whether the sharp rows fade into the bands, and not just stop at them. */
+    boolean fading() {
+        return fading;
+    }
+
+    /** Tells the bands whether the glass is light and whether the sheet's screens have the ink effect, for the rows they blur. */
+    void look(boolean light, boolean ink) {
+        if (light == this.light && ink == this.ink) return;
+        this.light = light;
+        this.ink = ink;
+        effect = null;
     }
 
     int bottomGap() {
@@ -205,7 +251,7 @@ final class SheetBands {
                 HookStatus.counted(FamilyNames.GLASS_SCREENS, COUNT_REFUSED);
                 return;
             }
-            keepClip(current);
+            if (!fade(current)) keepClip(current);
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) record(current);
             if (now - linesAt >= SEARCH_EVERY_MS) {
                 linesAt = now;
@@ -490,6 +536,65 @@ final class SheetBands {
         recycler.setClipBounds(clip);
     }
 
+    /**
+     * Has the list's rows fade out into each band instead of being cut at it ({@link #FADE_SHADER}), where the phone
+     * has shaders (Android 13) and the list is not itself a screen with the ink effect, which is a view's one effect.
+     * False when it can't: the rows are then cut at the bands.
+     */
+    private boolean fade(View recycler) {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU || fadeFailed) return false;
+        int height = recycler.getHeight();
+        if (fading && height == fadedHeight && topGap == fadedTop && bottomGap == fadedBottom) return true;
+        try {
+            if (!fading && sheet instanceof ViewGroup && GlassSheets.inkTargets((ViewGroup) sheet).contains(recycler)) {
+                fadeNote = "rows are cut at the bands, the list has the ink effect itself";
+                return false;
+            }
+            float density = sheet.getResources().getDisplayMetrics().density;
+            int reach = Math.round(FADE_DP * density);
+            int top = Math.min(topGap, reach);
+            int bottom = Math.min(bottomGap, reach);
+            // Nothing at the list's top fades when there is no band there: its rows are kept whole.
+            float topFrom = topGap > 0 ? topGap - top : -2f;
+            float topTo = topGap > 0 ? topGap : -1f;
+            float bottomFrom = bottomGap > 0 ? height - bottomGap : height + 1f;
+            float bottomTo = bottomGap > 0 ? height - bottomGap + bottom : height + 2f;
+            recycler.setRenderEffect(Soft.fade(topFrom, topTo, bottomFrom, bottomTo));
+            recycler.setClipBounds(listClip);
+            fading = true;
+            fadedHeight = height;
+            fadedTop = topGap;
+            fadedBottom = bottomGap;
+            fadeNote = "rows fade into the bands over " + Math.max(top, bottom) + " px";
+            return true;
+        } catch (Throwable failure) {
+            fadeFailed = true;
+            fading = false;
+            try {
+                recycler.setRenderEffect(null);
+            } catch (Throwable ignored) {
+                // The list is as it is.
+            }
+            fadeNote = "rows are cut at the bands, the fade failed with " + SheetReport.name(failure.getClass()) + " " + failure.getMessage();
+            return false;
+        }
+    }
+
+    /** Kept apart so a phone before Android 13 never loads what it needs. */
+    @RequiresApi(Build.VERSION_CODES.TIRAMISU)
+    private static final class Soft {
+        static RenderEffect fade(float topFrom, float topTo, float bottomFrom, float bottomTo) {
+            RuntimeShader shader = new RuntimeShader(FADE_SHADER);
+            shader.setFloatUniform("edges", topFrom, topTo, bottomFrom, bottomTo);
+            return RenderEffect.createRuntimeShaderEffect(shader, "content");
+        }
+
+        /** The blur, after the ink effect has taken the sheet's colour out of the rows. */
+        static RenderEffect blurred(RenderEffect blur, boolean light) {
+            return RenderEffect.createChainEffect(blur, GlassSheets.inkEffect(light));
+        }
+    }
+
     private void unclip(ViewGroup group) {
         if (unclipped.containsKey(group)) return;
         unclipped.put(group, new boolean[] {group.getClipChildren(), group.getClipToPadding()});
@@ -552,7 +657,15 @@ final class SheetBands {
         float density = sheet.getResources().getDisplayMetrics().density;
         float blur = BLUR_DP * density / DOWNSAMPLE;
         if (effect == null || nodeBlur != blur) {
-            effect = RenderEffect.createBlurEffect(blur, blur, Shader.TileMode.CLAMP);
+            RenderEffect blurred = RenderEffect.createBlurEffect(blur, blur, Shader.TileMode.CLAMP);
+            if (ink && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                try {
+                    blurred = Soft.blurred(blurred, light);
+                } catch (Throwable failure) {
+                    ink = false;
+                }
+            }
+            effect = blurred;
             nodeBlur = blur;
             topNode = null;
             bottomNode = null;
@@ -634,7 +747,8 @@ final class SheetBands {
             canvas.scale(DOWNSAMPLE, DOWNSAMPLE);
             canvas.drawRenderNode(node);
             canvas.restore();
-            canvas.drawRect(0, 0, width, height, tint);
+            // Rows that had the sheet's colour taken out of them leave the glass as it is; the others get a little of it.
+            if (!ink) canvas.drawRect(0, 0, width, height, tint);
         } finally {
             canvas.restoreToCount(saved);
         }
@@ -655,6 +769,17 @@ final class SheetBands {
             lower.setLayoutParams(params);
         }
         View recycler = list;
+        if (recycler != null && fading && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            try {
+                recycler.setRenderEffect(null);
+            } catch (Throwable ignored) {
+                // The list is as it is.
+            }
+        }
+        fading = false;
+        fadedHeight = -1;
+        fadedTop = -1;
+        fadedBottom = -1;
         if (recycler != null) {
             if (reaching()) {
                 recycler.setPadding(recycler.getPaddingLeft(), listPaddingTop, recycler.getPaddingRight(), listPaddingBottom);

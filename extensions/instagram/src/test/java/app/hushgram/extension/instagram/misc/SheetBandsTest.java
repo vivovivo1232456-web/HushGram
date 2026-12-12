@@ -142,8 +142,12 @@ public class SheetBandsTest {
         assertFalse(sheet.getClipChildren());
 
         bands.follow(1100L);
-        assertEquals("only the middle of the list is drawn sharp", new Rect(0, HEADER, WIDE, SHEET_HEIGHT - FOOTER),
-                list.getClipBounds());
+        if (bands.fading()) {
+            assertNull("the rows fade into the bands, they aren't cut", list.getClipBounds());
+        } else {
+            assertEquals("only the middle of the list is drawn sharp", new Rect(0, HEADER, WIDE, SHEET_HEIGHT - FOOTER),
+                    list.getClipBounds());
+        }
     }
 
     /** Checked once the layout has had its time, the pull holds, and it isn't made twice. */
@@ -222,8 +226,12 @@ public class SheetBandsTest {
         layout();
         assertEquals("the list itself stays where it was", top, windowTop(list));
         bands.follow(1100L);
-        assertEquals("only between the strips is drawn sharp", new Rect(0, bands.topGap(), WIDE, list.getHeight() - bands.bottomGap()),
-                list.getClipBounds());
+        if (bands.fading()) {
+            assertNull("the rows fade into the strips, they aren't cut", list.getClipBounds());
+        } else {
+            assertEquals("only between the strips is drawn sharp", new Rect(0, bands.topGap(), WIDE, list.getHeight() - bands.bottomGap()),
+                    list.getClipBounds());
+        }
 
         bands.release();
         assertFalse(bands.reaching());
@@ -382,7 +390,44 @@ public class SheetBandsTest {
         Bitmap bitmap = Bitmap.createBitmap(WIDE, SHEET_HEIGHT, Bitmap.Config.ARGB_8888);
         bands.draw(new Canvas(bitmap), Color.BLACK);
         assertEquals(0, Color.alpha(bitmap.getPixel(10, 10)));
-        assertNotNull(list.getClipBounds());
+        assertTrue("the rows are cut or faded at the bands", list.getClipBounds() != null || bands.fading());
+    }
+
+    /** The rows fade into the bands where the phone has shaders, and are cut at them, with why, where it can't. */
+    @Test
+    public void theRowsFadeIntoTheBandsOrAreCutAtThemAndWhy() {
+        bands.follow(1000L);
+        layout();
+        bands.follow(1100L);
+        assertTrue(bands.note(), bands.note().contains("fade") || bands.note().contains("ink effect"));
+        if (bands.fading()) {
+            assertTrue(bands.note(), bands.note().contains("rows fade into the bands over"));
+        } else {
+            assertTrue(bands.note(), bands.note().contains("cut at the bands"));
+            assertNotNull(list.getClipBounds());
+        }
+        bands.release();
+        assertFalse(bands.fading());
+        assertNull(list.getClipBounds());
+    }
+
+    /** A list that has the ink effect itself keeps its one effect, and is cut at the bands. */
+    @Test
+    public void aListWithTheInkEffectIsCutAtTheBands() {
+        // The list as a screen of the sheet: wide and tall enough to count, and a direct child of it.
+        ((ViewGroup) list.getParent()).removeView(list);
+        sheet.removeAllViews();
+        sheet.addView(list, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, SHEET_HEIGHT));
+        layout();
+        bands = new SheetBands(sheet);
+        bands.follow(1000L);
+        layout();
+        bands.follow(1100L);
+        if (bands.reaching()) {
+            assertFalse(bands.note(), bands.fading());
+            assertTrue(bands.note(), bands.note().contains("ink effect itself"));
+            assertNotNull(list.getClipBounds());
+        }
     }
 
     @Test

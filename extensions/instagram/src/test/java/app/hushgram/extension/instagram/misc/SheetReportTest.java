@@ -151,4 +151,15 @@ public class SheetReportTest {
         box.addView(new View(activity));
         assertTrue(SheetReport.sheetLike(box), SheetReport.sheetLike(box).startsWith("no view with sheet in its id"));
     }
+
+    /** A failure is written as its first frames, without package names, for the history of looks. */
+    @Test
+    public void aFailureIsWrittenAsItsFirstFrames() {
+        Throwable failure = new IllegalStateException("broken");
+        String text = SheetReport.where(failure);
+        assertTrue(text, text.contains("SheetReportTest.aFailureIsWrittenAsItsFirstFrames line "));
+        assertFalse(text, text.contains("app.hushgram"));
+        failure.setStackTrace(new StackTraceElement[0]);
+        assertEquals("no frames", SheetReport.where(failure));
+    }
 }
