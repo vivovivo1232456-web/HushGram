@@ -420,11 +420,7 @@ public final class GlassSheets {
         /** How many SurfaceViews were under the sheet at the last recording, and whether a copy of a frame landed. */
         int surfaceViews;
         boolean videoCopied;
-        private final Runnable frameLanded = () -> {
-            videoCopied = true;
-            // A SurfaceView's new frames don't redraw a view, so the landed copy asks for the frame that records it.
-            if (sheet.isAttachedToWindow()) sheet.invalidate();
-        };
+        private final Runnable frameLanded;
         private final GlassTabBar.BlurTries tries = new GlassTabBar.BlurTries();
         @Nullable private RenderNode node;
         private int nodeBlurDp = -1;
@@ -443,6 +439,11 @@ public final class GlassSheets {
         Dress(View sheet, View shelf) {
             this.sheet = sheet;
             this.shelf = shelf;
+            this.frameLanded = () -> {
+                videoCopied = true;
+                // A SurfaceView's new frames don't redraw a view, so the landed copy asks for the frame that records it.
+                if (sheet.isAttachedToWindow()) sheet.invalidate();
+            };
             this.glass = new SheetGlass(this, sheet.getResources().getDisplayMetrics().density);
             this.bands = new SheetBands(sheet);
         }
