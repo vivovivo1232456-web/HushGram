@@ -527,4 +527,33 @@ public class GlassSheetsTest {
         assertTrue(text, text.contains("no sheet holder in"));
         assertTrue(text, text.contains("bottom_sheet") || text.contains("no view with sheet in its id"));
     }
+
+    /**
+     * A video on a SurfaceView under the sheet is a layer under the window, not in the views, so a copy of its frame
+     * is drawn into the backdrop in its place to be blurred, and not left as a hole the sharp video shows through.
+     */
+    @Test
+    @GraphicsMode(GraphicsMode.Mode.NATIVE)
+    @Config(sdk = 33)
+    public void aVideoOnASurfaceViewIsCopiedIntoTheBackdrop() {
+        SurfaceFrames.Copier previousCopier = SurfaceFrames.copier;
+        java.util.function.Predicate<android.view.SurfaceView> previousSurface = SurfaceFrames.hasSurface;
+        try {
+            SurfaceFrames.hasSurface = view -> true;
+            SurfaceFrames.copier = (view, into, done) -> {
+                into.eraseColor(Color.BLUE);
+                done.copied(true);
+            };
+            android.view.SurfaceView video = new android.view.SurfaceView(activity);
+            root.addView(video, 1, new FrameLayout.LayoutParams(MATCH, MATCH));
+            layout();
+            Settings.GLASS_SHEETS.save(true);
+            frame();
+            assertEquals("the SurfaceView is found under the sheet", 1, GlassSheets.surfaceViewsForTests());
+            assertTrue("and its frame is copied", GlassSheets.videoCopiedForTests());
+        } finally {
+            SurfaceFrames.copier = previousCopier;
+            SurfaceFrames.hasSurface = previousSurface;
+        }
+    }
 }

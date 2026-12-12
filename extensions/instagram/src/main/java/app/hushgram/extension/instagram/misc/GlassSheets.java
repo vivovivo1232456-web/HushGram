@@ -30,6 +30,7 @@ import android.graphics.drawable.Drawable;
 import android.os.Build;
 import android.os.Bundle;
 import android.os.SystemClock;
+import android.view.SurfaceView;
 import android.view.View;
 import android.view.ViewGroup;
 import android.view.ViewParent;
@@ -196,6 +197,17 @@ public final class GlassSheets {
     static void reportForTests(long ageMs) {
         Dress now = dress;
         if (now != null) now.report(now.startedAt + ageMs);
+    }
+
+    /** How many SurfaceViews were under the sheet at the last recording, and whether a frame was copied. For tests. */
+    static int surfaceViewsForTests() {
+        Dress now = dress;
+        return now == null ? 0 : now.surfaceViews;
+    }
+
+    static boolean videoCopiedForTests() {
+        Dress now = dress;
+        return now != null && now.videoCopied;
     }
 
     /** Whether the glass has recorded a backdrop to show. For tests. */
@@ -397,6 +409,22 @@ public final class GlassSheets {
         private String inkNote = "not tried";
         private final Set<View> leftOut = new HashSet<>();
         private final Set<View> scratch = new HashSet<>();
+        /**
+         * Copies of the frames playing in SurfaceViews under the sheet, drawn into the backdrop in their places. A
+         * SurfaceView's video is a layer under the window, never in the views, so without a copy it showed sharp
+         * through the glass instead of blurred: Instagram makes a video's view before the settings are read, so the
+         * first videos after the app starts are SurfaceViews.
+         */
+        private final SurfaceFrames frames = new SurfaceFrames(DOWNSAMPLE);
+        private final Set<View> noViews = new HashSet<>();
+        /** How many SurfaceViews were under the sheet at the last recording, and whether a copy of a frame landed. */
+        int surfaceViews;
+        boolean videoCopied;
+        private final Runnable frameLanded = () -> {
+            videoCopied = true;
+            // A SurfaceView's new frames don't redraw a view, so the landed copy asks for the frame that records it.
+            if (sheet.isAttachedToWindow()) sheet.invalidate();
+        };
         private final GlassTabBar.BlurTries tries = new GlassTabBar.BlurTries();
         @Nullable private RenderNode node;
         private int nodeBlurDp = -1;
@@ -517,6 +545,7 @@ public final class GlassSheets {
         void takeOff() {
             bands.release();
             dropInk();
+            frames.clear();
             if (!on) return;
             on = false;
             if (sheet.getBackground() == glass) sheet.setBackground(original);
@@ -616,6 +645,12 @@ public final class GlassSheets {
                     GlassTabBar.surfacePaths(level.parent, level.index, scratch);
                     leftOut.addAll(scratch);
                 }
+                frames.keepOnly(leftOut);
+                int surfaces = 0;
+                for (View view : leftOut) {
+                    if (view instanceof SurfaceView) surfaces++;
+                }
+                surfaceViews = surfaces;
                 int drawn = 0;
                 Canvas recording = backdrop.beginRecording(nodeWidth, nodeHeight);
                 try {
@@ -634,7 +669,8 @@ public final class GlassSheets {
                             // The screen is what the glass blurs, not the black Instagram dims it with: that would make the glass a black one.
                             if (dimmer != 0 && sibling.getId() == dimmer) continue;
                             if (sibling.getWidth() <= 0 || sibling.getBottom() <= top || sibling.getTop() >= top + tall) continue;
-                            Throwable leftOutDraw = GlassTabBar.drawLeavingOutSurfaces(recording, sibling, leftOut, 0);
+                            Throwable leftOutDraw = GlassTabBar.drawLeavingOutSurfaces(recording, sibling, leftOut, noViews,
+                                    frames::frameOf, 0);
                             if (leftOutDraw != null) HookStatus.threw(FamilyNames.GLASS_SCREENS, HOOK + " view", leftOutDraw);
                             drawn++;
                         }
@@ -648,6 +684,9 @@ public final class GlassSheets {
                     // Nothing is under the sheet to show: the plain tint, which is the glass without a picture.
                     recorded = false;
                     return;
+                }
+                for (View view : leftOut) {
+                    if (view instanceof SurfaceView) frames.ask((SurfaceView) view, now, frameLanded);
                 }
                 nodePad = pad;
                 recorded = true;
@@ -688,6 +727,8 @@ public final class GlassSheets {
             lines.add("glass: backdrop " + (recorded ? "recorded" : "not recorded") + ", " + drawnViews
                     + " views drawn into it, last draw " + (glass.blurred ? "blurred" : "plain tint") + ", fills taken off "
                     + cleared.size());
+            lines.add("video: " + surfaceViews + " SurfaceView(s) under the sheet, " + (videoCopied ? "a frame was copied" : "no frame copied")
+                    + ", " + frames.size() + " held");
             lines.add("ink: " + inkNote);
             lines.add("bands: " + bands.note());
             List<Level> levels = levels();

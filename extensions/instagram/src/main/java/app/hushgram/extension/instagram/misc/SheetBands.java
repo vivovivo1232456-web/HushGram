@@ -5,7 +5,10 @@
 package app.hushgram.extension.instagram.misc;
 
 import android.graphics.Canvas;
+import android.graphics.LinearGradient;
 import android.graphics.Paint;
+import android.graphics.PorterDuff;
+import android.graphics.PorterDuffXfermode;
 import android.graphics.Rect;
 import android.graphics.RenderEffect;
 import android.graphics.RenderNode;
@@ -17,6 +20,7 @@ import android.view.ViewGroup;
 import android.view.ViewParent;
 import android.widget.FrameLayout;
 import android.widget.LinearLayout;
+import android.widget.RelativeLayout;
 
 import androidx.annotation.Nullable;
 import androidx.annotation.RequiresApi;
@@ -117,6 +121,10 @@ final class SheetBands {
     /** The lines made clear, with the opacity they had. */
     private final Map<View, Float> lines = new HashMap<>();
     private final Paint tint = new Paint();
+    /** What fades a strip inside the list at both its edges, and the height it was made for. */
+    private final Paint mask = new Paint();
+    @Nullable private LinearGradient tent;
+    private int tentHeight = -1;
     private final Rect clip = new Rect();
     private final Rect at = new Rect();
 
@@ -449,9 +457,21 @@ final class SheetBands {
 
     /** Whether [view] can be pulled by a negative margin that makes it taller, in [parent]. */
     private static boolean movable(View view, ViewGroup parent) {
-        boolean stacks = parent instanceof FrameLayout
-                || (parent instanceof LinearLayout && ((LinearLayout) parent).getOrientation() == LinearLayout.VERTICAL);
-        return stacks && view.getLayoutParams() instanceof ViewGroup.MarginLayoutParams;
+        return stacks(parent) && view.getLayoutParams() instanceof ViewGroup.MarginLayoutParams;
+    }
+
+    /**
+     * Whether [parent] lays its views out by their margins: a frame, a vertical column, a relative layout or a
+     * constraint layout. Whether a pull comes out in one is checked after it ({@link #holds}), and if it doesn't it is
+     * put back.
+     */
+    private static boolean stacks(ViewGroup parent) {
+        if (parent instanceof FrameLayout || parent instanceof RelativeLayout) return true;
+        if (parent instanceof LinearLayout) return ((LinearLayout) parent).getOrientation() == LinearLayout.VERTICAL;
+        for (Class<?> type = parent.getClass(); type != null; type = type.getSuperclass()) {
+            if (type.getSimpleName().equals("ConstraintLayout")) return true;
+        }
+        return false;
     }
 
     /**
@@ -468,7 +488,7 @@ final class SheetBands {
             if (!(up instanceof ViewGroup)) return;
             ViewGroup parent = (ViewGroup) up;
             int index = parent.indexOfChild(view);
-            if (parent instanceof FrameLayout) {
+            if (stacks(parent) && !(parent instanceof LinearLayout)) {
                 for (int i = 0; i < index; i++) {
                     View other = parent.getChildAt(i);
                     if (other.getVisibility() == View.GONE || other.getWidth() <= 0 || other.getHeight() <= 0) continue;
@@ -731,24 +751,37 @@ final class SheetBands {
         }
         tint.setColor((base & 0x00ffffff) | (TINT << 24));
         int width = recycler.getWidth();
-        if (topGap > 0 && topNode != null) paint(canvas, topNode, at.left, at.top, width, topGap);
+        if (topGap > 0 && topNode != null) paint(canvas, topNode, at.left, at.top, width, topGap, inner);
         if (bottomGap > 0 && bottomNode != null) {
-            paint(canvas, bottomNode, at.left, at.top + recycler.getHeight() - bottomGap, width, bottomGap);
+            paint(canvas, bottomNode, at.left, at.top + recycler.getHeight() - bottomGap, width, bottomGap, inner);
         }
     }
 
     @RequiresApi(Build.VERSION_CODES.S)
-    private void paint(Canvas canvas, RenderNode node, int x, int y, int width, int height) {
+    private void paint(Canvas canvas, RenderNode node, int x, int y, int width, int height, boolean soft) {
         int saved = canvas.save();
         try {
             canvas.translate(x, y);
             canvas.clipRect(0, 0, width, height);
+            // A strip inside the list ends where the list does, so it is strongest in the middle and gone at both of
+            // its edges: the blurred rows dissolve into the glass and there is no line where they stop.
+            if (soft) canvas.saveLayer(0, 0, width, height, null);
             canvas.save();
             canvas.scale(DOWNSAMPLE, DOWNSAMPLE);
             canvas.drawRenderNode(node);
             canvas.restore();
             // Rows that had the sheet's colour taken out of them leave the glass as it is; the others get a little of it.
             if (!ink) canvas.drawRect(0, 0, width, height, tint);
+            if (soft) {
+                if (tent == null || tentHeight != height) {
+                    tent = new LinearGradient(0, 0, 0, height, new int[] {0x00000000, 0xff000000, 0x00000000},
+                            new float[] {0f, 0.5f, 1f}, Shader.TileMode.CLAMP);
+                    tentHeight = height;
+                    mask.setShader(tent);
+                    mask.setXfermode(new PorterDuffXfermode(PorterDuff.Mode.DST_IN));
+                }
+                canvas.drawRect(0, 0, width, height, mask);
+            }
         } finally {
             canvas.restoreToCount(saved);
         }

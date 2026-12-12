@@ -16,6 +16,7 @@ import android.graphics.Bitmap;
 import android.graphics.Canvas;
 import android.graphics.Color;
 import android.graphics.Rect;
+import android.util.AttributeSet;
 import android.view.Gravity;
 import android.view.View;
 import android.view.ViewGroup;
@@ -191,12 +192,9 @@ public class SheetBandsTest {
         assertEquals(0, ((ViewGroup.MarginLayoutParams) list.getLayoutParams()).topMargin);
     }
 
-    /**
-     * A layout this doesn't pull, since the list's parent isn't a frame or a column, is left as Instagram has it, and the
-     * list gets the strips inside it instead.
-     */
+    /** A relative layout lays out by margins, so the list is pulled in it as in a frame. */
     @Test
-    public void aLayoutThisDoesNotMoveGetsStripsInsideTheList() {
+    public void aRelativeLayoutIsPulledToo() {
         RelativeLayout relative = new RelativeLayout(activity);
         header.setId(101);
         footer.setId(103);
@@ -212,6 +210,79 @@ public class SheetBandsTest {
         relative.addView(footer, foot);
         relative.addView(list, between);
         content = relative;
+        show();
+        bands = new SheetBands(sheet);
+        int top = windowTop(sheet);
+        bands.follow(1000L);
+        assertTrue(bands.note(), bands.reaching());
+        assertFalse("pulled, not strips inside the list", bands.inner());
+        assertEquals(HEADER, bands.topGap());
+        assertEquals(FOOTER, bands.bottomGap());
+        layout();
+        assertEquals("the list starts at the sheet's top", top, windowTop(list));
+        assertEquals("and ends at its foot", top + SHEET_HEIGHT, windowTop(list) + list.getHeight());
+    }
+
+    /** A layout that puts the header on top, the footer at the foot and the list between, whatever the margins say. */
+    private static final class Rigid extends ViewGroup {
+        Rigid(Context context) {
+            super(context);
+        }
+
+        @Override
+        protected void onMeasure(int widthSpec, int heightSpec) {
+            int width = MeasureSpec.getSize(widthSpec);
+            int height = MeasureSpec.getSize(heightSpec);
+            int[] heights = {HEADER, FOOTER, height - HEADER - FOOTER};
+            for (int i = 0; i < getChildCount(); i++) {
+                getChildAt(i).measure(MeasureSpec.makeMeasureSpec(width, MeasureSpec.EXACTLY),
+                        MeasureSpec.makeMeasureSpec(heights[i], MeasureSpec.EXACTLY));
+            }
+            setMeasuredDimension(width, height);
+        }
+
+        @Override
+        protected void onLayout(boolean changed, int left, int top, int right, int bottom) {
+            int width = right - left;
+            int height = bottom - top;
+            getChildAt(0).layout(0, 0, width, HEADER);
+            getChildAt(1).layout(0, height - FOOTER, width, height);
+            getChildAt(2).layout(0, HEADER, width, height - FOOTER);
+        }
+
+        @Override
+        protected LayoutParams generateDefaultLayoutParams() {
+            return new MarginLayoutParams(MATCH, MATCH);
+        }
+
+        @Override
+        public LayoutParams generateLayoutParams(AttributeSet attrs) {
+            return new MarginLayoutParams(getContext(), attrs);
+        }
+
+        @Override
+        protected LayoutParams generateLayoutParams(LayoutParams params) {
+            return new MarginLayoutParams(params);
+        }
+
+        @Override
+        protected boolean checkLayoutParams(LayoutParams params) {
+            return params instanceof MarginLayoutParams;
+        }
+    }
+
+    /**
+     * A layout this doesn't pull, since the list's parent isn't one that lays out by margins, is left as Instagram has
+     * it, and the list gets the strips inside it instead.
+     */
+    @Test
+    public void aLayoutThisDoesNotMoveGetsStripsInsideTheList() {
+        Rigid rigid = new Rigid(activity);
+        ((ViewGroup) header.getParent()).removeAllViews();
+        rigid.addView(header, new ViewGroup.MarginLayoutParams(MATCH, HEADER));
+        rigid.addView(footer, new ViewGroup.MarginLayoutParams(MATCH, FOOTER));
+        rigid.addView(list, new ViewGroup.MarginLayoutParams(MATCH, MATCH));
+        content = rigid;
         show();
         bands = new SheetBands(sheet);
         int top = windowTop(list);
