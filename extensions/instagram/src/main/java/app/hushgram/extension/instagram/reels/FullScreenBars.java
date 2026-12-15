@@ -31,8 +31,6 @@ import java.util.WeakHashMap;
 
 import app.hushgram.extension.instagram.misc.BottomSpace;
 import app.hushgram.extension.instagram.misc.GlassTabBar;
-import app.hushgram.extension.instagram.misc.HomeTopReport;
-import app.hushgram.extension.instagram.misc.ReelGap;
 import app.hushgram.extension.instagram.settings.FamilyNames;
 import app.hushgram.extension.instagram.settings.Settings;
 import app.hushgram.extension.instagram.settings.SettingsStatus;
@@ -43,8 +41,7 @@ import app.hushgram.extension.shared.settings.HushgramPause;
 
 /**
  * Helper for the "Full screen Reels and Home" patch: hides the status bar and the navigation bar
- * while Reels (or Home, your messages, a story, Explore or your profile, each with its own switch) is
- * showing, and brings them back when it isn't.
+ * while Reels (or Home) is showing, and brings them back when it isn't.
  *
  * <p>Instagram's code changes in one place: its window insets listener asks {@link #barHeight} about each
  * bar height it keeps, since it keeps them while the bars are hidden and its screens would leave
@@ -55,10 +52,8 @@ import app.hushgram.extension.shared.settings.HushgramPause;
  * children of {@code tab_bar}. The viewer counts as showing when most of the window is its own, which
  * keeps a viewer sitting off screen in a pager from counting. Your messages ({@code
  * inbox_refreshable_thread_list_recyclerview}) and a chat ({@code thread_view_root}) count from a
- * smaller share, so the keyboard doesn't end them (#288). The story viewer ({@code reel_viewer_root})
- * counts like the reels viewer, any of the pages its pager keeps (#187). Without any of them, the tab
- * bar's selected tab answers, {@code search_tab} for Explore and {@code profile_tab} for your profile
- * among them.
+ * smaller share, so the keyboard doesn't end them (#288). Without either, the tab bar's selected tab
+ * answers.
  *
  * <p>The bars are hidden through the window's insets controller (Android 11 and newer) with the
  * "show transient bars by swipe" behaviour, and on Android 9 and 10 through the immersive sticky
@@ -81,19 +76,10 @@ public final class FullScreenBars {
     static final String REELS_TAB = "clips_tab";
     static final String HOME_TAB = "feed_tab";
     static final String SEARCH_TAB = "search_tab";
-    /** Your own profile's tab (#187). */
-    static final String PROFILE_TAB = "profile_tab";
     static final String VIEWER = "clips_viewer_container";
-    /** The story viewer, from wherever a story opens (#187). A pager keeps the stories beside it too. */
-    static final String STORY_VIEWER = "reel_viewer_root";
     /** Your messages' list of chats, and a chat's whole screen, as Instagram names them (#288). */
     static final String INBOX = "inbox_refreshable_thread_list_recyclerview";
     static final String CHAT = "thread_view_root";
-    /**
-     * Your messages' own top bar (#187). 454 draws the list of chats in Compose, so [INBOX] is never on
-     * screen there; the bar's parent is the whole messages screen.
-     */
-    static final String INBOX_BAR = "direct_inbox_action_bar";
 
     /** The viewer counts as showing when this share of the window is its own. */
     static final float FILL_SHARE = 0.8f;
@@ -104,14 +90,6 @@ public final class FullScreenBars {
     static final String COUNT_HID = "hid the bars";
     static final String COUNT_SHOWED = "showed the bars";
     static final String COUNT_NO_BAR_SPACE = "kept no space for a hidden bar";
-    static final String COUNT_NO_CHAT_STRIP = "left a chat theme's strip out under a hidden status bar";
-    static final String COUNT_BEHIND = "ran the screens up behind the status bar";
-    static final String COUNT_REELS_SHADE = "shaded the status bar over a reel run up behind it";
-    /**
-     * The shade behind the clock and icons while a reel runs up behind the status bar (discussion #1078), darkest
-     * at the top and gone at the bar's foot, so the white icons read over a bright reel.
-     */
-    static final int REELS_SHADE_TOP = 0x80000000;
 
     @SuppressWarnings("deprecation")
     static final int IMMERSIVE_FLAGS = View.SYSTEM_UI_FLAG_HIDE_NAVIGATION
@@ -128,11 +106,6 @@ public final class FullScreenBars {
     private static boolean navTaken;
     /** The status bar's answer of the listener pass in progress, -1 before one. */
     private static int statusAnswer = -1;
-    /** The status bar's last answer and the height it answered for, as the [HOME TOP] report has them. */
-    private static int notedAnswer = -1;
-    private static int notedOffer = -1;
-    /** Who the [HOME TOP] report says answered Instagram's room for the status bar. */
-    static final String WHO_HEIGHT = "Full screen and See-through status bar";
     /** The pair of heights the listener last kept, -1 before the first. */
     private static int keptStatus = -1;
     private static int keptNav = -1;
@@ -177,7 +150,7 @@ public final class FullScreenBars {
     }
 
     /** What the screen is showing, as far as the bars are concerned. */
-    enum Screen { REELS, STORIES, HOME, EXPLORE, PROFILE, MESSAGES, OTHER }
+    enum Screen { REELS, HOME, MESSAGES, OTHER }
 
     static int id(Context context, String name) {
         synchronized (IDS) {
@@ -214,51 +187,25 @@ public final class FullScreenBars {
      * swiped to from Home, or a chat in its own activity, the keyboard up or not.
      */
     static boolean messagesShowing(View decor) {
-        return anyCovers(decor, CHAT) || anyCovers(decor, INBOX) || inboxBarCovers(decor);
-    }
-
-    /** Whether a showing [INBOX_BAR]'s parent, the screen it heads, covers [MESSAGES_SHARE] of [decor]. */
-    private static boolean inboxBarCovers(View decor) {
-        int id = id(decor.getContext(), INBOX_BAR);
-        if (id == 0 || decor.findViewById(id) == null) return false;
-        return barParentCovers(decor, id, decor);
-    }
-
-    private static boolean barParentCovers(View view, int id, View decor) {
-        if (view.getVisibility() != View.VISIBLE) return false;
-        if (view.getId() == id) {
-            Object parent = view.getParent();
-            return parent instanceof View && covers((View) parent, decor, MESSAGES_SHARE);
-        }
-        if (!(view instanceof ViewGroup)) return false;
-        ViewGroup group = (ViewGroup) view;
-        for (int i = 0; i < group.getChildCount(); i++) {
-            if (barParentCovers(group.getChildAt(i), id, decor)) return true;
-        }
-        return false;
+        return anyCovers(decor, CHAT) || anyCovers(decor, INBOX);
     }
 
     /** Whether a view named [name] covers [MESSAGES_SHARE] of [decor]; a hidden one left behind doesn't hide another. */
     private static boolean anyCovers(View decor, String name) {
-        return anyCovers(decor, name, MESSAGES_SHARE);
-    }
-
-    /** Whether a view named [name] covers [share] of [decor], the first of that name or any other. */
-    private static boolean anyCovers(View decor, String name, float share) {
         int id = id(decor.getContext(), name);
         if (id == 0) return false;
         View first = decor.findViewById(id);
         if (first == null) return false;
-        return covers(first, decor, share) || anyCovers(decor, id, decor, share);
+        return covers(first, decor, MESSAGES_SHARE) || anyCovers(decor, id, decor);
     }
 
-    private static boolean anyCovers(View view, int id, View decor, float share) {
+    private static boolean anyCovers(View view, int id, View decor) {
         if (view.getVisibility() != View.VISIBLE) return false;
-        if (view.getId() == id) return covers(view, decor, share);
+        if (view.getId() == id) return covers(view, decor, MESSAGES_SHARE);
         if (!(view instanceof ViewGroup)) return false;
         ViewGroup group = (ViewGroup) view;
         for (int i = 0; i < group.getChildCount(); i++) {
-            if (anyCovers(group.getChildAt(i), id, decor, share)) return true;
+            if (anyCovers(group.getChildAt(i), id, decor)) return true;
         }
         return false;
     }
@@ -287,17 +234,13 @@ public final class FullScreenBars {
             if (tab.getId() != View.NO_ID && tab.getId() == id(decor.getContext(), REELS_TAB)) return REELS_TAB;
             if (tab.getId() != View.NO_ID && tab.getId() == id(decor.getContext(), HOME_TAB)) return HOME_TAB;
             if (tab.getId() != View.NO_ID && tab.getId() == id(decor.getContext(), SEARCH_TAB)) return SEARCH_TAB;
-            if (tab.getId() != View.NO_ID && tab.getId() == id(decor.getContext(), PROFILE_TAB)) return PROFILE_TAB;
             return null;
         }
         return null;
     }
 
-    /**
-     * Whether [decor] has Explore's tab selected with no reel filling the window over it (#297), for
-     * Scroll break and Tap to play's choice of where (#762).
-     */
-    public static boolean exploreSelected(View decor) {
+    /** Whether [decor] has Explore's tab selected with no reel filling the window over it (#297). */
+    static boolean exploreSelected(View decor) {
         View viewer = find(decor, VIEWER);
         if (viewer != null && fills(viewer, decor)) return false;
         return SEARCH_TAB.equals(selectedTab(decor));
@@ -321,53 +264,30 @@ public final class FullScreenBars {
     }
 
     /**
-     * What [decor]'s screen is: the reels viewer filling the window, a story filling it (#187), your
-     * messages or a chat, or the Reels, Home, Explore or profile tab selected (#187).
+     * What [decor]'s screen is: the reels viewer filling the window, your messages or a chat, or the
+     * Reels or Home tab selected.
      */
     static Screen screenOf(View decor) {
         View viewer = find(decor, VIEWER);
         if (viewer != null && fills(viewer, decor)) return Screen.REELS;
-        if (anyCovers(decor, STORY_VIEWER, FILL_SHARE)) return Screen.STORIES;
         if (messagesShowing(decor)) return Screen.MESSAGES;
         String tab = selectedTab(decor);
         // A viewer there but not showing: Home, or a screen over Reels, whatever tab is selected.
         if (viewer == null && REELS_TAB.equals(tab)) return Screen.REELS;
-        if (HOME_TAB.equals(tab)) return Screen.HOME;
-        if (SEARCH_TAB.equals(tab)) return Screen.EXPLORE;
-        return PROFILE_TAB.equals(tab) ? Screen.PROFILE : Screen.OTHER;
+        return HOME_TAB.equals(tab) ? Screen.HOME : Screen.OTHER;
     }
 
-    /** Whether the bars should be hidden on [screen], by its switch. */
+    /** Whether the bars should be hidden on [screen], by the three switches. */
     static boolean wanted(Screen screen) {
         if (screen == Screen.REELS) return Settings.FULL_SCREEN_REELS.get();
-        if (screen == Screen.STORIES) return Settings.FULL_SCREEN_STORIES.get();
         if (screen == Screen.MESSAGES) return Settings.FULL_SCREEN_MESSAGES.get();
-        if (screen == Screen.EXPLORE) return Settings.FULL_SCREEN_EXPLORE.get();
-        if (screen == Screen.PROFILE) return Settings.FULL_SCREEN_PROFILE.get();
         return screen == Screen.HOME && Settings.FULL_SCREEN_HOME.get();
     }
 
-    /**
-     * Whether any of the switches is on, so some screen may want the bars hidden, or its screens run up
-     * behind the status bar ({@link #runsBehind}).
-     */
+    /** Whether any of the three switches is on, so some screen may want the bars hidden. */
     static boolean eitherOn() {
         return Settings.FULL_SCREEN_REELS.get() || Settings.FULL_SCREEN_HOME.get()
-                || Settings.FULL_SCREEN_MESSAGES.get() || Settings.FULL_SCREEN_STORIES.get()
-                || Settings.FULL_SCREEN_EXPLORE.get() || Settings.FULL_SCREEN_PROFILE.get()
-                || Settings.SEE_THROUGH_STATUS_BAR.get() || Settings.SEE_THROUGH_STATUS_BAR_REELS.get();
-    }
-
-    /**
-     * Whether [screen] in [decor] runs up behind the status bar, by See-through status bar (#919): the status
-     * bar's height is answered 0 as for a hidden bar, and {@link StatusBarRoom} keeps Home's top bar below the
-     * clock. Only Home's feed itself: your messages, a profile opened over Home and the other pages start their
-     * content a fixed margin under their bars, which a lowered bar would cover, so they keep Instagram's room.
-     */
-    static boolean runsBehind(Screen screen, View decor) {
-        // Reels have their own switch (discussion #1078): a reel has no list under a bar, only its top bar to lower.
-        if (screen == Screen.REELS) return Settings.SEE_THROUGH_STATUS_BAR_REELS.get();
-        return Settings.SEE_THROUGH_STATUS_BAR.get() && screen == Screen.HOME && StatusBarRoom.homeFeedShows(decor);
+                || Settings.FULL_SCREEN_MESSAGES.get();
     }
 
     /**
@@ -435,32 +355,14 @@ public final class FullScreenBars {
      * screens, the status bar's and then the navigation bar's (#147). Instagram holds on to a bar's
      * height while the bar is hidden, so Reels and Home kept an empty strip where each bar was, black
      * in dark mode. While HushGram has the bars hidden the answer is 0 and the screen is Instagram's
-     * to the edges. Otherwise, or if anything throws, the height goes through as it came. A new answer goes
-     * in the [HOME TOP] report.
+     * to the edges. Otherwise, or if anything throws, the height goes through as it came.
      */
     public static int barHeight(int height) {
         int kept = hiddenBarHeight(height, true);
-        if (kept != notedAnswer || height != notedOffer) {
-            notedAnswer = kept;
-            notedOffer = height;
-            HomeTopReport.note(WHO_HEIGHT, null, "Instagram's room for the status bar answered " + kept + " of " + height);
-        }
         if (height > 0) statusOffered = height;
         statusTaken = taken(height, kept, statusTaken);
         statusAnswer = kept;
         return kept;
-    }
-
-    /**
-     * Called by the camera's 9:16 layout with the status bar's height Instagram keeps, which it reads
-     * once as it's made (#1087). The story camera opens in the main window over Home, so a layout made
-     * while See-through status bar ran Home up behind the clock, or while a Full screen switch hid the
-     * status bar, read the 0 HushGram answered, and the story editor for a gallery photo was drawn a
-     * status bar's height too high, under the clock. The camera shows the status bar, so a 0 of
-     * HushGram's gets the height Instagram last offered. Any other height goes through as it came.
-     */
-    public static int cameraStatusBarHeight(int kept) {
-        return kept <= 0 && statusTaken && statusOffered > 0 ? statusOffered : kept;
     }
 
     /** [height], or 0 while HushGram has the status bar ([status]) or the navigation bar hidden. */
@@ -471,26 +373,6 @@ public final class FullScreenBars {
             return 0;
         } catch (Throwable failure) {
             HookStatus.threw(FamilyNames.FULL_SCREEN_BARS, "bar height", failure);
-            return height;
-        }
-    }
-
-    /**
-     * Called by an opened chat's background with the height of the strip its theme paints across the top,
-     * under the status bar (#187). Instagram reads it from the window's insets whether the bar shows or
-     * not, so with Full screen Messages the strip stayed where the hidden bar had been, a dark band above a
-     * themed chat's header. While that switch is on with the status bar among the bars it hides the answer
-     * is 0. It goes by the switches rather than the bar right now, since a chat paints its background as
-     * it opens, before the bar is gone. Otherwise, paused, or if anything throws, the height goes through.
-     */
-    public static int chatThemeStrip(int height) {
-        try {
-            if (height <= 0 || !Utils.settingsReady() || HushgramPause.isPaused()) return height;
-            if (!Settings.FULL_SCREEN_MESSAGES.get() || !chosenBars().status()) return height;
-            HookStatus.counted(FamilyNames.FULL_SCREEN_BARS, COUNT_NO_CHAT_STRIP);
-            return 0;
-        } catch (Throwable failure) {
-            HookStatus.threw(FamilyNames.FULL_SCREEN_BARS, "chat theme strip", failure);
             return height;
         }
     }
@@ -509,10 +391,8 @@ public final class FullScreenBars {
         boolean noBar = height == 0 && navOffered > 0 && navBarInFront() == 0;
         // While the bar is hidden Instagram offers back the 0 it kept, so the keyboard coming up in a
         // chat that opened with the bars hidden had no height to let through (#288): the height
-        // Instagram last offered stands in for it. Only a 0 HushGram had a hand in, a hidden bar or one a pill
-        // took: with neither, the 0 is Instagram's own, as with some keyboards on a Samsung, and the stand-in
-        // left a reply box under the keys (#1081).
-        int offered = height == 0 && navOffered > 0 && !noBar && (navTaken || anyHidden(false)) ? navOffered : height;
+        // Instagram last offered stands in for it.
+        int offered = height == 0 && navOffered > 0 && !noBar ? navOffered : height;
         boolean keys = offered > 0 && keyboardUp();
         if (!keys) offered = height;
         int kept = keys ? offered : hiddenBarHeight(height, false);
@@ -694,38 +574,24 @@ public final class FullScreenBars {
      * the main loop, once Instagram's pass is over, with whatever pair is kept by then.
      */
     static void heightsKept(int status, int nav) {
-        heightsKept(status, nav, false);
-    }
-
-    /**
-     * {@link #heightsKept(int, int)}, telling the kept listeners right away when [now] instead of on the
-     * main loop's next turn. True when they were told, or will be.
-     */
-    private static boolean heightsKept(int status, int nav, boolean now) {
         try {
             int wasStatus = keptStatus;
             int wasNav = keptNav;
             boolean changed = status != keptStatus || nav != keptNav;
             keptStatus = status;
             keptNav = nav;
-            if (!changed || !registered || !keepsListeners()) return false;
+            if (!changed || !registered || !keepsListeners()) return;
             Activity activity = resumed.get();
             ArrayList<Object> held = activity == null ? null : askers.get(activity);
-            if (held == null || held.isEmpty()) return false;
+            if (held == null || held.isEmpty()) return;
             List<Object> listeners = new ArrayList<>(held);
             // Telling a screen that shows a video can stop its frames (#222), so each tell is named (#244).
             Logger.printDebug(() -> "Full screen bars: telling " + listeners.size() + " screens in "
                     + activity.getClass().getSimpleName() + " the bars' heights " + status + "/" + nav
                     + " (were " + wasStatus + "/" + wasNav + "): " + names(listeners));
-            if (now) {
-                tellAll(listeners);
-            } else {
-                new Handler(Looper.getMainLooper()).post(() -> tellAll(listeners));
-            }
-            return true;
+            new Handler(Looper.getMainLooper()).post(() -> tellAll(listeners));
         } catch (Throwable failure) {
             HookStatus.threw(FamilyNames.FULL_SCREEN_BARS, "heights kept", failure);
-            return false;
         }
     }
 
@@ -874,31 +740,6 @@ public final class FullScreenBars {
     }
 
     /**
-     * Called by a floating glass pill in the frame where it stops showing in front, as when Instagram
-     * hides its tab bar for a story (#618). Instagram's copy of the navigation bar's height still holds
-     * the pill's 0 then. Its next insets pass only stores the real height, and its screens heard that a
-     * turn of the main loop later ({@link #heightsKept}), so a story opening under the pill showed down
-     * to the bottom edge for a frame and then jumped up by the bar's height. The height Instagram last
-     * offered goes back into its copy here and the activity's kept listeners hear it at once. True when
-     * they did, so the pill holds that frame for the layout they asked for.
-     */
-    public static boolean giveNavBarHeightNow() {
-        try {
-            // A window left with no bar at its foot keeps the 0, and so does a bar full screen hides.
-            if (!navTaken || navOffered <= 0 || keptStatus < 0 || anyHidden(false) || navBarInFront() == 0) return false;
-            int answer = GlassTabBar.navBarHeight(navOffered, 0);
-            if (answer <= 0) return false;
-            keepNavBarHeight(answer);
-            navTaken = false;
-            // Only the navigation bar's height changes, so the insets pass after this tells nobody again.
-            return heightsKept(keptStatus, answer, true);
-        } catch (Throwable failure) {
-            HookStatus.threw(FamilyNames.GLASS_TAB_BAR, "navigation bar height given now", failure);
-            return false;
-        }
-    }
-
-    /**
      * Called when the keyboard comes up ([shows]) or goes in a window with the navigation bar hidden
      * ([bars]). Instagram lifts a chat's message box above the keyboard by the keyboard's height less
      * the navigation bar's, and in a chat that opened with the bars hidden nothing told its screens
@@ -967,8 +808,6 @@ public final class FullScreenBars {
         statusTaken = false;
         navTaken = false;
         statusAnswer = -1;
-        notedAnswer = -1;
-        notedOffer = -1;
         keptStatus = -1;
         keptNav = -1;
         askers.clear();
@@ -1104,15 +943,6 @@ public final class FullScreenBars {
         private final ReelsBarCutout cutout = new ReelsBarCutout();
         /** Sheet content Instagram sized past the window's foot, padded back up while bars are hidden (#626). */
         private final SheetsOnScreen sheets = new SheetsOnScreen();
-        /** The space the Reels viewers keep above the tab bar, Space above the tab bar (#1092). */
-        private final ReelGap gap = new ReelGap();
-        /** Whether this window's screens run up behind the status bar, which still shows (#919). */
-        private boolean seeThrough;
-        /** The top bars lowered below the clock while they do. */
-        private final StatusBarRoom room = new StatusBarRoom();
-        /** The shade behind the clock while a reel runs up behind it, and the window it's on (discussion #1078). */
-        @Nullable private android.graphics.drawable.GradientDrawable reelsShade;
-        private WeakReference<View> shaded = new WeakReference<>(null);
 
         Session(Activity activity) {
             this.activity = new WeakReference<>(activity);
@@ -1132,28 +962,9 @@ public final class FullScreenBars {
             return hidden;
         }
 
-        /**
-         * Whether this activity has the status bar ([status]) or the navigation bar hidden, or its screens
-         * running up behind the status bar: either way Instagram keeps no room for it.
-         */
+        /** Whether this activity has the status bar ([status]) or the navigation bar hidden. */
         boolean hides(boolean status) {
-            return hidden && (status ? bars.status() : bars.navigation()) || status && seeThrough;
-        }
-
-        /** Whether this window's screens run up behind the status bar now, for tests. */
-        boolean runsBehindNow() {
-            return seeThrough;
-        }
-
-        /** The shade on the window behind the clock now, or null, for tests. */
-        @Nullable
-        android.graphics.drawable.Drawable reelsShadeForTests() {
-            return shaded.get() == null ? null : reelsShade;
-        }
-
-        /** How many top bars are lowered below the clock now, for tests. */
-        int barsBelowTheClock() {
-            return room.loweredCount();
+            return hidden && (status ? bars.status() : bars.navigation());
         }
 
         /** Whether a look is waiting on the main thread for a quiet moment after the last frame, for tests. */
@@ -1173,22 +984,16 @@ public final class FullScreenBars {
                     observer.removeOnWindowFocusChangeListener(this);
                 }
             }
-            // The pause that stops a session gives the status bar's height back ({@link #giveBackBarHeights}).
-            seeThrough = false;
-            room.putBack();
-            cutout.putBack();
-            dropShade();
             show();
         }
 
         @Override public boolean onPreDraw() {
             if (stopped) return true;
             watchKeyboard();
-            followGap();
             if (queued) return true;
             // Both switches off and nothing hidden: nothing to look for, and no look left waiting
             // after the frame. A switch turned on is seen at the next frame.
-            if (!hidden && !seeThrough && !eitherOn()) return true;
+            if (!hidden && !eitherOn()) return true;
             long since = SystemClock.uptimeMillis() - lastCheck;
             if (since >= CHECK_MS) {
                 evaluate();
@@ -1198,15 +1003,6 @@ public final class FullScreenBars {
                 handler.postDelayed(check, CHECK_MS - since);
             }
             return true;
-        }
-
-        /**
-         * Each frame: the space a reel keeps above the tab bar (#1092), which works with both switches off and looks
-         * at the views at most every {@link ReelGap#LOOK_MS} itself.
-         */
-        private void followGap() {
-            Activity found = activity.get();
-            if (found != null) gap.follow(found.getWindow().getDecorView());
         }
 
         /** Each frame: the keyboard coming or going while this window has the navigation bar hidden. */
@@ -1242,86 +1038,20 @@ public final class FullScreenBars {
             if (stopped) return;
             try {
                 Activity found = activity.get();
-                if (found == null || !Utils.settingsReady() || (!hidden && !seeThrough && !eitherOn())) return;
+                if (found == null || !Utils.settingsReady() || (!hidden && !eitherOn())) return;
                 View decor = found.getWindow().getDecorView();
-                Screen screen = screenOf(decor);
-                boolean want = wanted(screen);
-                boolean behind = runsBehind(screen, decor);
+                boolean want = wanted(screenOf(decor));
                 // A Bars to hide choice changed while hidden takes over at the next look.
                 if (want && (!hidden || bars != chosenBars())) hide(found.getWindow(), decor);
                 else if (!want && hidden) {
                     show();
-                    // Running behind the status bar here, its 0 stays: only the navigation bar's comes back.
-                    seeThrough = behind;
                     giveBackShownHeights();
                 }
-                boolean reels = screen == Screen.REELS;
-                followStatusBar(decor, behind, reels);
-                boolean statusGone = hidden && bars.status();
-                // A reel run up behind the status bar has its top bar lowered below the clock as one run up under a
-                // hidden bar is below the camera (discussion #1078), with a shade behind the clock and icons.
-                boolean reelBehind = seeThrough && reels;
-                int status = statusOffered > 0 ? statusOffered : StatusBarRoom.statusBar(decor);
-                cutout.follow(decor, statusGone || reelBehind,
-                        statusGone ? (cutoutTop >= 0 ? cutoutTop : ReelsBarCutout.safeTop(decor)) : status);
-                followShade(decor, reelBehind, status);
+                cutout.follow(decor, hides(true), cutoutTop >= 0 ? cutoutTop : ReelsBarCutout.safeTop(decor));
                 sheets.follow(decor, hidden, keyboardShows());
             } catch (Throwable failure) {
                 HookStatus.threw(FamilyNames.FULL_SCREEN_BARS, "check", failure);
             }
-        }
-
-        /**
-         * Each look: runs this window's screens up behind the status bar while [behind] says so and full screen
-         * isn't hiding that bar here (#919). Instagram's copy of the bar's height goes to 0, as for a hidden bar,
-         * and the kept screens hear it; it comes back once no window wants it, as for a bar shown again. Home's
-         * top bar and list follow, lowered below the clock by {@link StatusBarRoom}.
-         */
-        private void followStatusBar(View decor, boolean behind, boolean reels) {
-            if (behind && !(hidden && bars.status())) {
-                boolean was = seeThrough;
-                seeThrough = true;
-                if (!statusTaken) takeHiddenHeights(HiddenBars.STATUS_BAR);
-                if (!was) {
-                    HookStatus.invoked(FamilyNames.FULL_SCREEN_BARS);
-                    HookStatus.counted(FamilyNames.FULL_SCREEN_BARS, COUNT_BEHIND);
-                }
-            } else if (seeThrough) {
-                seeThrough = false;
-                giveBackShownHeights();
-            }
-            // Home's top bar and list only: on a reel they're a page kept beside it.
-            room.follow(decor, seeThrough && !reels, statusOffered > 0 ? statusOffered : StatusBarRoom.statusBar(decor));
-        }
-
-        /**
-         * Each look: while [show], a shade on [decor] behind the status bar, [status] tall, darkest at the top and gone
-         * at its foot, so the clock and icons read over a bright reel; taken off otherwise. It's on the window's
-         * overlay, over the reel and under the status bar, and takes no touches.
-         */
-        private void followShade(View decor, boolean show, int status) {
-            if (!show || status <= 0) {
-                dropShade();
-                return;
-            }
-            if (reelsShade == null) {
-                reelsShade = new android.graphics.drawable.GradientDrawable(
-                        android.graphics.drawable.GradientDrawable.Orientation.TOP_BOTTOM, new int[] {REELS_SHADE_TOP, 0});
-            }
-            if (shaded.get() != decor) {
-                dropShade();
-                decor.getOverlay().add(reelsShade);
-                shaded = new WeakReference<>(decor);
-                HookStatus.counted(FamilyNames.FULL_SCREEN_BARS, COUNT_REELS_SHADE);
-            }
-            android.graphics.Rect bounds = reelsShade.getBounds();
-            if (bounds.right != decor.getWidth() || bounds.bottom != status) reelsShade.setBounds(0, 0, decor.getWidth(), status);
-        }
-
-        private void dropShade() {
-            View decor = shaded.get();
-            shaded = new WeakReference<>(null);
-            if (decor != null && reelsShade != null) decor.getOverlay().remove(reelsShade);
         }
 
         /** Whether the keyboard shows, or true when that can't be told, so a sheet is left as it is. */

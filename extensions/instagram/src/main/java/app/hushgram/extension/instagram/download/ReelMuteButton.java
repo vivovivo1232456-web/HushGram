@@ -144,13 +144,11 @@ public final class ReelMuteButton {
             Object icon = null;
             if (speaker != null) {
                 // The last icon over More is the one that makes up the margin More takes back.
-                // Full screen's block comes after the speaker's, so it sits under it.
-                long under = aboveMore && !ReelFullScreenButton.shows(column) && !ReelSpeedButton.shows(column)
-                        && !ReelTextButton.shows(column)
+                long under = aboveMore && !ReelSpeedButton.shows(column) && !ReelTextButton.shows(column)
                         && !ReelSoundButton.shows(column) && !ReelBlockButton.shows(column)
-                        && !ReelInterestedButton.shows(column) && !ReelNotInterestedButton.shows(column) && !ReelDownloadButton.shows(column)
+                        && !ReelNotInterestedButton.shows(column) && !ReelDownloadButton.shows(column)
                         ? ReelDownloadButton.underAboveMore(column, context, margin) : margin;
-                icon = ReelColumnFit.icon(ReelNotInterestedButton.centered(context.getResources(), speaker),
+                icon = ReelDownloadButton.bridge.icon(ReelNotInterestedButton.centered(context.getResources(), speaker),
                         L10n.t(context, "Sound"), new Click(), size, under);
             }
             if (icon == null) {

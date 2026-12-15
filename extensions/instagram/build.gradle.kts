@@ -291,7 +291,7 @@ tasks.register("verifyAndroidBoundaries") {
             "app.hushgram.extension.instagram.direct.CallButtonsTest" to listOf(
                 "withTheSwitchOnEveryCallKindGoesGone", "otherKindsAndOngoingCallsStay", "offToStartLeavesTheButtonsAlone",
                 "turningItOffOrPausingGivesTheButtonBackOnTheNextBind", "aViewInstagramHidSelfIsNotShownByTheSwitchOff",
-                "nothingThrowsIntoInstagram", "blendGoesOnlyWithItsOwnSwitch", "theBackArrowIsLeftOutOnlyWithItsSwitchOn"
+                "nothingThrowsIntoInstagram"
             ).flatMap { listOf("$it[28]", "$it[37]") },
             "app.hushgram.extension.instagram.direct.InstantsTest" to listOf(
                 "withTheSwitchOnTheCheckAnswersNo[28]", "withTheSwitchOnTheCheckAnswersNo[37]",
@@ -497,8 +497,8 @@ tasks.register("verifyAndroidBoundaries") {
                 "theBlurSoftensAHardEdgeAndKeepsItOpaque[28]", "theBlurSoftensAHardEdgeAndKeepsItOpaque[37]"),
             "app.hushgram.extension.instagram.settings.ReelBlurBarsSettingsTest" to listOf(
                 "missingPatchHasNoBlurSwitch[28]", "missingPatchHasNoBlurSwitch[37]",
-                "blurAloneStillGetsLiquidGlass[28]", "blurAloneStillGetsLiquidGlass[37]",
-                "blurSwitchStartsOffLastUnderLiquidGlassAndHonorsPause[28]", "blurSwitchStartsOffLastUnderLiquidGlassAndHonorsPause[37]"),
+                "blurAloneStillGetsReels[28]", "blurAloneStillGetsReels[37]",
+                "blurSwitchStartsOffUnderReelsAfterTheSeekBarAndHonorsPause[28]", "blurSwitchStartsOffUnderReelsAfterTheSeekBarAndHonorsPause[37]"),
             "app.hushgram.extension.instagram.reels.ReelTapAndVolumeTest" to listOf(
                 "theChoiceStartsAtInstagramsDefault[28]", "theChoiceStartsAtInstagramsDefault[37]",
                 "muteSendsTheTapToTheAudioToggleAndCountsIt[28]", "muteSendsTheTapToTheAudioToggleAndCountsIt[37]",
@@ -545,12 +545,6 @@ tasks.register("verifyAndroidBoundaries") {
                 "pausedKeepsTheSwipe[28]", "pausedKeepsTheSwipe[37]",
                 "beforeTheSettingsAreReadyItKeepsTheSwipe[28]", "beforeTheSettingsAreReadyItKeepsTheSwipe[37]",
                 "aThrowingSwitchKeepsTheSwipeAndIsReported[28]", "aThrowingSwitchKeepsTheSwipeAndIsReported[37]"),
-            "app.hushgram.extension.instagram.stories.StoryTapsTest" to listOf(
-                "offToStartLetsTheTapMove[28]", "offToStartLetsTheTapMove[37]",
-                "onKeepsTheStory[28]", "onKeepsTheStory[37]",
-                "pausedLetsTheTapMove[28]", "pausedLetsTheTapMove[37]",
-                "beforeTheSettingsAreReadyTheTapMoves[28]", "beforeTheSettingsAreReadyTheTapMoves[37]",
-                "aThrowingSwitchLetsTheTapMoveAndIsReported[28]", "aThrowingSwitchLetsTheTapMoveAndIsReported[37]"),
             "app.hushgram.extension.instagram.settings.FollowListSuggestionsSettingsTest" to listOf(
                 "theSwitchIsUnderProfilesAfterSuggestedPeopleAndStartsOff[28]", "theSwitchIsUnderProfilesAfterSuggestedPeopleAndStartsOff[37]",
                 "aSavedSwitchAnswersOffWhilePaused[28]", "aSavedSwitchAnswersOffWhilePaused[37]",
@@ -561,10 +555,6 @@ tasks.register("verifyAndroidBoundaries") {
                 "missingPatchHasNoSwitch[28]", "missingPatchHasNoSwitch[37]"),
             "app.hushgram.extension.instagram.settings.SearchRecommendationsSettingsTest" to listOf(
                 "theSwitchIsUnderExploreAfterTheSuggestionsAndStartsOff[28]", "theSwitchIsUnderExploreAfterTheSuggestionsAndStartsOff[37]",
-                "aSavedSwitchAnswersOffWhilePaused[28]", "aSavedSwitchAnswersOffWhilePaused[37]",
-                "missingPatchHasNoSwitch[28]", "missingPatchHasNoSwitch[37]"),
-            "app.hushgram.extension.instagram.settings.ExploreTallReelsSettingsTest" to listOf(
-                "theSwitchIsUnderExploreAfterYouMayAlsoLikeAndStartsOff[28]", "theSwitchIsUnderExploreAfterYouMayAlsoLikeAndStartsOff[37]",
                 "aSavedSwitchAnswersOffWhilePaused[28]", "aSavedSwitchAnswersOffWhilePaused[37]",
                 "missingPatchHasNoSwitch[28]", "missingPatchHasNoSwitch[37]"),
             "app.hushgram.extension.instagram.settings.StorySuggestionsSettingsTest" to listOf(
@@ -612,10 +602,6 @@ tasks.register("verifyAndroidBoundaries") {
                 "missingPatchHasNoSwitch[28]", "missingPatchHasNoSwitch[37]"),
             "app.hushgram.extension.instagram.settings.StorySwipeReplySettingsTest" to listOf(
                 "theSwitchIsUnderStoriesAfterSoundAndStartsOff[28]", "theSwitchIsUnderStoriesAfterSoundAndStartsOff[37]",
-                "aSavedSwitchPersistsAndAnswersOffWhilePaused[28]", "aSavedSwitchPersistsAndAnswersOffWhilePaused[37]",
-                "missingPatchHasNoSwitch[28]", "missingPatchHasNoSwitch[37]"),
-            "app.hushgram.extension.instagram.settings.StorySideTapsSettingsTest" to listOf(
-                "theSwitchIsUnderStoriesAfterSwipeReplyAndStartsOff[28]", "theSwitchIsUnderStoriesAfterSwipeReplyAndStartsOff[37]",
                 "aSavedSwitchPersistsAndAnswersOffWhilePaused[28]", "aSavedSwitchPersistsAndAnswersOffWhilePaused[37]",
                 "missingPatchHasNoSwitch[28]", "missingPatchHasNoSwitch[37]"),
             "app.hushgram.extension.instagram.settings.StoryUploadQualitySettingsTest" to listOf(
@@ -1085,13 +1071,10 @@ tasks.register("verifyAndroidBoundaries") {
             ).flatMap { listOf("$it[28]", "$it[37]") },
             "app.hushgram.extension.instagram.feed.HideCaptionsTest" to listOf(
                 "offToStartLeavesCaptionsAlone", "onHidesBothCaptionsAndLeavesTheRest", "pausedReadsAsOff",
-                "withTheSwitchOnAFeedCaptionIsLeftOutAndCounted", "offPausedAndUnreadyDrawTheFeedCaption",
-                "theReelsSwitchStartsOffAndNeedsNoRestart", "theReelsSwitchLeavesOutOnlyTheReelCaptionAtItsRender",
-                "theReelsSwitchHidesTheReelCaptionHostAndLeavesThePosts", "turningTheFeedSwitchOffLeavesOnlyReelsHidden"
+                "withTheSwitchOnAFeedCaptionIsLeftOutAndCounted", "offPausedAndUnreadyDrawTheFeedCaption"
             ).flatMap { listOf("$it[28]", "$it[37]") },
             "app.hushgram.extension.instagram.settings.HideCaptionsSettingsTest" to listOf(
-                "missingPatchHasNoSwitch", "aloneItStillGetsFeed", "switchStartsOffUnderFeedAndHonorsPause",
-                "theReelsSwitchStartsOffUnderReelsAndHonorsPause", "theReelsSwitchNeedsThePatch"
+                "missingPatchHasNoSwitch", "aloneItStillGetsFeed", "switchStartsOffUnderFeedAndHonorsPause"
             ).flatMap { listOf("$it[28]", "$it[37]") },
             "app.hushgram.extension.instagram.feed.FeedAudioIconTest" to listOf(
                 "theSwitchStartsOffAndNeedsNoRestart", "offToStartKeepsInstagramsFlag", "onSetsTheFlagAndCountsIt",
@@ -1260,6 +1243,11 @@ tasks.register("verifyAndroidBoundaries") {
                 "sdk28DialogMirrorsItsLargeTextHeader[28]", "sdk37DialogMirrorsItsLargeTextHeader[37]",
                 "diagnosticChooserClosesWithItsSettingsPage[28]", "diagnosticChooserClosesWithItsSettingsPage[29]", "diagnosticChooserClosesWithItsSettingsPage[37]",
                 "aLateReportTapCannotOpenAChooserAfterPageTeardown[28]", "aLateReportTapCannotOpenAChooserAfterPageTeardown[29]", "aLateReportTapCannotOpenAChooserAfterPageTeardown[37]"),
+            "app.hushgram.extension.instagram.settings.SignInNoticeTest" to listOf(
+                "aFailedDismissalKeepsTheNoticeAndExplainsTheFailure[28]", "aFailedDismissalKeepsTheNoticeAndExplainsTheFailure[29]",
+                "aFailedDismissalKeepsTheNoticeAndExplainsTheFailure[30]", "aFailedDismissalKeepsTheNoticeAndExplainsTheFailure[37]",
+                "aFailedDismissalDoesNotClaimAnUnprovenRollback[28]", "aFailedDismissalDoesNotClaimAnUnprovenRollback[29]",
+                "aFailedDismissalDoesNotClaimAnUnprovenRollback[30]", "aFailedDismissalDoesNotClaimAnUnprovenRollback[37]"),
             "app.hushgram.extension.instagram.settings.PauseRecoveryTest" to listOf(
                 "aWorkerCommitDisablesBothRecoveryInputsAndIgnoresDuplicateTaps[28]", "aWorkerCommitDisablesBothRecoveryInputsAndIgnoresDuplicateTaps[29]", "aWorkerCommitDisablesBothRecoveryInputsAndIgnoresDuplicateTaps[37]",
                 "aFailedCommitKeepsTheSavedPauseAndRestoresTheRetryControls[28]", "aFailedCommitKeepsTheSavedPauseAndRestoresTheRetryControls[29]", "aFailedCommitKeepsTheSavedPauseAndRestoresTheRetryControls[37]",
@@ -1485,8 +1473,8 @@ android {
         unitTests.all {
             // Each SDK and graphics mode a test asks for gets its own sandbox in this one JVM (six SDKs
             // so far). At 3877 tests 1g ran out loading SDK 32's resources for the last class to ask for it,
-            // at 10644 so did 1536m, and at about 13800 (the 0.0.24 gate, in SettingsRelockTest) so did 2g.
-            it.maxHeapSize = "3g"
+            // and at 10644 so did 1536m.
+            it.maxHeapSize = "2g"
             // LicenseNoticeTest holds NOTICE against the copy generated into the payload, and
             // NOTICE is outside this module, so without this Gradle calls the task up to date
             // after NOTICE changes and the comparison never runs.

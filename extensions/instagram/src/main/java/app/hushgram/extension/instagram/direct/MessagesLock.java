@@ -86,11 +86,6 @@ import app.hushgram.extension.shared.settings.Setting;
  * the other two switches leave them. Every lock shares one unlock: once the phone's lock says it's
  * you, everything is open until Instagram leaves the screen.
  *
- * <p>Single Saved collections can be locked on their own ({@link CollectionLocks}) the same way:
- * a collection on the list gets Saved's cover over its page by itself and asks the same lock (#678).
- * A long press on a collection's tile in Saved locks it, or takes its lock off after asking
- * ({@link CollectionLockMenu}).
- *
  * <p>Single chats can be locked on their own ({@link ChatLocks}), with or without the switches
  * above. A chat on the list gets the same cover over just that chat, asks the same lock, opens
  * until Instagram leaves the screen, and its message notifications lose their text the same way.
@@ -182,26 +177,15 @@ public final class MessagesLock {
     /** When Instagram last left the screen while open and Lock again said to wait; 0 when it isn't away. */
     private static volatile long leftAt;
     private static volatile boolean watching;
-    /** When the frame a held ask waits for is due ({@link HiddenChatsTap#holdAsk}), in uptime. */
-    private static long askHeldUntil;
     private static int started;
     private static long askedAt;
     /** The screen the open ask belongs to. Its dialog goes with it without a word when it's destroyed. */
     private static WeakReference<Activity> askedBy = new WeakReference<>(null);
-    /**
-     * What else was asked for while that ask was up, each with the screen that asked: they run once it
-     * says it's you, and go on a cancel (#661). Main thread only, as every ask is.
-     */
-    private static final ArrayList<Runnable> joined = new ArrayList<>();
     private static boolean askedThisTime;
     /** The settings' own cover asked since the lock came back, so a cancel isn't asked again at once. */
     private static boolean settingsAsked;
     /** Saved is under its cover on the screen in front, so the ask names it. */
     private static boolean savedCovered;
-    /** A collection on the list is under Saved's cover by itself on the screen in front, so the ask names it. */
-    private static boolean collectionCovered;
-    /** A collection's lock is coming off from its long press, so the ask being put up names it. */
-    private static boolean collectionAsked;
     /** What the activity in front was last told about the recent apps picture, and when. */
     private static Boolean keptOutOfRecents;
     private static long toldRecentsAt;
@@ -301,18 +285,6 @@ public final class MessagesLock {
         return !open;
     }
 
-    /** Some Saved collection is on the list and the phone's lock hasn't said it's you since Instagram came back. */
-    static boolean collectionListLocked() {
-        if (!CollectionLocks.any()) return false;
-        return closed();
-    }
-
-    /** The phone's lock hasn't said it's you since Instagram came back, whatever is on. */
-    private static boolean closed() {
-        expire();
-        return !open;
-    }
-
     /**
      * Some lock a seen receipt waits for is shut: the messages, or a chat on the list. Only with this
      * patch in. Never throws.
@@ -377,18 +349,6 @@ public final class MessagesLock {
     }
 
     /**
-     * Runs [then] at once while nothing is locked, else after the phone's lock confirms it's you.
-     * Taking a collection off the list goes through here, so it can't be used to get around the lock.
-     */
-    public static void confirmCollectionsThen(Activity activity, Runnable then) {
-        if (!locked() && !chatListLocked() && !collectionListLocked()) {
-            then.run();
-            return;
-        }
-        ask(activity, then);
-    }
-
-    /**
      * Runs [then] at once while neither messages lock is on, else after the phone's lock confirms
      * it's you. The list of hidden chats opens through here, since it names them.
      */
@@ -406,20 +366,6 @@ public final class MessagesLock {
      */
     static void confirmRevealThen(Activity activity, Runnable then) {
         ask(activity, then);
-    }
-
-    /**
-     * Runs [then] after the phone's lock or the PIN confirms it's you, every time, even with the
-     * collection open: a collection's lock comes off from its long press in Saved through here, and
-     * the ask names the collection (#678).
-     */
-    static void confirmCollectionRemoveThen(Activity activity, Runnable then) {
-        collectionAsked = true;
-        try {
-            ask(activity, then);
-        } finally {
-            collectionAsked = false;
-        }
     }
 
     /**
@@ -705,8 +651,6 @@ public final class MessagesLock {
 
     /** Instagram left the screen: locked now, or once it's been away as long as Lock again says. */
     static void left() {
-        // A chat group shown by itself goes back to all chats (discussion #838).
-        ChatGroups.left();
         long delay = open ? lockDelay() : 0;
         if (delay > 0) {
             leftAt = SystemClock.elapsedRealtime();
@@ -803,15 +747,13 @@ public final class MessagesLock {
         try {
             View decor = activity.getWindow().getDecorView();
             ViewGroup window = (ViewGroup) decor;
-            if (!switchedOn() && !ChatLocks.any() && !CollectionLocks.any() && !anyCover(window)) {
+            if (!switchedOn() && !ChatLocks.any() && !anyCover(window)) {
                 // Nothing to cover and nothing to take down. Before every frame, all that's left
                 // is learning the open chat's name for Lock a chat, and that walks the whole window,
                 // so it waits IDLE_LOOK_MS between looks instead of running on each draw. With no
-                // chat open, or its name found, there's nothing to learn and nothing is walked. A
-                // collection's name is learned the same way once Locked collections was opened.
+                // chat open, or its name found, there's nothing to learn and nothing is walked.
                 long now = SystemClock.elapsedRealtime();
-                boolean wantsName = ChatLocks.wantsName() || CollectionLocks.wantsName();
-                if (!wantsName || now - idleLookedAt < IDLE_LOOK_MS) {
+                if (!ChatLocks.wantsName() || now - idleLookedAt < IDLE_LOOK_MS) {
                     keepOutOfRecents(activity, false);
                     if (askedAt == 0) askedThisTime = false;
                     return;
@@ -837,23 +779,14 @@ public final class MessagesLock {
             boolean chat = place(activity, window, CHAT_ROOT, messages || chatLock, !messages);
             // Saved and the messages never show at once, so their covers never take turns in front.
             boolean saved = savedOn() && !whole && savedShowing(activity, window);
-            // A collection on the list gets Saved's cover by itself, whether or not Lock Saved is on.
-            String collection = !whole && (CollectionLocks.any() || CollectionLocks.wantsName())
-                    ? CollectionLocks.nameOf(shown(activity, window, CollectionLocks.PAGE)) : null;
-            boolean collectionListed = CollectionLocks.listed(collection);
-            boolean collectionLock = collectionListed && closed();
-            boolean savedLock = lock && saved;
-            if (saved || collectionLock || cover(window, SAVED) != null) {
-                place(activity, window, SAVED, savedLock || collectionLock, !savedLock);
-            }
-            savedCovered = savedLock;
-            collectionCovered = collectionLock && !savedLock;
+            if (saved || cover(window, SAVED) != null) place(activity, window, SAVED, lock && saved);
+            savedCovered = lock && saved;
             boolean guarded = whole ? app : messagesGuarded && (inbox || chat) || saved;
             if (chat) ChatLocks.learnName(anchor(activity, window, CHAT_ROOT));
-            // A chat or a collection on the list stays out of the recent apps picture while it's open, too.
-            boolean listedOpen = chat && !chatLock && ChatLocks.currentListed() || collectionListed && !collectionLock;
-            keepOutOfRecents(activity, !lock && !chatLock && !collectionLock && (guarded || listedOpen));
-            if (!(lock && guarded) && !(chatLock && chat) && !collectionLock) {
+            // A chat on the list stays out of the recent apps picture while it's open, too.
+            boolean listedOpen = chat && !chatLock && ChatLocks.currentListed();
+            keepOutOfRecents(activity, !lock && !chatLock && (guarded || listedOpen));
+            if (!(lock && guarded) && !(chatLock && chat)) {
                 // Asked again the next time the messages show, unless a prompt is still up.
                 if (askedAt == 0) askedThisTime = false;
                 return;
@@ -862,18 +795,6 @@ public final class MessagesLock {
             // the notification shade or over the home screen a home gesture is heading to (#153).
             // The cover is up either way, and the focus coming back checks again.
             if (!askedThisTime && decor.hasWindowFocus()) {
-                // A tap on Messages that a second one may still follow holds the ask until it can't,
-                // so the double tap for hidden chats reaches Instagram before the prompt does (#661).
-                // The cover is up meanwhile, and a frame drawn once the wait is over asks.
-                long now = SystemClock.uptimeMillis();
-                long hold = HiddenChatsTap.holdAsk(now);
-                if (hold > 0) {
-                    if (now >= askHeldUntil) {
-                        askHeldUntil = now + hold;
-                        decor.postDelayed(decor::invalidate, hold);
-                    }
-                    return;
-                }
                 askedThisTime = true;
                 HookStatus.counted(FamilyNames.MESSAGES_LOCK, COVERED);
                 ask(activity, null);
@@ -968,14 +889,9 @@ public final class MessagesLock {
 
     /** Whether [name]'s screen shows in [window], any part of it. */
     private static boolean onScreen(Activity activity, ViewGroup window, String name) {
-        return shown(activity, window, name) != null;
-    }
-
-    /** [name]'s screen in [window] while any part of it shows, else null. */
-    private static View shown(Activity activity, ViewGroup window, String name) {
         View anchor = anchor(activity, window, name);
         Rect area = new Rect();
-        return anchor != null && anchor.isShown() && anchor.getGlobalVisibleRect(area) && !area.isEmpty() ? anchor : null;
+        return anchor != null && anchor.isShown() && anchor.getGlobalVisibleRect(area) && !area.isEmpty();
     }
 
     /** How long a screen with nothing locked and no cover up goes between looks for an open chat. */
@@ -1147,14 +1063,11 @@ public final class MessagesLock {
             this.screen = screen;
         }
 
-        /** The cover over a chat, or over Saved, says so when one chat or one collection is locked on its own. */
+        /** The cover over a chat says so when that chat is locked on its own. */
         void titleFor(boolean single) {
-            if (title == null || this.single == single || APP.equals(screen) || SETTINGS.equals(screen)) return;
+            if (title == null || this.single == single || APP.equals(screen) || SETTINGS.equals(screen)
+                    || SAVED.equals(screen)) return;
             this.single = single;
-            if (SAVED.equals(screen)) {
-                title.setText(single ? L10n.t("This collection is locked") : L10n.t("Saved is locked"));
-                return;
-            }
             title.setText(single ? L10n.t("This chat is locked") : L10n.t("Your messages are locked"));
         }
 
@@ -1279,22 +1192,8 @@ public final class MessagesLock {
 
     private static void ask(Activity activity, Runnable then) {
         long now = SystemClock.elapsedRealtime();
-        if (askedAt != 0 && now - askedAt < ASK_TIMEOUT_MS) {
-            // One ask at a time. What's asked for meanwhile waits on its answer rather than being
-            // dropped: a double tap on Messages lands as the locked inbox's cover asks, and the
-            // hidden chats came back only on a second try (#661).
-            if (then != null) {
-                // Held weakly, as askedBy is: an ask nobody answers mustn't keep a closed screen.
-                WeakReference<Activity> screen = new WeakReference<>(activity);
-                joined.add(() -> {
-                    Activity asker = screen.get();
-                    if (asker != null && !asker.isDestroyed()) then.run();
-                });
-            }
-            return;
-        }
+        if (askedAt != 0 && now - askedAt < ASK_TIMEOUT_MS) return;
         askedAt = now;
-        joined.clear();
         askedBy = new WeakReference<>(activity);
         // The chat on screen as the ask comes up, or the one opening under it. The phone's own check
         // takes the front, and the chat is no longer current by the time it answers.
@@ -1308,19 +1207,12 @@ public final class MessagesLock {
                 open = true;
                 openFor = chat != null ? chat : INBOX_LIST;
                 ThreadSeen.unlocked(account, chat);
-                List<Runnable> waiting = new ArrayList<>(joined);
-                joined.clear();
                 // What follows (a settings change, a new PIN) belongs to the screen that asked. Turned
                 // while the phone's check was up, that screen is gone and its dialog can't show.
                 if (then != null && !activity.isDestroyed()) then.run();
-                for (Runnable one : waiting) one.run();
-            }, () -> {
-                askedAt = 0;
-                joined.clear();
-            });
+            }, () -> askedAt = 0);
         } catch (Throwable t) {
             askedAt = 0;
-            joined.clear();
             HookStatus.threw(FamilyNames.MESSAGES_LOCK, ASK, t);
         }
     }
@@ -1391,17 +1283,12 @@ public final class MessagesLock {
                         () -> phoneCheck(activity, keyguard, confirmed, notConfirmed)));
     }
 
-    /**
-     * One ask's prompt: the phone's lock in it, or with [biometricsOnly] a Cancel button in its place.
-     * Opening Instagram or a chat is already the user's say-so, so a face match unlocks at once
-     * instead of waiting on a Confirm tap (#1011).
-     */
+    /** One ask's prompt: the phone's lock in it, or with [biometricsOnly] a Cancel button in its place. */
     @RequiresApi(30)
     static BiometricPrompt promptFor(Activity activity, boolean biometricsOnly, Runnable notConfirmed) {
         BiometricPrompt.Builder builder = new BiometricPrompt.Builder(activity)
                 .setTitle(askTitle())
-                .setAllowedAuthenticators(authenticators(biometricsOnly))
-                .setConfirmationRequired(false);
+                .setAllowedAuthenticators(authenticators(biometricsOnly));
         // A prompt without the phone's lock must have a button to say no with.
         if (biometricsOnly) builder.setNegativeButton(L10n.t("Cancel"), activity.getMainExecutor(), (dialog, which) -> notConfirmed.run());
         return builder.build();
@@ -1516,49 +1403,15 @@ public final class MessagesLock {
         }
     }
 
-    /**
-     * Asks the phone's lock (fingerprint, face, or its PIN, pattern or password) to open HushGram's
-     * locked settings (discussion #1085), the same ask Lock your messages makes, under its own title.
-     * Answers false, asking nothing, when the phone has no screen lock, since then nothing would.
-     */
-    public static boolean askForSettings(Activity activity, Runnable confirmed, Runnable notConfirmed) {
-        KeyguardManager keyguard = activity.getSystemService(KeyguardManager.class);
-        if (keyguard == null || !keyguard.isDeviceSecure()) return false;
-        lockAsking = true;
-        try {
-            askPhone(activity, () -> {
-                lockAsking = false;
-                confirmed.run();
-            }, () -> {
-                lockAsking = false;
-                notConfirmed.run();
-            });
-        } catch (RuntimeException failure) {
-            lockAsking = false;
-            throw failure;
-        }
-        return true;
-    }
-
-    /** While Lock these settings asks the phone's lock, which titles the ask. */
-    private static volatile boolean lockAsking;
-
     static String askTitle() {
-        if (lockAsking) return L10n.t("Unlock HushGram settings");
-        if (collectionAsked) return L10n.t("Unlock this collection");
         if (wholeApp()) return L10n.t("Unlock Instagram");
-        if (collectionCovered) return L10n.t("Unlock this collection");
         if (askingForSaved()) return L10n.t("Unlock Saved");
         return messagesOn() ? L10n.t("Unlock your messages") : L10n.t("Unlock this chat");
     }
 
-    /**
-     * Saved or a collection on the list on screen, a collection's lock coming off, or asked from the
-     * settings with Lock Saved the only switch on.
-     */
+    /** Saved on screen, or asked from the settings with Lock Saved the only switch on. */
     private static boolean askingForSaved() {
-        return savedCovered || collectionCovered || collectionAsked
-                || !messagesOn() && savedOn() && !ChatLocks.currentListed();
+        return savedCovered || !messagesOn() && savedOn() && !ChatLocks.currentListed();
     }
 
     /** Draws the activity again, so the covers come off at once. */
@@ -1652,16 +1505,12 @@ public final class MessagesLock {
         askedAccount = null;
         leftAt = 0;
         watching = false;
-        askHeldUntil = 0;
         started = 0;
         askedAt = 0;
         askedBy = new WeakReference<>(null);
-        joined.clear();
         askedThisTime = false;
         settingsAsked = false;
         savedCovered = false;
-        collectionCovered = false;
-        collectionAsked = false;
         keptOutOfRecents = null;
         toldRecentsAt = 0;
         unfollow();
@@ -1672,6 +1521,5 @@ public final class MessagesLock {
         idsForTests = null;
         idleLookedAt = Long.MIN_VALUE / 2;
         ChatLocks.resetForTests();
-        CollectionLocks.resetForTests();
     }
 }

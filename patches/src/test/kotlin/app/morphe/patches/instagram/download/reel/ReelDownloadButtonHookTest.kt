@@ -8,11 +8,10 @@ import app.morphe.ExtensionDex
 import app.morphe.Fixtures
 import app.morphe.PatchContexts
 import app.morphe.patches.instagram.FixtureDex
-import app.morphe.patches.instagram.misc.extension.NAMED_MEDIA as MEDIA
-import app.morphe.patches.instagram.reels.cleanup.SAVE_BUTTON
-import app.morphe.patches.instagram.reels.cleanup.SAVE_COUNT
-import app.morphe.patches.instagram.reels.cleanup.UFI_ID
-import app.morphe.patches.instagram.reels.cleanup.loadsLiteral
+import app.morphe.patches.instagram.download.MEDIA
+import app.morphe.patches.instagram.misc.extension.PURGE_MARKER
+import app.morphe.patches.instagram.misc.extension.markers
+import app.morphe.patches.instagram.reels.cleanup.CLEAR_MODE_DISMISS
 import app.morphe.patches.shared.compat.AppCompatibilities
 import com.android.tools.smali.dexlib2.AccessFlags
 import com.android.tools.smali.dexlib2.Opcode
@@ -54,7 +53,6 @@ class ReelDownloadButtonHookTest {
             "itemMedia(Ljava/lang/Object;)Ljava/lang/Object;",
             "moreTop(Ljava/lang/Object;)I",
             "lithoIcon(Ljava/lang/Object;Ljava/lang/CharSequence;Ljava/lang/Object;JJ)Ljava/lang/Object;",
-            "lithoHeldIcon(Ljava/lang/Object;Ljava/lang/CharSequence;Ljava/lang/Object;Ljava/lang/Object;JJ)Ljava/lang/Object;",
         )) assertTrue("$REEL_BUTTON_TYPE has no public static $needed", needed in declared)
     }
 
@@ -63,27 +61,33 @@ class ReelDownloadButtonHookTest {
         val versions = AppCompatibilities.instagram().single().targets.mapNotNull { it.version }.toSet()
         val bundles = versions.flatMap { version -> Fixtures.files { it.extension == "apks" && it.name.contains("-$version-") } } +
             Fixtures.otherBuilds()
-        assertEquals("every build of ${Fixtures.VERSION}", Fixtures.BUILDS, bundles.size)
+        assertTrue("three builds of the declared version", bundles.size >= 3)
         for (bundle in bundles) check(bundle, if (bundle.extension == "apks") bundle.name else bundle.parentFile.name)
     }
 
     private fun check(bundle: File, name: String) {
-        val MEDIA = FixtureDex.models(bundle).media
-        // Every class of the build loading the column's id or a name its parts load, with the string
-        // pools they ask, so the hook's one-of checks see the whole app.
-        val sliced = FixtureDex.classesLoadingAny(bundle, setOf(SAVE_BUTTON, SAVE_COUNT, SHARE_BUTTON, MORE_BUTTON)) { classDef ->
-            classDef.methods.any { it.loadsLiteral(UFI_ID) }
-        }
+        val markers = setOf(COLUMN_MARKER, SAVE_MARKER, SAVE_COUNT_MARKER, TINT_MARKER, SAVE_ICON_MARKER, SHARE_MARKER, MORE_MARKER)
         val classes = LinkedHashMap<String, ClassDef>()
-        sliced.forEach { classes[it.type] = it }
-        // What the hook reads around the column and its parts' components: what their code names and
-        // what the column's methods answer, the column's fields, then a few steps out by superclass,
-        // interface, field and getter, which reaches the reel's item, its kind's enum and the icon's
-        // superclasses.
-        val columns = sliced.filter { classDef -> classDef.methods.any { it.parameterTypes.size == 1 && it.loadsLiteral(UFI_ID) } }
-        val components = columns.flatMap { column -> column.methods.mapNotNull { classes[it.returnType] } }
-        var wanted = (columns + components).flatMap { classDef -> classDef.methods.flatMap { codeTypes(it) + it.returnType } }.toSet() +
-            columns.flatMap { it.fields.map { field -> field.type } }
+        // What clear mode's dismiss takes first, its reel: the Full screen icon (#480) hands it the column's item.
+        val clearModeReels = mutableSetOf<String>()
+        FixtureDex.forEach(bundle) { dex ->
+            val found = dex.stringSection.mapNotNull { string ->
+                if (string.startsWith("android_purge_")) PURGE_MARKER.find(string)?.groupValues?.get(1) else null
+            }.toSet()
+            if (CLEAR_MODE_DISMISS in found) {
+                dex.classes.flatMap { it.methods }.filter { CLEAR_MODE_DISMISS in it.markers() }
+                    .forEach { clearModeReels += it.parameterTypes.first().toString() }
+            }
+            if (found.none { it in markers }) return@forEach
+            for (classDef in dex.classes) {
+                if (classDef.methods.any { method -> method.markers().any { it in markers } }) classes[classDef.type] = ImmutableClassDef.of(classDef)
+            }
+        }
+        // What the hook reads around the marked methods: what their code names, the column's fields,
+        // then a few steps out by superclass, interface, field and getter, which reaches the reel's
+        // item, its kind's enum and the icon's superclasses.
+        val marked = classes.values.flatMap { it.methods }.filter { method -> method.markers().any { it in markers } }
+        var wanted = marked.flatMap { codeTypes(it) }.toSet() + classes.values.flatMap { it.fields.map { field -> field.type } }
         repeat(4) {
             val missing = wanted.filter { it.startsWith("L") && it !in classes }.toSet()
             FixtureDex.classes(bundle, missing).forEach { (type, classDef) -> classes[type] = ImmutableClassDef.of(classDef) }
@@ -96,27 +100,26 @@ class ReelDownloadButtonHookTest {
         assertEquals("$name: Save is added in two places", 2, site.sites.size)
         assertEquals("$name: the item's Media", MEDIA, site.media.type)
         assertEquals("$name: the item is what the getter answers", site.itemType, site.item.returnType)
+        assertEquals("$name: the item is the reel clear mode's dismiss takes", setOf(site.itemType), clearModeReels)
         assertTrue("$name: the column's filter is its own", site.tint.definingClass == site.column && site.tintPrivate)
 
         // Where the gap under the icon comes from. Save sets one margin of nine, its bottom, to the
         // margin the column hands it (8dp). More sets its top, slot 5 of the same style, to
         // clips_viewer_media_info_ufi_button_side_margin (minus 8dp), and to none while the column's
         // state answers a share count. Save goes over Share first, then past the share count over More.
-        // The dimension is 0x7f070109 in all three 459 builds (aapt2), 0x7f070108 on 458.
         assertEquals("$name: Save's margin is its bottom", 7 to 9, site.marginSlot to site.marginSlots)
         assertEquals("$name: More's margin is its top, of the same style", 5, site.moreTopSlot)
-        assertEquals("$name: More's top is the side margin dimension", 0x7f070109, site.moreTop)
+        assertEquals("$name: More's top is the side margin dimension", 0x7f070108, site.moreTop)
         assertEquals("$name: the share count is the column state's", site.state.type, site.shareCount.definingClass)
         assertTrue("$name: and answers a count", site.countType.startsWith("L") && site.countType != site.shareCount.returnType)
         assertEquals("$name: the first Save goes over Share, the second over More", listOf(false, true),
             site.sites.sortedBy { it.at }.map { it.aboveMore })
 
-        fun render() = context.mutableClassDefBy(site.column).methods.single {
-            it.name == site.render.name && it.parameterTypes.map(Any::toString) == site.render.parameterTypes.map(Any::toString)
-        }.instructions()
-        val before = render()
+        val before = context.mutableClassDefBy(site.column).methods.single { it.name == site.render.name && it.markers().contains(COLUMN_MARKER) }
+            .instructions()
         context.addReelDownloadButton(site)
-        val code = render()
+        val code = context.mutableClassDefBy(site.column).methods.single { it.name == site.render.name && it.markers().contains(COLUMN_MARKER) }
+            .instructions()
         assertEquals("$name: fourteen instructions at each place", before.size + 28, code.size)
         val asks = code.indices.filter { code[it].names(REEL_BUTTON_ON) }
         val makes = code.indices.filter { code[it].names(REEL_BUTTON_LITHO) || code[it].names(REEL_BUTTON_LITHO_ABOVE_MORE) }
@@ -157,18 +160,6 @@ class ReelDownloadButtonHookTest {
         for (needed in listOf(site.empty, site.width, site.height, site.margin, site.alignTo, site.align, site.description, site.tap, site.image)) {
             assertEquals("$name: the icon bridge uses $needed once", 1, icon.count { it == needed.toString() })
         }
-        // #792: the icon with a press and hold is the same icon plus one call, the style next to the
-        // tap that takes what the tap takes: Save's long press.
-        val held = body("lithoHeldIcon")
-        for (needed in listOf(site.empty, site.width, site.height, site.margin, site.alignTo, site.align, site.description, site.tap, site.image)) {
-            assertEquals("$name: the held icon bridge uses $needed once", 1, held.count { it == needed.toString() })
-        }
-        val hold = held.filterNotNull().filter { it !in icon }
-        assertEquals("$name: the held icon adds one call to the icon's", 1, hold.size)
-        val tap = site.tap.toString()
-        assertEquals("$name: the hold is a style of the tap's class", tap.substringBefore("->"), hold.single().substringBefore("->"))
-        assertEquals("$name: the hold takes and answers what the tap does", tap.substringAfter("("), hold.single().substringAfter("("))
-        assertTrue("$name: the hold isn't the tap", hold.single() != tap)
     }
 
     /** The types [method]'s code names: the classes of what it calls and reads, their types, and the types it checks or makes. */

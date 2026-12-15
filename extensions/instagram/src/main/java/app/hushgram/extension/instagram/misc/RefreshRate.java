@@ -45,13 +45,6 @@ import app.hushgram.extension.shared.settings.HushgramPause;
  * resumes when they close, so without that the request waited for the next screen or a cold start
  * (#401). Turning it off, pausing HushGram or a settings read that isn't ready puts back the
  * no-preference value, but only on windows this class asked for.
- *
- * <p>On Android 15 and up a playing video's view asks for the same fastest rate while this is on
- * ({@link VideoFrameRate}), since a screen that decides per layer otherwise lowers the rate under a
- * video even with the window holding the fastest mode (#868). With Match the video's frame rate on as
- * well, a playing video's window gets the fastest mode the video's frame rate divides into instead, and
- * this request back once the video stops. While a video holds its window that way, this class leaves it
- * alone ({@link VideoFrameRate#videoHolds}): its fastest mode went over a 48 fps reel's 96 Hz (#868).
  */
 public final class RefreshRate {
     /** Windows this class set a mode on, so turning it off only undoes its own request. */
@@ -125,12 +118,7 @@ public final class RefreshRate {
     /** What [activity]'s display can run, or null when it can't be read. */
     @Nullable
     static Mode[] modesOf(Activity activity, int[] currentId) {
-        return displayModes(activity.getWindowManager().getDefaultDisplay(), currentId);
-    }
-
-    /** What [display] can run, its current mode's id in currentId[0], or null when it can't be read. */
-    @Nullable
-    static Mode[] displayModes(@Nullable Display display, int[] currentId) {
+        Display display = activity.getWindowManager().getDefaultDisplay();
         if (display == null) return null;
         Display.Mode[] supported = display.getSupportedModes();
         Display.Mode now = display.getMode();
@@ -156,9 +144,6 @@ public final class RefreshRate {
                 if (ours != null && params.preferredDisplayModeId == ours) {
                     params.preferredDisplayModeId = 0;
                     window.setAttributes(params);
-                } else if (ours != null) {
-                    // A playing video holds the window: it gives back no preference, not this class's mode.
-                    VideoFrameRate.videoHolds(window, ours, 0);
                 }
                 return;
             }
@@ -167,11 +152,6 @@ public final class RefreshRate {
             Mode[] modes = source.modes(activity, current);
             int id = fastestId(current[0], modes);
             if (id == 0 || params.preferredDisplayModeId == id) return;
-            // A playing video holds the window at a mode it fits (#868): that stays, and this one comes back after.
-            if (VideoFrameRate.videoHolds(window, -1, id)) {
-                asked.put(activity, id);
-                return;
-            }
             params.preferredDisplayModeId = id;
             window.setAttributes(params);
             asked.put(activity, id);

@@ -108,73 +108,7 @@ public class ReelSeekBarTest {
         assertEquals(-1L, ReelSeekBar.minSeconds(-1L));
         assertFalse(ReelSeekBar.lazy(1));
         assertFalse(ReelSeekBar.lazy(0));
-        assertFalse("a bar that always shows needs no drag", ReelSeekBar.passThrough(0));
-        assertTrue(ReelSeekBar.passThrough(1));
         assertFalse("the hooks were counted", HookStatus.snapshot().isEmpty());
-    }
-
-    /**
-     * Hide the seek bar on reels (#680): no reel is long enough for the bar that always shows, even counted in
-     * milliseconds, every reel gets the kind a sideways drag brings up, and that drag is on even where Instagram
-     * leaves it off. A switch that keeps the bar wins, and paused Instagram's answers stand.
-     */
-    @Test
-    public void hidingItLeavesEveryReelTheBarADragBringsUp() {
-        Settings.REEL_SEEK_BAR.save(false);
-        Settings.HIDE_REEL_SEEK_BAR.save(true);
-        try {
-            assertEquals(ReelSeekBar.NO_REEL_SECONDS, ReelSeekBar.minSeconds(30L));
-            assertTrue("still an int in milliseconds", ReelSeekBar.NO_REEL_SECONDS * 1000L <= Integer.MAX_VALUE);
-            assertTrue("longer than an hour-long reel", ReelSeekBar.NO_REEL_SECONDS > 3600L);
-            assertTrue("a short reel the server gave no bar gets the hidden kind", ReelSeekBar.lazy(0));
-            assertTrue(ReelSeekBar.lazy(1));
-            assertTrue("the drag that brings it back is on where Instagram has it off", ReelSeekBar.passThrough(0));
-            assertTrue(ReelSeekBar.passThrough(1));
-
-            Settings.REEL_SEEK_BAR.save(true);
-            assertEquals("Keep a seek bar wins", 1L, ReelSeekBar.minSeconds(30L));
-            assertFalse(ReelSeekBar.lazy(1));
-            assertFalse("Keep a seek bar wins, Instagram's off stands", ReelSeekBar.passThrough(0));
-            Settings.REEL_SEEK_BAR.save(false);
-
-            BaseSettings.PAUSED.save(true);
-            PauseForTests.pause(HushgramPause.Reason.SWITCH);
-            assertEquals("paused, Instagram's length stands", 30L, ReelSeekBar.minSeconds(30L));
-            assertFalse("paused, Instagram's no stands", ReelSeekBar.lazy(0));
-            assertFalse("paused, Instagram's off stands", ReelSeekBar.passThrough(0));
-        } finally {
-            Settings.HIDE_REEL_SEEK_BAR.resetToDefault();
-        }
-    }
-
-    /**
-     * Hide the seek bar on reels keeps the strip along a reel's bottom edge on every ordinary reel, short ones too,
-     * since that strip is what the sideways drag lands on, and has the bar show only while touched there, except on
-     * ads, which keep Instagram's answer (#680). Off, a switch that keeps the bar, or paused, the controller's own
-     * checks stand.
-     */
-    @Test
-    public void hidingItKeepsTheStripTheDragLandsOn() {
-        assertFalse("off, Instagram's strip check stands", ReelSeekBar.barsHidden());
-        Settings.REEL_SEEK_BAR.save(false);
-        Settings.HIDE_REEL_SEEK_BAR.save(true);
-        try {
-            assertTrue(ReelSeekBar.barsHidden());
-            assertTrue("an ordinary short reel's bar shows only while touched", ReelSeekBar.hiddenTouchOnly(0, 0));
-            assertTrue(ReelSeekBar.hiddenTouchOnly(1, 0));
-            assertFalse("an ad keeps Instagram's no", ReelSeekBar.hiddenTouchOnly(0, 1));
-            assertTrue("and its yes", ReelSeekBar.hiddenTouchOnly(1, 1));
-
-            Settings.REEL_SEEK_BAR.save(true);
-            assertFalse("Keep a seek bar wins", ReelSeekBar.barsHidden());
-            Settings.REEL_SEEK_BAR.save(false);
-
-            BaseSettings.PAUSED.save(true);
-            PauseForTests.pause(HushgramPause.Reason.SWITCH);
-            assertFalse("paused, Instagram's checks stand", ReelSeekBar.barsHidden());
-        } finally {
-            Settings.HIDE_REEL_SEEK_BAR.resetToDefault();
-        }
     }
 
     /**
@@ -236,8 +170,6 @@ public class ReelSeekBarTest {
         assertEquals(what, 0L, ReelSeekBar.minSeconds(0L));
         assertTrue(what, ReelSeekBar.lazy(1));
         assertFalse(what, ReelSeekBar.lazy(0));
-        assertTrue(what, ReelSeekBar.passThrough(1));
-        assertFalse(what, ReelSeekBar.passThrough(0));
         ReelSeekBar.progress(bar, 12_000);
         assertEquals(what, View.GONE, label.getVisibility());
     }
@@ -260,47 +192,12 @@ public class ReelSeekBarTest {
         ReelTimeLabel.update(bar, 11_000, () -> {
             throw new IllegalStateException("settings went away");
         });
-        assertFalse(ReelSeekBar.passThrough(0, () -> false, () -> {
-            throw new IllegalStateException("settings went away");
-        }));
-        assertFalse("Instagram's strip and touch checks stand", ReelSeekBar.barsHidden(() -> false, () -> {
-            throw new IllegalStateException("settings went away");
-        }));
 
         assertEquals(View.GONE, label.getVisibility());
         String missing = HookStatus.missing(FamilyNames.REEL_SEEK_BAR).toString();
         assertTrue(missing, missing.contains("'seek bar length'"));
         assertTrue(missing, missing.contains("'hidden seek bar'"));
-        assertTrue(missing, missing.contains("'seek drag'"));
-        assertTrue(missing, missing.contains("'hidden seek bar strip'"));
         assertTrue(missing, missing.contains("'seek bar time'"));
-    }
-
-    /**
-     * A seek's position is forgotten once the player has it (#938), with the switch off too, since Instagram's own
-     * scrubber left it behind as well. Paused, before the settings are read, or when the check throws, Instagram keeps it.
-     */
-    @Test
-    public void theSeeksPositionIsForgottenUnlessPaused() {
-        assertTrue(ReelSeekBar.forgetSeekTarget());
-        Settings.REEL_SEEK_BAR.save(false);
-        assertTrue("the switch off, too", ReelSeekBar.forgetSeekTarget());
-        Settings.REEL_SEEK_BAR.save(true);
-
-        BaseSettings.PAUSED.save(true);
-        PauseForTests.pause(HushgramPause.Reason.SWITCH);
-        assertFalse("paused, Instagram keeps it", ReelSeekBar.forgetSeekTarget());
-        BaseSettings.PAUSED.save(false);
-        PauseForTests.resume();
-
-        SettingsContextRule.withoutContext(() -> assertFalse("unready, Instagram keeps it", ReelSeekBar.forgetSeekTarget()));
-
-        assertFalse("a throw keeps it", ReelSeekBar.forgetSeekTargetWhen(() -> {
-            throw new IllegalStateException("settings went away");
-        }));
-        String missing = HookStatus.missing(FamilyNames.REEL_SEEK_BAR).toString();
-        assertTrue(missing, missing.contains("'seek target'"));
-        assertTrue("back on", ReelSeekBar.forgetSeekTarget());
     }
 
     /** m:ss below an hour and h:mm:ss from one, as Instagram writes its own scrubber times. */
@@ -422,150 +319,6 @@ public class ReelSeekBarTest {
         SeekBar second = bar(container(), 30_000);
         ReelSeekBar.progress(second, 0);
         assertNotSame(label, ReelTimeLabel.labelOf(second));
-    }
-
-    /**
-     * #914: lined up, the track starts where the reel's profile picture does and ends as far in from the right,
-     * and the time's last digit ends where the track does. The gap is kept for a picture that hides (clear
-     * mode), and off gives Instagram's padding back with the label at the track's end as before.
-     */
-    @Test
-    public void liningTheBarUpGapsItFromTheProfilePictureAndEndsTheTimeWithIt() {
-        lineUpAround(36, View.LAYOUT_DIRECTION_LTR, (page, avatar, bar) -> {
-            assertEquals("the profile picture's start", 36, bar.getPaddingLeft());
-            assertEquals("as far in from the right", 36, bar.getPaddingRight());
-            assertEquals("Instagram's padding above stays", 20, bar.getPaddingTop());
-            TextView label = ReelTimeLabel.labelOf(bar);
-            assertEquals(View.VISIBLE, label.getVisibility());
-            assertEquals("the time's last digit at the track's end",
-                    bar.getRight() - bar.getPaddingRight() + label.getPaddingRight(), label.getRight());
-            assertFits(label);
-
-            avatar.setVisibility(View.GONE);
-            ReelSeekBar.progress(bar, 11_000);
-            layout(page);
-            assertEquals("a hidden picture keeps the gap", 36, bar.getPaddingLeft());
-
-            Settings.REEL_SEEK_LINE_UP.save(false);
-            ReelSeekBar.progress(bar, 12_000);
-            layout(page);
-            assertEquals("Instagram's padding back", 30, bar.getPaddingLeft());
-            assertEquals(40, bar.getPaddingRight());
-            assertEquals("the track's end", bar.getRight() - bar.getPaddingRight(), label.getRight());
-        });
-    }
-
-    /** #914: right to left the profile picture is at the right, so the gap is measured from there and the time ends at the left. */
-    @Test
-    @Config(qualifiers = "ar")
-    public void liningTheBarUpRightToLeftMeasuresFromTheRight() {
-        lineUpAround(44, View.LAYOUT_DIRECTION_RTL, (page, avatar, bar) -> {
-            assertEquals(44, bar.getPaddingLeft());
-            assertEquals(44, bar.getPaddingRight());
-            TextView label = ReelTimeLabel.labelOf(bar);
-            assertEquals("the time's last digit at the track's end",
-                    bar.getLeft() + bar.getPaddingLeft() - label.getPaddingLeft(), label.getLeft());
-        });
-    }
-
-    /**
-     * #914: Instagram starts the name row with the picture's ring, a little left of the picture inside it, and
-     * starts the caption there too, so the track starts where the row does on screen, then the caption when the
-     * row hides, and keeps that gap once both are gone.
-     */
-    @Test
-    public void liningTheBarUpStartsItWithTheNameRowNotThePictureInsideIt() {
-        int avatarId = 7310;
-        int rowId = 7311;
-        int captionId = 7312;
-        FullScreenBars.idForTests(ReelSeekLineUp.AVATAR, avatarId);
-        FullScreenBars.idForTests(ReelSeekLineUp.AUTHOR_ROW, rowId);
-        FullScreenBars.idForTests(ReelSeekLineUp.CAPTION, captionId);
-        ReelSeekLineUp.forgetForTests();
-        Settings.REEL_SEEK_LINE_UP.save(true);
-        try {
-            FrameLayout page = new FrameLayout(context());
-            FrameLayout row = new FrameLayout(context());
-            row.setId(rowId);
-            FrameLayout.LayoutParams rowAt = new FrameLayout.LayoutParams(300, 88, Gravity.START | Gravity.TOP);
-            rowAt.setMarginStart(32);
-            page.addView(row, rowAt);
-            View avatar = new View(context());
-            avatar.setId(avatarId);
-            FrameLayout.LayoutParams pictureAt = new FrameLayout.LayoutParams(72, 72, Gravity.START | Gravity.TOP);
-            pictureAt.setMarginStart(8);
-            row.addView(avatar, pictureAt);
-            View caption = new View(context());
-            caption.setId(captionId);
-            FrameLayout.LayoutParams captionAt = new FrameLayout.LayoutParams(400, 40, Gravity.START | Gravity.TOP);
-            captionAt.setMarginStart(28);
-            captionAt.topMargin = 100;
-            page.addView(caption, captionAt);
-            FrameLayout container = container();
-            page.addView(container, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
-            show(page, HEIGHT);
-            SeekBar bar = bar(container, 55_000);
-            layout(page);
-            ReelSeekBar.progress(bar, 10_000);
-            layout(page);
-            ReelSeekBar.progress(bar, 10_500);
-            layout(page);
-            assertEquals("the name row's start, not the picture's", 32, bar.getPaddingLeft());
-            assertEquals("as far in from the right", 32, bar.getPaddingRight());
-
-            row.setVisibility(View.GONE);
-            ReelSeekBar.progress(bar, 11_000);
-            layout(page);
-            assertEquals("the caption's start with the row hidden", 28, bar.getPaddingLeft());
-
-            caption.setVisibility(View.GONE);
-            ReelSeekBar.progress(bar, 12_000);
-            layout(page);
-            assertEquals("both hidden keep the gap", 28, bar.getPaddingLeft());
-            assertNothingFailed();
-        } finally {
-            Settings.REEL_SEEK_LINE_UP.resetToDefault();
-            FullScreenBars.idForTests(ReelSeekLineUp.AVATAR, 0);
-            FullScreenBars.idForTests(ReelSeekLineUp.AUTHOR_ROW, 0);
-            FullScreenBars.idForTests(ReelSeekLineUp.CAPTION, 0);
-            ReelSeekLineUp.forgetForTests();
-        }
-    }
-
-    private interface LinedUp {
-        void check(FrameLayout page, View avatar, SeekBar bar);
-    }
-
-    /** A reel page with its profile picture [inset] in from its start, a bar at its foot, lined up. */
-    private void lineUpAround(int inset, int direction, LinedUp check) {
-        int avatarId = 7310;
-        FullScreenBars.idForTests(ReelSeekLineUp.AVATAR, avatarId);
-        ReelSeekLineUp.forgetForTests();
-        Settings.REEL_SEEK_LINE_UP.save(true);
-        try {
-            FrameLayout page = new FrameLayout(context());
-            page.setLayoutDirection(direction);
-            View avatar = new View(context());
-            avatar.setId(avatarId);
-            FrameLayout.LayoutParams at = new FrameLayout.LayoutParams(72, 72, Gravity.START | Gravity.TOP);
-            at.setMarginStart(inset);
-            page.addView(avatar, at);
-            FrameLayout container = container();
-            page.addView(container, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
-            show(page, HEIGHT);
-            SeekBar bar = bar(container, 55_000);
-            layout(page);
-            ReelSeekBar.progress(bar, 10_000);
-            layout(page);
-            ReelSeekBar.progress(bar, 10_500);
-            layout(page);
-            check.check(page, avatar, bar);
-            assertNothingFailed();
-        } finally {
-            Settings.REEL_SEEK_LINE_UP.resetToDefault();
-            FullScreenBars.idForTests(ReelSeekLineUp.AVATAR, 0);
-            ReelSeekLineUp.forgetForTests();
-        }
     }
 
     /** Right to left the bar fills from the right, so its end and the label are at the left. */

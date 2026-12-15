@@ -9,7 +9,7 @@ import app.morphe.Fixtures
 import app.morphe.PatchContexts
 import app.morphe.patches.instagram.FixtureDex
 import app.morphe.patches.instagram.NeutralNativePath
-import app.morphe.patches.instagram.media.taptoplay.REELS_PLAYER_PAUSE
+import app.morphe.patches.instagram.reels.tapvolume.TOGGLE_AUDIO
 import app.morphe.patches.shared.compat.AppCompatibilities
 import com.android.tools.smali.dexlib2.AccessFlags
 import com.android.tools.smali.dexlib2.Opcode
@@ -32,6 +32,7 @@ import org.junit.Test
 class StartReelsWithSoundHookTest {
     private val userSession = "Lcom/instagram/common/session/UserSession;"
     private val bundle = "Landroid/os/Bundle;"
+    private val toggleMarker = "android_purge_26_q3_$TOGGLE_AUDIO"
 
     /** The onCreate hook: ask, read the source, ask with it, take the session, take the state, read it, tell, set it on. */
     private val hookLength = 21
@@ -126,14 +127,6 @@ class StartReelsWithSoundHookTest {
                 assertEquals("$what: the config", site.config.toString(), code[ask + 3].referenceText())
                 assertEquals("$what: its source", site.source.toString(), code[ask + 6].referenceText())
                 assertEquals("$what: asked with the source", REEL_START_WITH_SOUND, code[ask + 8].referenceText())
-                // #986: the viewer, its source and its config, which tells a chat's viewer opened as its Blend's.
-                val configAt = (code[ask + 4] as OneRegisterInstruction).registerA
-                val sourceRead = code[ask + 6] as com.android.tools.smali.dexlib2.iface.instruction.TwoRegisterInstruction
-                assertEquals("$what: the source is read off the config", configAt, sourceRead.registerB)
-                assertTrue("$what: the source lands apart from the config", sourceRead.registerA != configAt)
-                assertEquals("$what: asked with the viewer, its source and its config",
-                    listOf((code[ask + 7] as OneRegisterInstruction).registerA, sourceRead.registerA, configAt),
-                    code[ask + 8].arguments())
                 assertEquals("$what: the session getter", "$viewerType->${site.session.name}()$userSession", code[ask + 11].referenceText())
                 assertEquals("$what: the factory", site.factory.toString(), code[ask + 14].referenceText())
                 assertEquals("$what: the getter", site.getter.toString(), code[ask + 16].referenceText())
@@ -217,7 +210,7 @@ class StartReelsWithSoundHookTest {
         val viewers = FixtureDex.classesHolding(apk, VIEWER_TRACE).map { it.type }.distinct()
         assertEquals("${apk.name}: classes loading \"$VIEWER_TRACE\"", 1, viewers.size)
         val viewerType = viewers.single()
-        val toggles = FixtureDex.classesLoading(apk, REELS_PLAYER_PAUSE).map { it.type }
+        val toggles = FixtureDex.classesHolding(apk, toggleMarker).map { it.type }
         val seed = setOf(viewerType, VIEWER_CONFIG) + toggles
         val loaded = FixtureDex.classes(apk, seed)
         val named = loaded.values.filter { it.type in toggles }

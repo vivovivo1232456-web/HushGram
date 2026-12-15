@@ -103,7 +103,7 @@ public class GhostTabLongPressTest {
         Settings.GHOST_MODE_PICKS.resetToDefault();
         Settings.READ_WITHOUT_SEEN_RECEIPT.resetToDefault();
         Settings.HIDE_TYPING.resetToDefault();
-        HushgramPreferenceFragment.riskNoticeOffForTests = false;
+        Settings.SIGN_IN_NOTICE_HIDDEN.resetToDefault();
         Utils.awaitBackgroundTasksForTests();
     }
 
@@ -213,7 +213,7 @@ public class GhostTabLongPressTest {
     /** The row sits right after the picks row under Ghost mode, starts off, says what it does and is backed up. */
     @Test public void theRowSitsUnderGhostModeAndStartsOff() throws Exception {
         Settings.GHOST_TAB_TARGET.resetToDefault();
-        HushgramPreferenceFragment.riskNoticeOffForTests = true;
+        Settings.SIGN_IN_NOTICE_HIDDEN.save(true);
         RuntimeEnvironment.getApplication().getApplicationInfo().targetSdkVersion = 37;
         HushgramPreferenceFragment page = new HushgramPreferenceFragment();
         controller.get().getFragmentManager().beginTransaction().add(android.R.id.content, page).commitNow();
@@ -240,7 +240,7 @@ public class GhostTabLongPressTest {
 
     @Test public void withOneGhostPatchThereIsNoRowAndNothingToBackUp() throws Exception {
         PatchFamily.inBuildForTests = EnumSet.of(PatchFamily.HIDE_ADS, PatchFamily.TYPING);
-        HushgramPreferenceFragment.riskNoticeOffForTests = true;
+        Settings.SIGN_IN_NOTICE_HIDDEN.save(true);
         HushgramPreferenceFragment page = new HushgramPreferenceFragment();
         controller.get().getFragmentManager().beginTransaction().add(android.R.id.content, page).commitNow();
         Utils.awaitBackgroundTasksForTests();

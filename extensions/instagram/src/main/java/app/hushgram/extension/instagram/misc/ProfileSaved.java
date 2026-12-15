@@ -325,10 +325,8 @@ public final class ProfileSaved {
 
     /** Instagram's own link to the Saved screen. Its router only follows it when Instagram sent it. */
     static final String SAVED_LINK = "instagram://saved";
-    /** The screen the link leads to, from 457 on. */
-    static final String SAVED_HANDLER = "com.instagram.save.urlhandlers.saved.SavedUrlHandlerActivity";
-    /** The same screen through 456.1, before Instagram moved it. */
-    static final String OLD_SAVED_HANDLER = "com.instagram.urlhandlers.saved.SavedUrlHandlerActivity";
+    /** The screen the link leads to. */
+    static final String SAVED_HANDLER = "com.instagram.urlhandlers.saved.SavedUrlHandlerActivity";
     /** The bundle a link's screen reads, and the key in it naming the signed-in account. */
     static final String LINK_BUNDLE = "com.instagram.url.extra.BUNDLE";
     static final String SESSION_TOKEN = "IgSessionManager.SESSION_TOKEN_KEY";
@@ -339,38 +337,29 @@ public final class ProfileSaved {
      * can't be sent: Instagram's router follows it only when Instagram sent it, and drops one from anywhere
      * else without a word, HushGram included (453 and 454). So the screen is started by name, with the
      * account's session in the bundle the router would have given it. The language doesn't matter and no
-     * menu opens. The screen goes by its 457 name first, then by the one it had through 456.1. False
-     * when this build has neither screen or [activity] holds no session. Never throws.
+     * menu opens. False when this build has no such screen or [activity] holds no session. Never throws.
      */
     static boolean openSavedScreen(Activity activity) {
         try {
             String token = sessionToken(activity);
             if (token == null) return false;
-            for (String handler : new String[] {SAVED_HANDLER, OLD_SAVED_HANDLER}) {
-                Intent saved = savedIntent(activity.getPackageName(), handler, token);
-                // Intent.resolveActivity answers an explicit component without asking; the package manager checks it's there.
-                if (activity.getPackageManager().resolveActivity(saved, 0) == null) continue;
-                activity.startActivity(saved);
-                return true;
-            }
-            return false;
+            Intent saved = savedIntent(activity.getPackageName(), token);
+            // Intent.resolveActivity answers an explicit component without asking; the package manager checks it's there.
+            if (activity.getPackageManager().resolveActivity(saved, 0) == null) return false;
+            activity.startActivity(saved);
+            return true;
         } catch (Throwable failure) {
             HookStatus.threw(FamilyNames.SAVED_ON_PROFILE, "link", failure);
             return false;
         }
     }
 
-    /**
-     * What Instagram's router makes of its Saved link for the screen named [handler], for the account
-     * whose session is [token], marked as the bookmark's so the screen opens the tabbed Saved on All
-     * ({@link SavedHome}).
-     */
-    static Intent savedIntent(String pkg, String handler, String token) {
+    /** What Instagram's router makes of its Saved link, for the account whose session is [token]. */
+    static Intent savedIntent(String pkg, String token) {
         Bundle bundle = new Bundle();
         bundle.putString(SESSION_TOKEN, token);
-        SavedHome.markFromBookmark(bundle);
         return new Intent(Intent.ACTION_VIEW, Uri.parse(SAVED_LINK))
-                .setClassName(pkg, handler)
+                .setClassName(pkg, SAVED_HANDLER)
                 .putExtra(LINK_BUNDLE, bundle);
     }
 
@@ -381,49 +370,21 @@ public final class ProfileSaved {
      */
     @Nullable
     static String sessionToken(Activity activity) {
-        Object session = userSession(activity);
-        try {
-            return session == null ? null : token(session);
-        } catch (Throwable failure) {
-            HookStatus.threw(FamilyNames.SAVED_ON_PROFILE, "session", failure);
-            return null;
-        }
-    }
-
-    /**
-     * The UserSession of the account [activity] is signed in to, the one holding a token, or null. The shortcut chat
-     * hands it to Instagram's own call that opens a chat ({@link app.hushgram.extension.instagram.direct.ShortcutChat}).
-     */
-    @Nullable
-    public static Object userSession(Activity activity) {
         for (Class<?> type = activity.getClass(); type != null && type != Activity.class; type = type.getSuperclass()) {
             for (Field field : type.getDeclaredFields()) {
                 try {
                     if (Modifier.isStatic(field.getModifiers()) || !USER_SESSION.equals(field.getType().getName())) continue;
                     field.setAccessible(true);
                     Object session = field.get(activity);
-                    if (session != null && token(session) != null) return session;
+                    if (session == null) continue;
+                    Object token = session.getClass().getMethod("getToken").invoke(session);
+                    if (token instanceof String && !((String) token).isEmpty()) return (String) token;
                 } catch (Throwable failure) {
                     HookStatus.threw(FamilyNames.SAVED_ON_PROFILE, "session", failure);
                 }
             }
         }
         return null;
-    }
-
-    @Nullable
-    private static String token(Object session) throws ReflectiveOperationException {
-        Object token = session.getClass().getMethod("getToken").invoke(session);
-        return token instanceof String && !((String) token).isEmpty() ? (String) token : null;
-    }
-
-    /**
-     * Opens Instagram's Saved screen over [activity] for a tab's long press (discussion #988), as the
-     * bookmark on your profile does. False, with nothing opened, when this build has no Saved screen or
-     * [activity] holds no session, so the tab keeps its own action. Never throws.
-     */
-    public static boolean openFromTab(Activity activity) {
-        return activity != null && openSavedScreen(activity);
     }
 
     /**
@@ -564,11 +525,8 @@ public final class ProfileSaved {
         return trimmed.equalsIgnoreCase("Saved") || trimmed.equalsIgnoreCase(L10n.t("Saved"));
     }
 
-    /**
-     * The bookmark: an outline drawn here, so the app gets no resource, grey like Instagram's idle tabs, or
-     * the accent color with Icons in the accent color on.
-     */
-    static final class Icon extends Drawable {
+    /** The bookmark: an outline drawn here, so the app gets no resource, grey like Instagram's idle tabs. */
+    private static final class Icon extends Drawable {
         private final Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
         private final Path path = new Path();
         private final float density;
@@ -579,13 +537,7 @@ public final class ProfileSaved {
             paint.setStrokeJoin(Paint.Join.ROUND);
             paint.setStrokeCap(Paint.Cap.ROUND);
             int night = context.getResources().getConfiguration().uiMode & Configuration.UI_MODE_NIGHT_MASK;
-            // With Icons in the accent color on, the picked color at the same alpha, like the other tabs (#187).
-            paint.setColor(AccentTheme.barIcons(night == Configuration.UI_MODE_NIGHT_YES ? 0xb3ffffff : 0x99000000));
-        }
-
-        /** The color the outline is drawn in. */
-        int color() {
-            return paint.getColor();
+            paint.setColor(night == Configuration.UI_MODE_NIGHT_YES ? 0xb3ffffff : 0x99000000);
         }
 
         @Override public void draw(@NonNull Canvas canvas) {

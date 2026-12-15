@@ -12,14 +12,6 @@ import app.morphe.patcher.patch.BytecodePatchContext
 import app.morphe.patcher.patch.PatchException
 import app.morphe.patcher.util.proxy.mutableTypes.MutableMethod
 import app.morphe.patches.instagram.FixtureDex
-import app.morphe.patches.instagram.download.direct.DIRECT_SAVE_MENU
-import app.morphe.patches.instagram.download.direct.MESSAGE_MENU
-import app.morphe.patches.instagram.download.direct.OFFER_DIRECT_SAVE
-import app.morphe.patches.instagram.download.direct.SAVE_ACTION
-import app.morphe.patches.instagram.download.direct.SaveOffer
-import app.morphe.patches.instagram.download.direct.applyDirectSaveOffer
-import app.morphe.patches.instagram.download.direct.findDirectSaveOffer
-import app.morphe.patches.instagram.download.direct.findSaveFlag
 import app.morphe.patches.shared.compat.AppCompatibilities
 import com.android.tools.smali.dexlib2.AccessFlags
 import com.android.tools.smali.dexlib2.Opcode
@@ -27,13 +19,10 @@ import com.android.tools.smali.dexlib2.iface.ClassDef
 import com.android.tools.smali.dexlib2.iface.Method
 import com.android.tools.smali.dexlib2.iface.instruction.FiveRegisterInstruction
 import com.android.tools.smali.dexlib2.iface.instruction.Instruction
-import com.android.tools.smali.dexlib2.iface.instruction.NarrowLiteralInstruction
 import com.android.tools.smali.dexlib2.iface.instruction.OneRegisterInstruction
 import com.android.tools.smali.dexlib2.iface.instruction.ReferenceInstruction
 import com.android.tools.smali.dexlib2.iface.instruction.TwoRegisterInstruction
 import com.android.tools.smali.dexlib2.iface.reference.FieldReference
-import com.android.tools.smali.dexlib2.iface.reference.MethodReference
-import com.android.tools.smali.dexlib2.iface.reference.StringReference
 import com.android.tools.smali.dexlib2.iface.reference.TypeReference
 import com.android.tools.smali.dexlib2.immutable.ImmutableClassDef
 import com.android.tools.smali.dexlib2.immutable.ImmutableField
@@ -60,20 +49,15 @@ class DownloadVoiceMessagesHookTest {
             "$VOICE_MESSAGE->$VIEW_MODE_BRIDGE(Ljava/lang/Object;)Ljava/lang/String;")) {
             assertTrue("$method is not in the extension: $declared", method in declared)
         }
-        val menuDeclared = ExtensionDex.classDef(DIRECT_SAVE_MENU).methods
-            .filter { AccessFlags.PUBLIC.isSet(it.accessFlags) && AccessFlags.STATIC.isSet(it.accessFlags) }
-            .map { "${it.definingClass}->${it.name}(${it.parameterTypes.joinToString("")})${it.returnType}" }
-        assertTrue("$OFFER_DIRECT_SAVE is not in the extension: $menuDeclared", OFFER_DIRECT_SAVE in menuDeclared)
     }
 
     @Test
     fun theBuilderAsksTheExtensionWithTheAnswerAndTheMessage() {
         val context = context()
-        applyDirectSaveOffer(context.findDirectSaveOffer())
         context.applyVoiceMessages(context.findVoiceMessages())
 
         val code = context.method(BUILDER, "build").instructions()
-        val at = code.indexOfFirst { it.referenceText() == OFFER_DIRECT_SAVE }
+        val at = code.indexOfFirst { it.referenceText() == OFFER_VOICE }
         val ask = code[at - 2] as FiveRegisterInstruction
         val answer = (code[at - 1] as OneRegisterInstruction).registerA
         val offer = code[at] as FiveRegisterInstruction
@@ -83,7 +67,7 @@ class DownloadVoiceMessagesHookTest {
         assertEquals(Opcode.MOVE_RESULT, code[at + 1].opcode)
         assertEquals("then Instagram's own check", Opcode.IF_EQZ, code[at + 2].opcode)
         assertEquals(answer, (code[at + 2] as OneRegisterInstruction).registerA)
-        assertEquals("once", 1, code.count { it.referenceText() == OFFER_DIRECT_SAVE })
+        assertEquals("once", 1, code.count { it.referenceText() == OFFER_VOICE })
     }
 
     @Test
@@ -126,114 +110,6 @@ class DownloadVoiceMessagesHookTest {
     }
 
     /**
-     * 456's player has the media read itself as the audio model, handed a schema name and a type
-     * id, then checks the answer before the second step. The bridge loads the same two constants.
-     */
-    @Test
-    fun aMediaReadingItselfAsTheModelIsReadTheSameWay() {
-        val context = context(player = player(tree = true))
-        val found = context.findVoiceMessages()
-        assertEquals("the schema", "itas-android", found.reads.tree!!.schema)
-        assertEquals("the type id", 0x1ce524e1, found.reads.tree!!.type)
-        context.applyVoiceMessages(found)
-
-        val audio = context.method(VOICE_MESSAGE, AUDIO_BRIDGE).instructions()
-        assertEquals(
-            listOf(
-                "$MESSAGE->voice:$VOICE", "$VOICE->media:$FEED_MEDIA", "$FEED_MEDIA->tree(Ljava/lang/String;I)$TREE",
-                "$VOICE_MEDIA->of($TREE)$VOICE_MEDIA", "$VOICE_MEDIA->source:$SOURCE", "$SOURCE->url()Ljava/lang/String;",
-            ),
-            audio.filter { it.opcode in READS }.map { it.referenceText() },
-        )
-        val read = audio.indexOfFirst { it.referenceText() == "$FEED_MEDIA->tree(Ljava/lang/String;I)$TREE" }
-        val (media, schema, type) = (audio[read] as FiveRegisterInstruction).let { listOf(it.registerC, it.registerD, it.registerE) }
-        assertEquals("the schema's load", "itas-android", (audio.last { audio.indexOf(it) < read && (it as? OneRegisterInstruction)?.registerA == schema }.reference() as StringReference).string)
-        assertEquals("the type's load", 0x1ce524e1, (audio.last { audio.indexOf(it) < read && (it as? OneRegisterInstruction)?.registerA == type } as NarrowLiteralInstruction).narrowLiteral)
-        assertEquals("the media's register", (audio[read - 3] as OneRegisterInstruction).registerA, media)
-    }
-
-    @Test
-    fun aModelReadWithoutItsSchemaFailsThePatch() = refuses("doesn't load the schema") {
-        context(player = player(tree = true, schema = false)).findVoiceMessages()
-    }
-
-    /**
-     * 458's player hands the media's read the type id first, and hands the second step the answer
-     * inside a new object. The bridge makes the same read and the same object.
-     */
-    @Test
-    fun aModelHandedOnInsideANewObjectIsReadTheSameWay() {
-        val context = context(player = player(tree = true, wrapped = true))
-        val found = context.findVoiceMessages()
-        assertEquals("the schema", "itas-android", found.reads.tree!!.schema)
-        assertEquals("the type id", 0x1ce524e1, found.reads.tree!!.type)
-        context.applyVoiceMessages(found)
-
-        val audio = context.method(VOICE_MESSAGE, AUDIO_BRIDGE).instructions()
-        assertEquals(
-            listOf(
-                "$MESSAGE->voice:$VOICE", "$VOICE->media:$FEED_MEDIA", "$FEED_MEDIA->tree(ILjava/lang/String;)$TREE",
-                "$VOICE_MEDIA->of($WRAP)$VOICE_MEDIA", "$VOICE_MEDIA->source:$SOURCE", "$SOURCE->url()Ljava/lang/String;",
-            ),
-            audio.filter { it.opcode in READS }.map { it.referenceText() },
-        )
-        val read = audio.indexOfFirst { it.referenceText() == "$FEED_MEDIA->tree(ILjava/lang/String;)$TREE" }
-        val (type, schema) = (audio[read] as FiveRegisterInstruction).let { listOf(it.registerD, it.registerE) }
-        assertEquals("the schema's load", "itas-android", (audio.last { audio.indexOf(it) < read && (it as? OneRegisterInstruction)?.registerA == schema }.reference() as StringReference).string)
-        assertEquals("the type's load", 0x1ce524e1, (audio.last { audio.indexOf(it) < read && (it as? OneRegisterInstruction)?.registerA == type } as NarrowLiteralInstruction).narrowLiteral)
-        val made = audio.indexOfFirst { it.opcode == Opcode.NEW_INSTANCE }
-        assertEquals("the object made", WRAP, (audio[made].reference() as TypeReference).type)
-        assertEquals("$WRAP-><init>($TREE)V", audio[made + 1].referenceText())
-        val init = audio[made + 1] as FiveRegisterInstruction
-        assertEquals("the object it fills", (audio[made] as OneRegisterInstruction).registerA, init.registerC)
-        assertEquals("the object is handed the model", (audio[read + 1] as OneRegisterInstruction).registerA, init.registerD)
-        assertEquals("$VOICE_MEDIA->of($WRAP)$VOICE_MEDIA", audio[made + 2].referenceText())
-        assertEquals("the second step is handed the object", init.registerC, (audio[made + 2] as FiveRegisterInstruction).registerC)
-    }
-
-    @Test
-    fun anObjectMadeSomewhereElseFailsThePatch() = refuses("without making that object right before") {
-        context(player = player(tree = true, wrapped = true, madeBefore = false)).findVoiceMessages()
-    }
-
-    /**
-     * x86_64's 386214575 hands the media and the type id to a static helper, which loads the schema,
-     * makes the same read and throws on a null answer. The bridge makes the media's read itself, with
-     * the helper's schema and the player's type id, so a null answer reads as no address.
-     */
-    @Test
-    fun aModelReadThroughAHelperIsReadTheSameWay() {
-        val context = context(player = player(helper = true), extra = listOf(modelHelper()))
-        val found = context.findVoiceMessages()
-        assertEquals("the schema", "itas-android", found.reads.tree!!.schema)
-        assertEquals("the type id", 0x1ce524e1, found.reads.tree!!.type)
-        context.applyVoiceMessages(found)
-
-        val audio = context.method(VOICE_MESSAGE, AUDIO_BRIDGE).instructions()
-        assertEquals(
-            listOf(
-                "$MESSAGE->voice:$VOICE", "$VOICE->media:$FEED_MEDIA", "$FEED_MEDIA->tree(Ljava/lang/String;I)$TREE",
-                "$VOICE_MEDIA->of($TREE)$VOICE_MEDIA", "$VOICE_MEDIA->source:$SOURCE", "$SOURCE->url()Ljava/lang/String;",
-            ),
-            audio.filter { it.opcode in READS }.map { it.referenceText() },
-        )
-        val read = audio.indexOfFirst { it.referenceText() == "$FEED_MEDIA->tree(Ljava/lang/String;I)$TREE" }
-        val (schema, type) = (audio[read] as FiveRegisterInstruction).let { listOf(it.registerD, it.registerE) }
-        assertEquals("the schema's load", "itas-android", (audio.last { audio.indexOf(it) < read && (it as? OneRegisterInstruction)?.registerA == schema }.reference() as StringReference).string)
-        assertEquals("the type's load", 0x1ce524e1, (audio.last { audio.indexOf(it) < read && (it as? OneRegisterInstruction)?.registerA == type } as NarrowLiteralInstruction).narrowLiteral)
-    }
-
-    @Test
-    fun aHelperWithoutTheSchemaFailsThePatch() = refuses("doesn't load the schema") {
-        context(player = player(helper = true), extra = listOf(modelHelper(schema = false))).findVoiceMessages()
-    }
-
-    @Test
-    fun aHelperReadingTheModelTwiceFailsThePatch() = refuses("reads the media's audio model 2 times") {
-        context(player = player(helper = true), extra = listOf(modelHelper(twice = true))).findVoiceMessages()
-    }
-
-    /**
      * The x86_64 build 385611440 looks the message up through a static copy of the lookup taking
      * one more argument, copied into place between loading the name and the call.
      */
@@ -263,17 +139,17 @@ class DownloadVoiceMessagesHookTest {
 
     @Test
     fun aFlagStoredFromSomethingElseFailsThePatch() = refuses("doesn't store the flag straight from a parameter") {
-        context(model = model(computed = true)).findDirectSaveOffer()
+        context(model = model(computed = true)).findVoiceMessages()
     }
 
     @Test
     fun aBuilderWhoseNoGoesElsewhereFailsThePatch() = refuses("expected one place the model's builder asks") {
-        context(builder = builder(noSetsZero = false)).findDirectSaveOffer()
+        context(builder = builder(noSetsZero = false)).findVoiceMessages()
     }
 
     @Test
     fun aJumpToTheBuildersCheckFailsThePatch() = refuses("something jumps to the builder's check") {
-        context(builder = builder(jumpToCheck = true)).findDirectSaveOffer()
+        context(builder = builder(jumpToCheck = true)).findVoiceMessages()
     }
 
     @Test
@@ -307,16 +183,16 @@ class DownloadVoiceMessagesHookTest {
         var checked = 0
         for (version in versions) {
             for (bundle in Fixtures.files { it.extension == "apks" && it.name.contains("-$version-") }) {
-                val (context, offer, found) = offersSaveIn(bundle, bundle.name)
-                val builder = context.mutableClassDefBy(offer.method.definingClass).methods.single {
-                    it.name == offer.method.name && it.parameterTypes == offer.method.parameterTypes
+                val (context, found) = offersSaveIn(bundle, bundle.name)
+                val builder = context.mutableClassDefBy(found.offer.method.definingClass).methods.single {
+                    it.name == found.offer.method.name && it.parameterTypes == found.offer.method.parameterTypes
                 }
                 val saver = context.mutableClassDefBy(found.saver.method.definingClass).methods.single {
                     it.name == found.saver.method.name && it.parameterTypes == found.saver.method.parameterTypes
                 }
-                if (bundle.name == "instagram-459.0.0.47.68-386513489.apks") {
-                    // Where it lands on 458's declared build, read off the dex by hand.
-                    val at = builder.instructions().indexOfFirst { it.referenceText() == OFFER_DIRECT_SAVE }
+                if (bundle.name == "instagram-454.0.0.54.77-386014758.apks") {
+                    // Where it lands on 454's declared build, read off the dex by hand.
+                    val at = builder.instructions().indexOfFirst { it.referenceText() == OFFER_VOICE }
                     assertEquals(
                         DECLARED_SITES,
                         listOf(
@@ -334,9 +210,8 @@ class DownloadVoiceMessagesHookTest {
     }
 
     /** Finds and applies everything in [bundle], checks the hooks went in, and hands back the context and what it found. */
-    private fun offersSaveIn(bundle: java.io.File, label: String): Triple<BytecodePatchContext, SaveOffer, VoiceMessages> {
-        val FEED_MEDIA = FixtureDex.models(bundle).media
-        val holding = listOf(MESSAGE_MENU, SAVE_ACTION, AUDIO_SOURCE, VIEW_MODE_KEY, SAVER_CHECK)
+    private fun offersSaveIn(bundle: java.io.File, label: String): Pair<BytecodePatchContext, VoiceMessages> {
+        val holding = listOf(MESSAGE_MENU, SAVE_ACTION, AUDIO_SOURCE, VIEW_MODE_KEY, MEDIA_SAVER)
             .flatMap { FixtureDex.classesHolding(bundle, it) }.distinctBy { it.type }
         // The menu's action singletons too: on 451's 385713073 its Save action asks a string pool
         // for its name, so it holds no SaveMedia of its own.
@@ -345,30 +220,23 @@ class DownloadVoiceMessagesHookTest {
             .filter { type -> holding.none { it.type == type } }.toSet()
         val held = FixtureDex.withStringPools(bundle, holding + FixtureDex.classes(bundle, actions).values).distinctBy { it.type }
         val extension = ExtensionDex.classDef(VOICE_MESSAGE)
-        val menuExtension = ExtensionDex.classDef(DIRECT_SAVE_MENU)
-        val (_, flag) = PatchContexts.of(held + extension + menuExtension).findSaveFlag()
+        val (_, flag) = PatchContexts.of(held + extension).findSaveFlag()
         val model = flag.definingClass
         val builders = FixtureDex.methodsWhere(bundle, { dex -> dex.typeSection.any { it == model } }) { method ->
             method.instructions().any { it.opcode == Opcode.NEW_INSTANCE && (it.reference() as TypeReference).type == model }
         }.map { it.definingClass }
-        val entryTypes = held.filter { it.methods.any { method -> method.loads(SAVER_CHECK) } }
+        val entryTypes = held.filter { it.methods.any { method -> method.loads(MEDIA_SAVER) } }
             .flatMap { it.methods }.flatMap { it.parameterTypes.map(Any::toString) }.filter { it.startsWith("L") }
-        // x86_64's 386214575 reads the media's audio model in a static helper the player hands the media.
-        val helpers = held.flatMap { it.methods }.filter { it.loads(AUDIO_SOURCE) }.flatMap { it.instructions() }
-            .filter { it.opcode == Opcode.INVOKE_STATIC }.mapNotNull { it.reference() as? MethodReference }
-            .filter { it.parameterTypes.firstOrNull()?.toString() == FEED_MEDIA }.map { it.definingClass }
-        val extra = FixtureDex.classes(bundle, (builders + entryTypes + model + helpers).toSet()).values
-        val context = PatchContexts.of((held + extra).distinctBy { it.type } + extension + menuExtension)
+        val extra = FixtureDex.classes(bundle, (builders + entryTypes + model).toSet()).values
+        val context = PatchContexts.of((held + extra).distinctBy { it.type } + extension)
 
-        val offer = context.findDirectSaveOffer()
-        applyDirectSaveOffer(offer)
         val found = context.findVoiceMessages()
         context.applyVoiceMessages(found)
 
-        val builder = context.mutableClassDefBy(offer.method.definingClass).methods.single {
-            it.name == offer.method.name && it.parameterTypes == offer.method.parameterTypes
+        val builder = context.mutableClassDefBy(found.offer.method.definingClass).methods.single {
+            it.name == found.offer.method.name && it.parameterTypes == found.offer.method.parameterTypes
         }
-        assertEquals("$label: one offer", 1, builder.instructions().count { it.referenceText() == OFFER_DIRECT_SAVE })
+        assertEquals("$label: one offer", 1, builder.instructions().count { it.referenceText() == OFFER_VOICE })
         val saver = context.mutableClassDefBy(found.saver.method.definingClass).methods.single {
             it.name == found.saver.method.name && it.parameterTypes == found.saver.method.parameterTypes
         }
@@ -377,7 +245,7 @@ class DownloadVoiceMessagesHookTest {
             assertTrue("$label: $bridge reads the message",
                 context.method(VOICE_MESSAGE, bridge).instructions().any { it.opcode == Opcode.CHECK_CAST })
         }
-        return Triple(context, offer, found)
+        return context to found
     }
 
     private fun refuses(reason: String, patch: () -> Unit) {
@@ -397,21 +265,19 @@ class DownloadVoiceMessagesHookTest {
 
     private companion object {
         /**
-         * On 458.0.0.58.163's 386421780: the builder and the ask before the offer, the saver's entry and its
+         * On 454.0.0.54.77's 386014758: the builder and the ask before the offer, the saver's entry and its
          * first two reads, then the audio bridge's reads and the view mode bridge's. The builder is the
-         * merged lambda 09Ht's invoke, asking 0LmH.AQU about the message 06qK. The saver's entry
-         * is 0jpS.A03, whose request 0Eqp holds the message. The audio reads are 03nY's media (458
-         * renamed Media to 05uN), the media's own AH1 tree read with the type id and "itas-android" as
-         * the player 0T7d.Gp0 makes it, 06kH.A01 to its audio 06lE through the new object 0V6H, then
-         * 06lE.A09 and its B7u. The view mode stays in 03nY.A0D.
+         * static 0AHU.A0F, asking 0KaE.AZl about the message 03nI. The audio reads are the player GxB's
+         * own at 3755 and 3761 to 3765: 05s8's media, 0a5d.A00 and 06nc.A02 to its audio 00ru, then
+         * 00ru.A08 and its BWx.
          */
         val DECLARED_SITES = listOf(
-            "LX/09Ht;->invoke", "LX/0LmH;->AQU(Lcom/instagram/common/session/UserSession;LX/06qK;)Z",
-            "LX/0jpS;->A03", "LX/0Eqp;->A00:LX/06qK;", "LX/0jpS;->A00:Landroid/app/Activity;",
-            "LX/06qK;->A0L:LX/03nY;", "LX/03nY;->A02:LX/05uN;",
-            "LX/05uN;->AH1(ILjava/lang/String;)Lcom/facebook/graphql/modelutil/GraphQLData;", "LX/06kH;->A01(LX/0V6H;)LX/06lE;",
-            "LX/06lE;->A09:LX/036M;", "LX/036M;->B7u()Ljava/lang/String;",
-            "LX/06qK;->A0L:LX/03nY;", "LX/03nY;->A0D:Ljava/lang/String;",
+            "LX/0AHU;->A0F", "LX/0KaE;->AZl(Lcom/instagram/common/session/UserSession;LX/03nI;)Z",
+            "LX/0OHC;->A03", "LX/0L4y;->A00:LX/03nI;", "LX/0OHC;->A00:Landroid/app/Activity;",
+            "LX/03nI;->A0L:LX/05s8;", "LX/05s8;->A02:Lcom/instagram/feed/media/Media;",
+            "LX/0a5d;->A00(Lcom/instagram/feed/media/Media;)LX/0T1Y;", "LX/06nc;->A02(LX/0T1Y;)LX/00ru;",
+            "LX/00ru;->A08:LX/09Ij;", "LX/09Ij;->BWx()Ljava/lang/String;",
+            "LX/03nI;->A0L:LX/05s8;", "LX/05s8;->A0D:Ljava/lang/String;",
         )
 
         const val MENU = "Lfixture/ThreadFragment;"
@@ -426,8 +292,6 @@ class DownloadVoiceMessagesHookTest {
         const val VOICE_MEDIA = "Lfixture/VoiceMedia;"
         const val SOURCE = "Lfixture/AudioSource;"
         const val TREE = "Lfixture/AudioTree;"
-        const val WRAP = "Lfixture/AudioTreeHolder;"
-        const val MODEL_HELPER = "Lfixture/ModelHelper;"
         const val FEED_MEDIA = "Lcom/instagram/feed/media/Media;"
         const val PARSER = "Lfixture/VoiceParser;"
         const val JSON = "Lfixture/Json;"
@@ -446,8 +310,7 @@ class DownloadVoiceMessagesHookTest {
             player: ClassDef = player(),
             parser: ClassDef = parser(),
             saver: ClassDef = saver(),
-            extra: List<ClassDef> = emptyList(),
-        ) = PatchContexts.of(listOf(menu, action(ACTION), action(OTHER_ACTION), model, builder, player, parser, saver, request(), ExtensionDex.classDef(VOICE_MESSAGE), ExtensionDex.classDef(DIRECT_SAVE_MENU)) + extra)
+        ) = PatchContexts.of(listOf(menu, action(ACTION), action(OTHER_ACTION), model, builder, player, parser, saver, request(), ExtensionDex.classDef(VOICE_MESSAGE)))
 
         /** 438's lookup, called right after the name is loaded into v1. */
         const val DIRECT_LOOKUP = "invoke-virtual { v2, v1 }, Lfixture/Cache;->find(Ljava/lang/String;)$MESSAGE"
@@ -541,41 +404,7 @@ class DownloadVoiceMessagesHookTest {
          * a pending clip's path first, otherwise the voice media's media turned into its audio, both
          * paths meeting at the read of the audio's source.
          */
-        fun player(
-            address: String = "Ljava/lang/String;",
-            tree: Boolean = false,
-            schema: Boolean = true,
-            helper: Boolean = false,
-            wrapped: Boolean = false,
-            madeBefore: Boolean = true,
-        ): ClassDef {
-            val make = "new-instance v1, $WRAP"
-            val toTree = when {
-                helper -> listOf(
-                    "const v2, 0x1ce524e1",
-                    "const/4 v3, 0x0",
-                    "invoke-static { v0, v2, v3 }, $MODEL_HELPER->read(${FEED_MEDIA}II)$TREE",
-                ).joinToString("\n")
-                !tree -> "invoke-static { v0 }, $TREE->of($FEED_MEDIA)$TREE"
-                // 458's A00 on 386421780: the schema, the type id, then the read taking the type id first.
-                wrapped -> listOfNotNull(
-                    make.takeIf { !madeBefore },
-                    "const-string v3, \"itas-android\"",
-                    "const v2, 0x1ce524e1",
-                    "invoke-virtual { v0, v2, v3 }, $FEED_MEDIA->tree(ILjava/lang/String;)$TREE",
-                ).joinToString("\n")
-                else -> listOfNotNull(
-                    "const v2, 0x1ce524e1",
-                    "const-string v3, \"itas-android\"".takeIf { schema },
-                    "invoke-virtual { v0, v3, v2 }, $FEED_MEDIA->tree(Ljava/lang/String;I)$TREE",
-                ).joinToString("\n")
-            }
-            val check = if (tree && !wrapped) "invoke-static { v0, v2 }, Lfixture/Checks;->notNull(Ljava/lang/Object;I)V" else ""
-            val toAudio = if (!wrapped) "invoke-static { v0 }, $VOICE_MEDIA->of($TREE)$VOICE_MEDIA" else listOfNotNull(
-                make.takeIf { madeBefore },
-                "invoke-direct { v1, v0 }, $WRAP-><init>($TREE)V",
-                "invoke-static { v1 }, $VOICE_MEDIA->of($WRAP)$VOICE_MEDIA",
-            ).joinToString("\n")
+        fun player(address: String = "Ljava/lang/String;"): ClassDef {
             val body = """
                 const-string v0, "$AUDIO_SOURCE"
                 invoke-static { v0 }, Lfixture/Trace;->step(Ljava/lang/String;)V
@@ -597,36 +426,15 @@ class DownloadVoiceMessagesHookTest {
                 :media
                 iget-object v0, v1, $VOICE->media:$FEED_MEDIA
                 if-eqz v0, :none
-                $toTree
+                invoke-static { v0 }, $TREE->of($FEED_MEDIA)$TREE
                 move-result-object v0
-                $check
-                $toAudio
+                invoke-static { v0 }, $VOICE_MEDIA->of($TREE)$VOICE_MEDIA
                 move-result-object v0
                 goto :read
             """
             return ImmutableClassDef(
                 PLAYER, PUBLIC_FINAL, "Ljava/lang/Object;", null, null, null, null,
-                listOf(method(PLAYER, "link", listOf(MESSAGE), if (tree || helper) 6 else 4, body, PUBLIC_FINAL, "Ljava/lang/String;")),
-            )
-        }
-
-        /**
-         * Shaped like x86_64 386214575's LX/0066;->A0R: loads the schema, has the media read itself
-         * as the model with the type id it was handed, and throws on a null answer.
-         */
-        fun modelHelper(schema: Boolean = true, twice: Boolean = false): ClassDef {
-            val read = "invoke-virtual { p0, v0, p1 }, $FEED_MEDIA->tree(Ljava/lang/String;I)$TREE"
-            val body = listOfNotNull(
-                "const-string v0, \"itas-android\"".takeIf { schema },
-                read.takeIf { twice },
-                read,
-                "move-result-object v0",
-                "invoke-static { v0, p2 }, Lfixture/Checks;->notNull(Ljava/lang/Object;I)V",
-                "return-object v0",
-            ).joinToString("\n")
-            return ImmutableClassDef(
-                MODEL_HELPER, PUBLIC_FINAL, "Ljava/lang/Object;", null, null, null, null,
-                listOf(method(MODEL_HELPER, "read", listOf(FEED_MEDIA, "I", "I"), 4, body, PUBLIC_STATIC, TREE)),
+                listOf(method(PLAYER, "link", listOf(MESSAGE), 4, body, PUBLIC_FINAL, "Ljava/lang/String;")),
             )
         }
 

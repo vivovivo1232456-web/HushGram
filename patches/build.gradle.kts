@@ -121,10 +121,7 @@ fun pinBundleTimestamp(bundle: File, epochSeconds: Long, buildIdentity: String) 
         for (name in names) {
             val bytes = contents.getValue(name)
             val entry = ZipEntry(name)
-            // Every entry takes the manifest's time. Gradle writes the jar's entries at one fixed
-            // time, but the patches plugin (2.2.0 and later) adds META-INF/morphe/patch-classes to
-            // the finished jar stamped with the clock, which would keep the build time in the bundle.
-            entry.time = times.getValue(manifestName)
+            entry.time = times.getValue(name)
             entry.method = methods.getValue(name)
             if (entry.method == ZipEntry.STORED) {
                 entry.size = bytes.size.toLong()
@@ -536,10 +533,8 @@ abstract class WriteReleaseSbom : DefaultTask() {
 
         // Written by the plugin itself: the manifest by the jar task, which leaves every library's
         // own out, and classes.dex by buildAndroid. Every library jar has a manifest too, so a
-        // library would otherwise count as carried on the strength of a file that isn't its. The
-        // plugin (2.2.0 and later) also writes META-INF/morphe/patch-classes, the index of patch
-        // classes the patcher loads.
-        val generated = setOf("META-INF/MANIFEST.MF", "classes.dex", "META-INF/morphe/patch-classes")
+        // library would otherwise count as carried on the strength of a file that isn't its.
+        val generated = setOf("META-INF/MANIFEST.MF", "classes.dex")
         val own = ownOutput.files.filter { it.isDirectory }.flatMap { root ->
             root.walkTopDown().filter { it.isFile }.map { it.relativeTo(root).invariantSeparatorsPath }.toList()
         }.toSet()
@@ -1044,13 +1039,6 @@ val patchAreaTasks = patchTestAreas.map { area ->
         include("app/morphe/patches/instagram/$area/*Test.class", "app/morphe/patches/instagram/$area/**/*Test.class")
         reports.junitXml.outputLocation.set(layout.buildDirectory.dir("test-results/test/$area"))
         binaryResultsDirectory.set(layout.buildDirectory.dir("test-binary-results/$area"))
-        // A patcher Fingerprint is a static object that keeps its last match, and the match keeps the
-        // method it found and the dex it came from. Every class that patches a fixture build leaves
-        // its fingerprints holding that build, so one JVM for a whole area grows until it runs out
-        // of heap (the 0.0.22 release gate's direct area, 56 classes, failed 20 cases that way, and
-        // still 3 with a fork every 20, while NativePreviewChatsTest passes on its own). A fresh JVM
-        // every 10 classes lets those builds go.
-        forkEvery = 10L
         inputs.property("sourceTopology", "$areaMainTopology\n$areaTestTopology")
         val selectedPatterns = providers.provider {
             (tasks.named<Test>("test").get().filter as DefaultTestFilter).commandLineIncludePatterns.toList()
@@ -1095,9 +1083,7 @@ tasks {
     // The README tests read the README and the patch list, both outside this module. Declare
     // those inputs so Gradle reruns them when either changes.
     test {
-        // Area partitions run after the core tests, and still run when a core test fails, so
-        // one failing area never hides a core failure (and the other way round).
-        finalizedBy(patchAreaTasks)
+        dependsOn(patchAreaTasks)
         exclude(patchCoreTestExcludes)
         reports.junitXml.outputLocation.set(layout.buildDirectory.dir("test-results/test/core"))
         binaryResultsDirectory.set(layout.buildDirectory.dir("test-binary-results/core"))
@@ -1285,12 +1271,13 @@ tasks {
     register<JavaExec>("generatePatchesList") {
         description = "Build patch with patch list"
 
-        // jar, not build. build runs check, which runs test, and the patch tests read the
-        // checked-in patches-list.json, so a list behind the Kotlin sources could fail them
-        // before the task that regenerates it ran, and the only ways through were -x test or
-        // editing the generated JSON by hand. The generator reads
-        // build/libs/patches-<version>.mpp, which jar produces; the tests and verifyBundle are
-        // still the gate afterwards, which is the order that can actually pass.
+        // jar, not build. build runs check, which runs test, and ReadmePatchNamesTest asserts
+        // that the checked-in patches-list.json names exactly the patches the Kotlin sources
+        // declare. Adding or renaming a patch therefore failed the test before the task that
+        // regenerates the list could run, and the only ways through were -x test or editing the
+        // generated JSON by hand. The generator reads build/libs/patches-<version>.mpp, which
+        // jar produces; the test and verifyBundle are still the gate afterwards, which is the
+        // order that can actually pass.
         dependsOn(jar)
 
         classpath = sourceSets["main"].runtimeClasspath

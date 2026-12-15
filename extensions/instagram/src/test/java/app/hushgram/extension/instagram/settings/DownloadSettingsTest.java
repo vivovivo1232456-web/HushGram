@@ -45,7 +45,6 @@ import app.hushgram.extension.shared.L10n;
 import app.hushgram.extension.shared.SettingsContextRule;
 import app.hushgram.extension.shared.Utils;
 import app.hushgram.extension.shared.settings.PauseForTests;
-import app.hushgram.extension.shared.settings.Setting;
 
 import org.junit.After;
 import org.junit.Rule;
@@ -81,45 +80,35 @@ public class DownloadSettingsTest {
         Settings.SAVE_FOLDER.resetToDefault();
         Settings.DOWNLOAD_QUALITY.resetToDefault();
         Settings.FILENAME_TEMPLATE.resetToDefault();
-        Settings.COMMENT_SAVE_FOLDER.resetToDefault();
         Settings.SAVE_FOLDER_PER_ACCOUNT.resetToDefault();
         Settings.SAVE_NAME_BY_POST.resetToDefault();
-        Settings.SAVE_POST_DATE.resetToDefault();
         Settings.SEND_DOWNLOADS_TO_APP.resetToDefault();
         Settings.OPEN_IN_PLAYER.resetToDefault();
         Settings.POST_DETAILS.resetToDefault();
         Settings.DOWNLOAD_REELS.resetToDefault();
         Settings.DOWNLOAD_REEL_COVER.resetToDefault();
         Settings.DOWNLOAD_REEL_AUDIO.resetToDefault();
-        Settings.DOWNLOAD_REEL_SONG.resetToDefault();
         Settings.DOWNLOAD_VIDEOS.resetToDefault();
         Settings.DOWNLOAD_FEED_COVER.resetToDefault();
         Settings.DOWNLOAD_PHOTOS.resetToDefault();
-        Settings.SAVE_PHOTOS_AT_FULL_SIZE.resetToDefault();
         Settings.DOWNLOAD_CHOOSE_PAGES.resetToDefault();
         Settings.FEED_DOWNLOAD_BUTTON.resetToDefault();
         Settings.FEED_DOWNLOAD_ALL_PAGES.resetToDefault();
         Settings.REEL_DOWNLOAD_BUTTON_ASKS.resetToDefault();
         Settings.REEL_DOWNLOAD_BUTTON.resetToDefault();
         Settings.REEL_NOT_INTERESTED_BUTTON.resetToDefault();
-        Settings.REEL_INTERESTED_BUTTON.resetToDefault();
-        Settings.REEL_DONT_SUGGEST.resetToDefault();
-        PatchFamily.reelDontSuggestForTests = null;
         Settings.REEL_BLOCK_BUTTON.resetToDefault();
         Settings.HIDE_SOUND_REELS.resetToDefault();
-        Settings.HIDE_SOUND_HOME.resetToDefault();
         Settings.TEXT_BUTTON_ON_REELS.resetToDefault();
         Settings.SPEED_BUTTON_ON_REELS.resetToDefault();
         Settings.FULL_SCREEN_BUTTON_ON_REELS.resetToDefault();
         Settings.MUTE_BUTTON_ON_REELS.resetToDefault();
         Settings.MUTE_BUTTON_IN_CLEAR_MODE.resetToDefault();
-        Settings.PLAY_PAUSE_BUTTON_ON_REELS.resetToDefault();
         Settings.HIDDEN_SOUNDS.resetToDefault();
         Settings.HOLD_TO_DOWNLOAD.resetToDefault();
         Settings.HOLD_FINGERS.resetToDefault();
         Settings.HOLD_TIME.resetToDefault();
         Settings.DOWNLOAD_SKIP_SAVED.resetToDefault();
-        Settings.DOWNLOAD_BUTTON_TICK.resetToDefault();
         DownloadHistory.clear(RuntimeEnvironment.getApplication());
         SavesForTests.forgetHistoryForTests();
     }
@@ -139,7 +128,6 @@ public class DownloadSettingsTest {
             assertTrue("the reel button isn't under Downloads", row instanceof SwitchPreference);
             assertEquals("Download button on reels", String.valueOf(row.getTitle()));
             assertTrue(String.valueOf(row.getSummary()).contains("Needs Download on reels"));
-            assertTrue("it says a press and hold asks (#792)", String.valueOf(row.getSummary()).contains("Press and hold it"));
             assertFalse("it starts off", ((SwitchPreference) row).isChecked());
             assertTrue(row.isEnabled());
             ((SwitchPreference) page.findPreference(Settings.DOWNLOAD_REELS.key)).setChecked(false);
@@ -206,79 +194,8 @@ public class DownloadSettingsTest {
     }
 
     /**
-     * Interested button on reels (#1002) sits right after the Not interested one under Reels. It starts
-     * off, has its own switch and goes in a settings file. A build without the reel download has none.
-     */
-    @Test
-    public void theInterestedButtonSitsAfterNotInterestedWithItsOwnSwitch() {
-        PatchFamily.inBuildForTests = EnumSet.of(PatchFamily.REEL_DOWNLOAD);
-        try (ActivityController<Activity> controller = Robolectric.buildActivity(Activity.class).setup()) {
-            HushgramPreferenceFragment page = pageIn(controller);
-            PreferenceGroup reels = section(page.getPreferenceScreen(), "Reels");
-            Preference row = reels.findPreference(Settings.REEL_INTERESTED_BUTTON.key);
-            assertTrue("the Interested button isn't under Reels", row instanceof SwitchPreference);
-            assertEquals("Interested button on reels", String.valueOf(row.getTitle()));
-            assertTrue(String.valueOf(row.getSummary()).contains("Interested in its menu"));
-            assertFalse("it starts off", ((SwitchPreference) row).isChecked());
-            assertFalse(Settings.REEL_INTERESTED_BUTTON.defaultValue);
-            assertTrue("it has its own switch", Settings.REEL_INTERESTED_BUTTON.getParentSettings().isEmpty());
-            List<Preference> rows = rowsOf(page);
-            assertEquals(indexOfKey(rows, Settings.REEL_NOT_INTERESTED_BUTTON.key) + 1, indexOfKey(rows, Settings.REEL_INTERESTED_BUTTON.key));
-            ((SwitchPreference) page.findPreference(Settings.DOWNLOAD_REELS.key)).setChecked(false);
-            ShadowLooper.idleMainLooper();
-            assertTrue("it doesn't wait for Download on reels", row.isEnabled());
-            assertTrue(ConfigurationBackup.eligible().containsKey(Settings.REEL_INTERESTED_BUTTON.key));
-        }
-        PatchFamily.inBuildForTests = EnumSet.of(PatchFamily.VIDEO_DOWNLOAD);
-        try (ActivityController<Activity> controller = Robolectric.buildActivity(Activity.class).setup()) {
-            assertEquals(-1, indexOfKey(rowsOf(pageIn(controller)), Settings.REEL_INTERESTED_BUTTON.key));
-            assertFalse(ConfigurationBackup.eligible().containsKey(Settings.REEL_INTERESTED_BUTTON.key));
-        }
-    }
-
-    /**
-     * Don't suggest in the reel menu (#1077) sits right after Whole reel in the reel menu under Reels.
-     * It starts off, has its own switch and goes in a settings file. A build whose sheet after Not
-     * interested moved, or without the reel download, has none.
-     */
-    @Test
-    public void dontSuggestSitsAfterWholeReelWithItsOwnSwitch() {
-        PatchFamily.inBuildForTests = EnumSet.of(PatchFamily.REEL_DOWNLOAD);
-        try (ActivityController<Activity> controller = Robolectric.buildActivity(Activity.class).setup()) {
-            HushgramPreferenceFragment page = pageIn(controller);
-            PreferenceGroup reels = section(page.getPreferenceScreen(), "Reels");
-            Preference row = reels.findPreference(Settings.REEL_DONT_SUGGEST.key);
-            assertTrue("Don't suggest isn't under Reels", row instanceof SwitchPreference);
-            assertEquals("Don't suggest in the reel menu", String.valueOf(row.getTitle()));
-            assertTrue(String.valueOf(row.getSummary()).contains("above Not interested"));
-            assertFalse("it starts off", ((SwitchPreference) row).isChecked());
-            assertFalse(Settings.REEL_DONT_SUGGEST.defaultValue);
-            assertTrue("it has its own switch", Settings.REEL_DONT_SUGGEST.getParentSettings().isEmpty());
-            List<Preference> rows = rowsOf(page);
-            assertEquals(indexOfKey(rows, Settings.WHOLE_REEL_IN_REEL_MENU.key) + 1, indexOfKey(rows, Settings.REEL_DONT_SUGGEST.key));
-            ((SwitchPreference) page.findPreference(Settings.DOWNLOAD_REELS.key)).setChecked(false);
-            ShadowLooper.idleMainLooper();
-            assertTrue("it doesn't wait for Download on reels", row.isEnabled());
-            assertTrue(ConfigurationBackup.eligible().containsKey(Settings.REEL_DONT_SUGGEST.key));
-        }
-        PatchFamily.reelDontSuggestForTests = false;
-        try (ActivityController<Activity> controller = Robolectric.buildActivity(Activity.class).setup()) {
-            assertEquals("the sheet moved", -1, indexOfKey(rowsOf(pageIn(controller)), Settings.REEL_DONT_SUGGEST.key));
-            assertFalse(ConfigurationBackup.eligible().containsKey(Settings.REEL_DONT_SUGGEST.key));
-            assertTrue("the rest of the reel download stays", indexOfKey(rowsOf(pageIn(controller)), Settings.WHOLE_REEL_IN_REEL_MENU.key) >= 0);
-        }
-        PatchFamily.reelDontSuggestForTests = null;
-        PatchFamily.inBuildForTests = EnumSet.of(PatchFamily.VIDEO_DOWNLOAD);
-        try (ActivityController<Activity> controller = Robolectric.buildActivity(Activity.class).setup()) {
-            assertEquals(-1, indexOfKey(rowsOf(pageIn(controller)), Settings.REEL_DONT_SUGGEST.key));
-            assertFalse(ConfigurationBackup.eligible().containsKey(Settings.REEL_DONT_SUGGEST.key));
-        }
-    }
-
-    /**
-     * Block button on reels (#191) sits right after the Interested one (#1002), which follows Not
-     * interested, under Reels. It starts off, has its own switch and goes in a settings file. A build
-     * without the reel download has none.
+     * Block button on reels (#191) sits right after the Not interested one under Reels. It starts off,
+     * has its own switch and goes in a settings file. A build without the reel download has none.
      */
     @Test
     public void theBlockButtonSitsAfterNotInterestedWithItsOwnSwitch() {
@@ -292,7 +209,7 @@ public class DownloadSettingsTest {
             assertTrue(String.valueOf(row.getSummary()).contains("confirm"));
             assertFalse("it starts off", ((SwitchPreference) row).isChecked());
             List<Preference> rows = rowsOf(page);
-            assertEquals(indexOfKey(rows, Settings.REEL_INTERESTED_BUTTON.key) + 1, indexOfKey(rows, Settings.REEL_BLOCK_BUTTON.key));
+            assertEquals(indexOfKey(rows, Settings.REEL_NOT_INTERESTED_BUTTON.key) + 1, indexOfKey(rows, Settings.REEL_BLOCK_BUTTON.key));
             ((SwitchPreference) page.findPreference(Settings.DOWNLOAD_REELS.key)).setChecked(false);
             ShadowLooper.idleMainLooper();
             assertTrue("it doesn't wait for Download on reels", row.isEnabled());
@@ -339,37 +256,6 @@ public class DownloadSettingsTest {
             assertEquals(-1, indexOfKey(rows, Settings.HIDE_SOUND_REELS.key));
             assertEquals(-1, indexOfKey(rows, HushgramPreferenceFragment.HIDDEN_SOUNDS_ROW));
             assertFalse(ConfigurationBackup.eligible().containsKey(Settings.HIDE_SOUND_REELS.key));
-        }
-    }
-
-    /**
-     * Also on Home (#822) sits right under the Hidden sounds row with Home's reads in the build, off
-     * to start and waiting for Hide reels by sound. It goes in a settings file, and a build without
-     * Home's reads has neither the row nor the key.
-     */
-    @Test
-    public void alsoOnHomeSitsUnderHiddenSoundsWithHomesReadsInTheBuild() {
-        PatchFamily.inBuildForTests = EnumSet.of(PatchFamily.REEL_DOWNLOAD, PatchFamily.FEED_SUGGESTIONS);
-        try (ActivityController<Activity> controller = Robolectric.buildActivity(Activity.class).setup()) {
-            HushgramPreferenceFragment page = pageIn(controller);
-            PreferenceGroup reels = section(page.getPreferenceScreen(), "Reels");
-            Preference row = reels.findPreference(Settings.HIDE_SOUND_HOME.key);
-            assertTrue("Also on Home isn't under Reels", row instanceof SwitchPreference);
-            assertEquals("Also on Home", String.valueOf(row.getTitle()));
-            assertTrue(String.valueOf(row.getSummary()).contains("hidden sound"));
-            assertFalse("it starts off", ((SwitchPreference) row).isChecked());
-            List<Preference> rows = rowsOf(page);
-            assertEquals(indexOfKey(rows, HushgramPreferenceFragment.HIDDEN_SOUNDS_ROW) + 1, indexOfKey(rows, Settings.HIDE_SOUND_HOME.key));
-            assertFalse("it waits for Hide reels by sound", row.isEnabled());
-            ((SwitchPreference) page.findPreference(Settings.HIDE_SOUND_REELS.key)).setChecked(true);
-            ShadowLooper.idleMainLooper();
-            assertTrue(row.isEnabled());
-            assertTrue(ConfigurationBackup.eligible().containsKey(Settings.HIDE_SOUND_HOME.key));
-        }
-        PatchFamily.inBuildForTests = EnumSet.of(PatchFamily.REEL_DOWNLOAD);
-        try (ActivityController<Activity> controller = Robolectric.buildActivity(Activity.class).setup()) {
-            assertEquals(-1, indexOfKey(rowsOf(pageIn(controller)), Settings.HIDE_SOUND_HOME.key));
-            assertFalse(ConfigurationBackup.eligible().containsKey(Settings.HIDE_SOUND_HOME.key));
         }
     }
 
@@ -426,30 +312,7 @@ public class DownloadSettingsTest {
             assertFalse("it starts off", ((SwitchPreference) full).isChecked());
             List<Preference> rows = rowsOf(page);
             assertEquals(indexOfKey(rows, Settings.TEXT_BUTTON_ON_REELS.key) + 1, indexOfKey(rows, Settings.SPEED_BUTTON_ON_REELS.key));
-            // #990: the speed icon's own rows sit under it, before Full screen.
-            int speedAt = indexOfKey(rows, Settings.SPEED_BUTTON_ON_REELS.key);
-            assertEquals(speedAt + 1, indexOfKey(rows, Settings.SPEED_ON_BUTTON.key));
-            assertEquals(speedAt + 2, indexOfKey(rows, Settings.SPEED_BUTTON_STEPS.key));
-            assertEquals(speedAt + 3, indexOfKey(rows, Settings.SPEED_STEP_LIST.key));
-            assertEquals(speedAt + 4, indexOfKey(rows, Settings.FULL_SCREEN_BUTTON_ON_REELS.key));
-            Preference shows = reels.findPreference(Settings.SPEED_ON_BUTTON.key);
-            Preference steps = reels.findPreference(Settings.SPEED_BUTTON_STEPS.key);
-            Preference list = reels.findPreference(Settings.SPEED_STEP_LIST.key);
-            assertEquals("Show the speed on the button", String.valueOf(shows.getTitle()));
-            assertEquals("Tap to step through speeds", String.valueOf(steps.getTitle()));
-            assertEquals("Speeds to step through", String.valueOf(list.getTitle()));
-            assertEquals("A tap goes through 1x, 1.5x, 2x, then starts over.", String.valueOf(list.getSummary())
-                    .replace(String.valueOf((char) 0x2068), "").replace(String.valueOf((char) 0x2069), ""));
-            assertFalse("both start off", ((SwitchPreference) shows).isChecked() || ((SwitchPreference) steps).isChecked());
-            assertFalse("they wait for the speed button", shows.isEnabled() || steps.isEnabled() || list.isEnabled());
-            ((SwitchPreference) speed).setChecked(true);
-            ShadowLooper.idleMainLooper();
-            assertTrue(shows.isEnabled() && steps.isEnabled());
-            assertFalse("the list waits for Tap to step through speeds", list.isEnabled());
-            ((SwitchPreference) steps).setChecked(true);
-            ShadowLooper.idleMainLooper();
-            assertTrue(list.isEnabled());
-            assertTrue(ConfigurationBackup.eligible().containsKey(Settings.SPEED_STEP_LIST.key));
+            assertEquals(indexOfKey(rows, Settings.SPEED_BUTTON_ON_REELS.key) + 1, indexOfKey(rows, Settings.FULL_SCREEN_BUTTON_ON_REELS.key));
             ((SwitchPreference) page.findPreference(Settings.DOWNLOAD_REELS.key)).setChecked(false);
             ShadowLooper.idleMainLooper();
             assertTrue("neither waits for Download on reels", speed.isEnabled() && full.isEnabled());
@@ -502,16 +365,6 @@ public class DownloadSettingsTest {
             assertTrue(clear.isEnabled());
             assertTrue(ConfigurationBackup.eligible().containsKey(Settings.MUTE_BUTTON_ON_REELS.key));
             assertTrue(ConfigurationBackup.eligible().containsKey(Settings.MUTE_BUTTON_IN_CLEAR_MODE.key));
-            // The play and pause button (#990) comes right after them, through the same tap patch.
-            Preference play = reels.findPreference(Settings.PLAY_PAUSE_BUTTON_ON_REELS.key);
-            assertTrue("the play button isn't under Reels", play instanceof SwitchPreference);
-            assertEquals("Play and pause button on reels", String.valueOf(play.getTitle()));
-            assertTrue(String.valueOf(play.getSummary()).contains("pause icon"));
-            assertTrue(String.valueOf(play.getSummary()).contains("Show view counts on reels"));
-            assertFalse("it starts off", ((SwitchPreference) play).isChecked());
-            assertTrue("it has its own switch", play.isEnabled());
-            assertEquals(indexOfKey(rows, Settings.MUTE_BUTTON_IN_CLEAR_MODE.key) + 1, indexOfKey(rows, Settings.PLAY_PAUSE_BUTTON_ON_REELS.key));
-            assertTrue(ConfigurationBackup.eligible().containsKey(Settings.PLAY_PAUSE_BUTTON_ON_REELS.key));
         }
         PatchFamily.inBuildForTests = EnumSet.of(PatchFamily.REEL_DOWNLOAD, PatchFamily.KEEP_REEL_SPEED);
         try (ActivityController<Activity> controller = Robolectric.buildActivity(Activity.class).setup()) {
@@ -520,8 +373,6 @@ public class DownloadSettingsTest {
             assertEquals(-1, indexOfKey(rows, Settings.MUTE_BUTTON_IN_CLEAR_MODE.key));
             assertFalse(ConfigurationBackup.eligible().containsKey(Settings.MUTE_BUTTON_ON_REELS.key));
             assertFalse(ConfigurationBackup.eligible().containsKey(Settings.MUTE_BUTTON_IN_CLEAR_MODE.key));
-            assertEquals("no play button without it either", -1, indexOfKey(rows, Settings.PLAY_PAUSE_BUTTON_ON_REELS.key));
-            assertFalse(ConfigurationBackup.eligible().containsKey(Settings.PLAY_PAUSE_BUTTON_ON_REELS.key));
         }
         PatchFamily.inBuildForTests = EnumSet.of(PatchFamily.REEL_TAP_AND_VOLUME);
         try (ActivityController<Activity> controller = Robolectric.buildActivity(Activity.class).setup()) {
@@ -638,26 +489,6 @@ public class DownloadSettingsTest {
             ShadowLooper.idleMainLooper();
             assertTrue(audio.isEnabled());
             assertTrue(ConfigurationBackup.eligible().containsKey(Settings.DOWNLOAD_REEL_AUDIO.key));
-
-            Preference song = reels.findPreference(Settings.DOWNLOAD_REEL_SONG.key);
-            assertTrue("Download full song isn't in Reels", song instanceof SwitchPreference);
-            assertEquals("Download full song", String.valueOf(song.getTitle()));
-            assertTrue(String.valueOf(song.getSummary()), String.valueOf(song.getSummary()).contains("not only the part the reel plays"));
-            int audioAt = -1;
-            int songAt = -1;
-            for (int i = 0; i < reels.getPreferenceCount(); i++) {
-                if (reels.getPreference(i) == audio) audioAt = i;
-                if (reels.getPreference(i) == song) songAt = i;
-            }
-            assertEquals("Download full song sits right after Download audio", audioAt + 1, songAt);
-            assertFalse("Download full song starts off", ((SwitchPreference) song).isChecked());
-            ((SwitchPreference) row).setChecked(false);
-            ShadowLooper.idleMainLooper();
-            assertFalse("Download full song waits for Download on reels", song.isEnabled());
-            ((SwitchPreference) row).setChecked(true);
-            ShadowLooper.idleMainLooper();
-            assertTrue(song.isEnabled());
-            assertTrue(ConfigurationBackup.eligible().containsKey(Settings.DOWNLOAD_REEL_SONG.key));
         }
 
         PatchFamily.inBuildForTests = EnumSet.of(PatchFamily.HIDE_ADS);
@@ -727,12 +558,6 @@ public class DownloadSettingsTest {
             assertEquals("Saves videos as .mkv files instead of .mp4, for galleries that show no thumbnail for VP9 "
                     + "or AV1 videos. Nothing is re-encoded. A video Instagram sends as one file stays .mp4.",
                     String.valueOf(mkvRow.getSummary()));
-
-            // A settings backup carries all three, like the compatible and convert switches above them.
-            for (Setting<?> kept : Arrays.<Setting<?>>asList(Settings.DOWNLOAD_COMPATIBLE, Settings.DOWNLOAD_CONVERT,
-                    Settings.DOWNLOAD_NO_AV1, Settings.DOWNLOAD_NO_HDR, Settings.SAVE_VIDEOS_AS_MKV)) {
-                assertTrue(kept.key + " left out of a settings backup", ConfigurationBackup.eligible().containsKey(kept.key));
-            }
         }
 
         PatchFamily.inBuildForTests = EnumSet.of(PatchFamily.HIDE_ADS);
@@ -748,38 +573,6 @@ public class DownloadSettingsTest {
                     -1, indexOfKey(rows, Settings.DOWNLOAD_NO_HDR.key));
             assertEquals("an MKV row with no download in the build",
                     -1, indexOfKey(rows, Settings.SAVE_VIDEOS_AS_MKV.key));
-        }
-    }
-
-    /**
-     * With Ask for VP9 instead of AV1 in the build, its switch sits between Never save AV1 video and
-     * Never save HDR video, starts off and goes into a settings backup. Without it, no row (#546).
-     */
-    @Test
-    public void theVp9SwitchSitsUnderTheAv1One() {
-        PatchFamily.inBuildForTests = EnumSet.of(PatchFamily.REEL_DOWNLOAD, PatchFamily.VP9_VIDEO);
-        try (ActivityController<Activity> controller = Robolectric.buildActivity(Activity.class).setup()) {
-            List<Preference> rows = rowsOf(pageIn(controller));
-            int noAv1 = indexOfKey(rows, Settings.DOWNLOAD_NO_AV1.key);
-            int vp9 = indexOfKey(rows, Settings.ASK_FOR_VP9.key);
-            assertEquals("the VP9 switch isn't right under the AV1 one", noAv1 + 1, vp9);
-            assertEquals("the HDR switch isn't right under the VP9 one", vp9 + 1, indexOfKey(rows, Settings.DOWNLOAD_NO_HDR.key));
-            Preference row = rows.get(vp9);
-            assertTrue(row instanceof SwitchPreference);
-            assertFalse(((SwitchPreference) row).isChecked());
-            assertEquals("Ask for VP9 instead of AV1", String.valueOf(row.getTitle()));
-            assertEquals("Tells Instagram your phone has no AV1 decoder, which takes a restart. A public post or reel "
-                    + "is saved from Instagram's website when that copy is VP9 where the app has AV1, or sharper or "
-                    + "smoother, up to 1440p at 60 fps. Stories can still be AV1, and Convert to keep the full size "
-                    + "turns those into H.264.",
-                    String.valueOf(row.getSummary()));
-            assertTrue(ConfigurationBackup.eligible().containsKey(Settings.ASK_FOR_VP9.key));
-        }
-
-        PatchFamily.inBuildForTests = EnumSet.of(PatchFamily.REEL_DOWNLOAD);
-        try (ActivityController<Activity> controller = Robolectric.buildActivity(Activity.class).setup()) {
-            assertEquals("a VP9 row without its patch", -1, indexOfKey(rowsOf(pageIn(controller)), Settings.ASK_FOR_VP9.key));
-            assertFalse(ConfigurationBackup.eligible().containsKey(Settings.ASK_FOR_VP9.key));
         }
     }
 
@@ -883,9 +676,8 @@ public class DownloadSettingsTest {
     }
 
     /**
-     * Details in a post's menu is under Downloads right below Download feed photos and Save photos
-     * with music as photos, with the feed video download in the build, starts off, belongs to that
-     * patch and goes in a settings file.
+     * Details in a post's menu is under Downloads right below Download feed photos, with the feed
+     * video download in the build, starts off, belongs to that patch and goes in a settings file.
      * A build with only reel downloads has no feed menu for it, so no row.
      */
     @Test
@@ -894,7 +686,7 @@ public class DownloadSettingsTest {
         try (ActivityController<Activity> controller = Robolectric.buildActivity(Activity.class).setup()) {
             List<Preference> rows = rowsOf(pageIn(controller));
             int details = indexOfKey(rows, Settings.POST_DETAILS.key);
-            assertEquals(indexOfKey(rows, Settings.DOWNLOAD_PHOTOS.key) + 2, details);
+            assertEquals(indexOfKey(rows, Settings.DOWNLOAD_PHOTOS.key) + 1, details);
             Preference row = rows.get(details);
             assertEquals("Details in a post's menu", String.valueOf(row.getTitle()));
             assertFalse(((SwitchPreference) row).isChecked());
@@ -905,106 +697,6 @@ public class DownloadSettingsTest {
         try (ActivityController<Activity> controller = Robolectric.buildActivity(Activity.class).setup()) {
             assertEquals(-1, indexOfKey(rowsOf(pageIn(controller)), Settings.POST_DETAILS.key));
             assertFalse(ConfigurationBackup.eligible().containsKey(Settings.POST_DETAILS.key));
-        }
-    }
-
-    /**
-     * Save photos with music as photos (D#980) sits right under Download feed photos with the feed
-     * video download in the build, starts off, waits for Download feed photos and goes in a settings
-     * file. A build with only reel downloads has no row.
-     */
-    @Test
-    public void savePhotosWithMusicAsPhotosSitsUnderDownloadFeedPhotos() {
-        PatchFamily.inBuildForTests = EnumSet.of(PatchFamily.VIDEO_DOWNLOAD);
-        try (ActivityController<Activity> controller = Robolectric.buildActivity(Activity.class).setup()) {
-            HushgramPreferenceFragment page = pageIn(controller);
-            List<Preference> rows = rowsOf(page);
-            int music = indexOfKey(rows, Settings.MUSIC_PHOTOS_AS_PHOTOS.key);
-            assertEquals(indexOfKey(rows, Settings.DOWNLOAD_PHOTOS.key) + 1, music);
-            SwitchPreference row = (SwitchPreference) rows.get(music);
-            assertEquals("Save photos with music as photos", String.valueOf(row.getTitle()));
-            assertFalse("it starts off", row.isChecked());
-            assertFalse("it waits for Download feed photos", row.isEnabled());
-            ((SwitchPreference) page.findPreference(Settings.DOWNLOAD_PHOTOS.key)).setChecked(true);
-            ShadowLooper.idleMainLooper();
-            assertTrue(row.isEnabled());
-            assertEquals("Download on a photo post with a song saves the photo right away, without asking photo or "
-                    + "video. Press and hold the Download icon beside a reel to still get the choice.",
-                    String.valueOf(row.getSummary()));
-            assertTrue(Settings.MUSIC_PHOTOS_AS_PHOTOS.getParentSettings().contains(Settings.DOWNLOAD_PHOTOS));
-            assertTrue(ConfigurationBackup.eligible().containsKey(Settings.MUSIC_PHOTOS_AS_PHOTOS.key));
-        } finally {
-            Settings.DOWNLOAD_PHOTOS.resetToDefault();
-        }
-        PatchFamily.inBuildForTests = EnumSet.of(PatchFamily.REEL_DOWNLOAD);
-        try (ActivityController<Activity> controller = Robolectric.buildActivity(Activity.class).setup()) {
-            assertEquals(-1, indexOfKey(rowsOf(pageIn(controller)), Settings.MUSIC_PHOTOS_AS_PHOTOS.key));
-            assertFalse(ConfigurationBackup.eligible().containsKey(Settings.MUSIC_PHOTOS_AS_PHOTOS.key));
-        }
-    }
-
-    /**
-     * Block and Playback speed for a feed post's menu (#743) follow Details, start off, belong to
-     * the feed video patch and go in a settings file. A build with no feed menu has neither row.
-     */
-    @Test
-    public void thePostMenuRowsFollowDetails() {
-        PatchFamily.inBuildForTests = EnumSet.of(PatchFamily.VIDEO_DOWNLOAD);
-        try (ActivityController<Activity> controller = Robolectric.buildActivity(Activity.class).setup()) {
-            List<Preference> rows = rowsOf(pageIn(controller));
-            int details = indexOfKey(rows, Settings.POST_DETAILS.key);
-            assertEquals(details + 1, indexOfKey(rows, Settings.POST_MENU_BLOCK.key));
-            assertEquals(details + 2, indexOfKey(rows, Settings.POST_MENU_SPEED.key));
-            assertEquals("Block in a post's menu", String.valueOf(rows.get(details + 1).getTitle()));
-            assertEquals("Speed in a post's menu", String.valueOf(rows.get(details + 2).getTitle()));
-            assertFalse(((SwitchPreference) rows.get(details + 1)).isChecked());
-            assertFalse(((SwitchPreference) rows.get(details + 2)).isChecked());
-            assertTrue(PatchFamily.VIDEO_DOWNLOAD.switches.contains(Settings.POST_MENU_BLOCK));
-            assertTrue(PatchFamily.VIDEO_DOWNLOAD.switches.contains(Settings.POST_MENU_SPEED));
-            assertTrue(ConfigurationBackup.eligible().containsKey(Settings.POST_MENU_BLOCK.key));
-            assertTrue(ConfigurationBackup.eligible().containsKey(Settings.POST_MENU_SPEED.key));
-        }
-        PatchFamily.inBuildForTests = EnumSet.of(PatchFamily.REEL_DOWNLOAD);
-        try (ActivityController<Activity> controller = Robolectric.buildActivity(Activity.class).setup()) {
-            List<Preference> rows = rowsOf(pageIn(controller));
-            assertEquals(-1, indexOfKey(rows, Settings.POST_MENU_BLOCK.key));
-            assertEquals(-1, indexOfKey(rows, Settings.POST_MENU_SPEED.key));
-        }
-    }
-
-    /**
-     * Save photos at full size (#500) sits right under Download feed photos when the full resolution
-     * patch is in the build too, since that patch reports the larger screen the original needs. It
-     * starts on, waits for Download feed photos, asks for a restart and goes in a settings file. A
-     * build without either patch has no row.
-     */
-    @Test
-    public void savePhotosAtFullSizeSitsUnderDownloadFeedPhotos() {
-        PatchFamily.inBuildForTests = EnumSet.of(PatchFamily.VIDEO_DOWNLOAD, PatchFamily.FULL_RESOLUTION);
-        try (ActivityController<Activity> controller = Robolectric.buildActivity(Activity.class).setup()) {
-            HushgramPreferenceFragment page = pageIn(controller);
-            List<Preference> rows = rowsOf(page);
-            int full = indexOfKey(rows, Settings.SAVE_PHOTOS_AT_FULL_SIZE.key);
-            assertEquals(indexOfKey(rows, Settings.DOWNLOAD_PHOTOS.key) + 1, full);
-            assertEquals(full + 1, indexOfKey(rows, Settings.MUSIC_PHOTOS_AS_PHOTOS.key));
-            assertEquals(full + 2, indexOfKey(rows, Settings.POST_DETAILS.key));
-            SwitchPreference row = (SwitchPreference) rows.get(full);
-            assertEquals("Save photos at full size", String.valueOf(row.getTitle()));
-            assertTrue(String.valueOf(row.getSummary()), String.valueOf(row.getSummary()).endsWith("Restart Instagram to see the change."));
-            assertTrue("it starts on", row.isChecked());
-            assertFalse("it waits for Download feed photos", row.isEnabled());
-            ((SwitchPreference) page.findPreference(Settings.DOWNLOAD_PHOTOS.key)).setChecked(true);
-            ShadowLooper.idleMainLooper();
-            assertTrue(row.isEnabled());
-            assertTrue(Settings.SAVE_PHOTOS_AT_FULL_SIZE.rebootApp);
-            assertTrue(ConfigurationBackup.eligible().containsKey(Settings.SAVE_PHOTOS_AT_FULL_SIZE.key));
-        }
-        for (EnumSet<PatchFamily> build : Arrays.asList(EnumSet.of(PatchFamily.VIDEO_DOWNLOAD), EnumSet.of(PatchFamily.REEL_DOWNLOAD,
-                PatchFamily.FULL_RESOLUTION))) {
-            PatchFamily.inBuildForTests = build;
-            try (ActivityController<Activity> controller = Robolectric.buildActivity(Activity.class).setup()) {
-                assertEquals(build.toString(), -1, indexOfKey(rowsOf(pageIn(controller)), Settings.SAVE_PHOTOS_AT_FULL_SIZE.key));
-            }
         }
     }
 
@@ -1052,7 +744,7 @@ public class DownloadSettingsTest {
         try (ActivityController<Activity> controller = Robolectric.buildActivity(Activity.class).setup()) {
             List<Preference> rows = rowsOf(pageIn(controller));
             int choose = indexOfKey(rows, Settings.DOWNLOAD_CHOOSE_PAGES.key);
-            assertEquals(indexOfKey(rows, Settings.POST_MENU_SPEED.key) + 1, choose);
+            assertEquals(indexOfKey(rows, Settings.POST_DETAILS.key) + 1, choose);
             SwitchPreference row = (SwitchPreference) rows.get(choose);
             assertEquals("Choose carousel pages", String.valueOf(row.getTitle()));
             assertFalse("Choose carousel pages starts off", row.isChecked());
@@ -1350,10 +1042,9 @@ public class DownloadSettingsTest {
 
     /**
      * Skip what's already saved sits in the download naming rows, under Name saves by account and
-     * post time, Date saves by when they were posted and the Add the source to saved photos and
-     * videos row that follow it, with Clear download history directly under Skip. The switch starts
-     * off and goes in a settings file, the list it keeps never does, and Clear forgets the list at
-     * once and says so (#150).
+     * post time and the Add the source to saved photos and videos row that follows it, with Clear download
+     * history directly under Skip. The switch starts off and goes in a settings file, the list it
+     * keeps never does, and Clear forgets the list at once and says so (#150).
      */
     @Test
     public void skipWhatsAlreadySavedSitsUnderTheNameSwitchWithItsClearRow() throws Exception {
@@ -1364,44 +1055,19 @@ public class DownloadSettingsTest {
         try (ActivityController<Activity> controller = Robolectric.buildActivity(Activity.class).setup()) {
             PreferenceGroup downloads = section(pageIn(controller).getPreferenceScreen(), "Downloads");
             int byPost = -1;
-            int date = -1;
             int metadata = -1;
-            int scrub = -1;
             int skip = -1;
             int clear = -1;
             for (int i = 0; i < downloads.getPreferenceCount(); i++) {
                 String key = downloads.getPreference(i).getKey();
                 if (Settings.SAVE_NAME_BY_POST.key.equals(key)) byPost = i;
-                if (Settings.SAVE_POST_DATE.key.equals(key)) date = i;
                 if (Settings.SAVE_PHOTO_METADATA.key.equals(key)) metadata = i;
-                if (Settings.SAVE_PHOTO_SCRUB.key.equals(key)) scrub = i;
                 if (Settings.DOWNLOAD_SKIP_SAVED.key.equals(key)) skip = i;
                 if (HushgramPreferenceFragment.CLEAR_DOWNLOAD_HISTORY.equals(key)) clear = i;
             }
-            assertEquals(byPost + 1, date);
-            assertEquals(date + 1, metadata);
-            assertEquals(metadata + 1, scrub);
-
-            // Date saves by when they were posted (#792) sits right under Name saves by post, off at first.
-            Preference dateRow = downloads.getPreference(date);
-            assertTrue(dateRow instanceof SwitchPreference);
-            assertEquals("Date saves by when they were posted", String.valueOf(dateRow.getTitle()));
-            assertTrue(String.valueOf(dateRow.getSummary()),
-                    String.valueOf(dateRow.getSummary()).contains("the time its post went up"));
-            assertFalse(((SwitchPreference) dateRow).isChecked());
-            assertFalse(Settings.SAVE_POST_DATE.get());
-            assertTrue(ConfigurationBackup.eligible().containsKey(Settings.SAVE_POST_DATE.key));
-            assertEquals(scrub + 1, skip);
+            assertEquals(byPost + 1, metadata);
+            assertEquals(metadata + 1, skip);
             assertEquals(skip + 1, clear);
-
-            // Remove hidden data from saved photos (#699) sits right under Add the source, off at first.
-            Preference scrubRow = downloads.getPreference(scrub);
-            assertTrue(scrubRow instanceof SwitchPreference);
-            assertEquals("Remove hidden data from saved photos", String.valueOf(scrubRow.getTitle()));
-            assertTrue(String.valueOf(scrubRow.getSummary()), String.valueOf(scrubRow.getSummary()).contains("FBMD"));
-            assertFalse(((SwitchPreference) scrubRow).isChecked());
-            assertTrue(ConfigurationBackup.eligible().containsKey(Settings.SAVE_PHOTO_SCRUB.key));
-            assertTrue(ConfigurationBackup.eligible().containsKey(Settings.SAVE_PHOTO_METADATA.key));
 
             Preference row = downloads.getPreference(skip);
             assertTrue(row instanceof SwitchPreference);
@@ -1435,23 +1101,6 @@ public class DownloadSettingsTest {
             assertNotNull(page.findPreference(Settings.DOWNLOAD_SKIP_SAVED.key));
             assertNotNull(page.findPreference(HushgramPreferenceFragment.CLEAR_DOWNLOAD_HISTORY));
             assertTrue(ConfigurationBackup.eligible().containsKey(Settings.DOWNLOAD_SKIP_SAVED.key));
-
-            // Mark what you've saved (#792) sits right under Skip, off at first, and only with reels' icon.
-            PreferenceGroup downloads = section(page.getPreferenceScreen(), "Downloads");
-            int skip = -1;
-            int mark = -1;
-            for (int i = 0; i < downloads.getPreferenceCount(); i++) {
-                String key = downloads.getPreference(i).getKey();
-                if (Settings.DOWNLOAD_SKIP_SAVED.key.equals(key)) skip = i;
-                if (Settings.DOWNLOAD_SAVED_MARK.key.equals(key)) mark = i;
-            }
-            assertEquals(skip + 1, mark);
-            Preference markRow = downloads.getPreference(mark);
-            assertTrue(markRow instanceof SwitchPreference);
-            assertEquals("Mark what you've saved", String.valueOf(markRow.getTitle()));
-            assertTrue(String.valueOf(markRow.getSummary()), String.valueOf(markRow.getSummary()).contains("green dot"));
-            assertFalse(((SwitchPreference) markRow).isChecked());
-            assertTrue(ConfigurationBackup.eligible().containsKey(Settings.DOWNLOAD_SAVED_MARK.key));
         }
 
         // Voice messages and profile pictures are never remembered, so alone they don't offer it.
@@ -1461,44 +1110,6 @@ public class DownloadSettingsTest {
             assertNotNull(section(page.getPreferenceScreen(), "Downloads"));
             assertNull(page.findPreference(Settings.DOWNLOAD_SKIP_SAVED.key));
             assertNull(page.findPreference(HushgramPreferenceFragment.CLEAR_DOWNLOAD_HISTORY));
-            assertNull(page.findPreference(Settings.DOWNLOAD_SAVED_MARK.key));
-        }
-    }
-
-    /**
-     * Vibrate when you tap Download (#792) sits right under Clear download history in any build with
-     * one of HushGram's Download icons, starts off and goes in a settings file. Voice messages and
-     * profile pictures alone have no such icon, so no row.
-     */
-    @Test
-    public void vibrateOnDownloadSitsUnderClearDownloadHistoryWithAnyDownloadIcon() {
-        for (PatchFamily family : EnumSet.of(PatchFamily.VIDEO_DOWNLOAD, PatchFamily.REEL_DOWNLOAD,
-                PatchFamily.STORY_DOWNLOAD)) {
-            PatchFamily.inBuildForTests = EnumSet.of(family);
-            try (ActivityController<Activity> controller = Robolectric.buildActivity(Activity.class).setup()) {
-                PreferenceGroup downloads = section(pageIn(controller).getPreferenceScreen(), "Downloads");
-                int clear = -1;
-                int tick = -1;
-                for (int i = 0; i < downloads.getPreferenceCount(); i++) {
-                    String key = downloads.getPreference(i).getKey();
-                    if (HushgramPreferenceFragment.CLEAR_DOWNLOAD_HISTORY.equals(key)) clear = i;
-                    if (Settings.DOWNLOAD_BUTTON_TICK.key.equals(key)) tick = i;
-                }
-                assertTrue(family + " has no row", tick > 0);
-                assertEquals(family.name(), clear + 1, tick);
-                Preference row = downloads.getPreference(tick);
-                assertTrue(row instanceof SwitchPreference);
-                assertEquals("Vibrate when you tap Download", String.valueOf(row.getTitle()));
-                assertTrue(String.valueOf(row.getSummary()), String.valueOf(row.getSummary()).contains("touch feedback"));
-                assertFalse("it starts off", ((SwitchPreference) row).isChecked());
-                assertFalse("no restart needed", Settings.DOWNLOAD_BUTTON_TICK.rebootApp);
-                assertTrue(ConfigurationBackup.eligible().containsKey(Settings.DOWNLOAD_BUTTON_TICK.key));
-            }
-        }
-        PatchFamily.inBuildForTests = EnumSet.of(PatchFamily.VOICE_MESSAGE, PatchFamily.PROFILE_PICTURE);
-        try (ActivityController<Activity> controller = Robolectric.buildActivity(Activity.class).setup()) {
-            assertNull(pageIn(controller).findPreference(Settings.DOWNLOAD_BUTTON_TICK.key));
-            assertFalse(ConfigurationBackup.eligible().containsKey(Settings.DOWNLOAD_BUTTON_TICK.key));
         }
     }
 
@@ -1558,71 +1169,6 @@ public class DownloadSettingsTest {
 
             assertTrue("the dialog doesn't say where a card goes",
                     String.valueOf(folder.getDialogMessage()).endsWith("use Choose a folder."));
-        }
-    }
-
-    /**
-     * #959: Comment media folder sits under the file name row with Save comment photo in the build,
-     * starts blank, keeps one clean name, refuses a path, says where comment media goes and goes in
-     * a settings file. Without the comment photo patch there's no row.
-     */
-    @Test
-    public void theCommentMediaFolderRowKeepsOneCleanNameUnderTheFileName() {
-        PatchFamily.inBuildForTests = EnumSet.of(PatchFamily.REEL_DOWNLOAD);
-        try (ActivityController<Activity> controller = Robolectric.buildActivity(Activity.class).setup()) {
-            assertNull("a comment media folder without Save comment photo",
-                    pageIn(controller).findPreference(Settings.COMMENT_SAVE_FOLDER.key));
-            assertFalse(ConfigurationBackup.eligible().containsKey(Settings.COMMENT_SAVE_FOLDER.key));
-        }
-        String blank = "Photos, GIFs and videos you save from comments go with your other saves.";
-        Context context = RuntimeEnvironment.getApplication();
-        PatchFamily.inBuildForTests = EnumSet.of(PatchFamily.REEL_DOWNLOAD, PatchFamily.COMMENT_PHOTO);
-        try (ActivityController<Activity> controller = Robolectric.buildActivity(Activity.class).setup()) {
-            List<Preference> rows = rowsOf(pageIn(controller));
-            int at = indexOfKey(rows, Settings.COMMENT_SAVE_FOLDER.key);
-            assertEquals("the row isn't under the file name", indexOfKey(rows, Settings.FILENAME_TEMPLATE.key) + 1, at);
-            assertEquals("Folder per account isn't under it", at + 1, indexOfKey(rows, Settings.SAVE_FOLDER_PER_ACCOUNT.key));
-            HushgramPreferenceFragment.FolderRow folder = (HushgramPreferenceFragment.FolderRow) rows.get(at);
-            assertEquals("Comment media folder", String.valueOf(folder.getTitle()));
-            assertEquals("Folder name", String.valueOf(folder.getEditText().getHint()));
-            assertEquals(blank, String.valueOf(folder.getSummary()));
-            assertTrue(String.valueOf(folder.getDialogMessage()).endsWith("Leave it blank to keep them with your other saves."));
-            assertTrue(ConfigurationBackup.eligible().containsKey(Settings.COMMENT_SAVE_FOLDER.key));
-
-            Preference.OnPreferenceChangeListener ok = folder.getOnPreferenceChangeListener();
-            assertFalse("a bad character was kept as typed", ok.onPreferenceChange(folder, " From:comments "));
-            ShadowLooper.idleMainLooper();
-            assertEquals("From_comments", folder.getText());
-            assertEquals("From_comments", Settings.COMMENT_SAVE_FOLDER.savedValue());
-            assertEquals(HushgramPreferenceFragment.folderSummary("From_comments"), String.valueOf(folder.getSummary()));
-            assertEquals("Folder set to " + L10n.isolate("From_comments") + ".", ShadowToast.getTextOfLatestToast());
-
-            assertFalse("a path was kept", ok.onPreferenceChange(folder, "Instagram/Comments"));
-            ShadowLooper.idleMainLooper();
-            assertEquals("From_comments", Settings.COMMENT_SAVE_FOLDER.savedValue());
-            assertEquals("Use Choose a folder for a path or an SD card.", ShadowToast.getTextOfLatestToast());
-
-            assertFalse("blank text was kept as typed", ok.onPreferenceChange(folder, "   "));
-            ShadowLooper.idleMainLooper();
-            assertEquals("", folder.getText());
-            assertEquals("", Settings.COMMENT_SAVE_FOLDER.savedValue());
-            assertEquals(blank, String.valueOf(folder.getSummary()));
-
-            assertTrue("a clean name was changed", ok.onPreferenceChange(folder, "Comments"));
-            folder.setText("Comments");
-            ShadowLooper.idleMainLooper();
-            assertEquals("Comments", Settings.COMMENT_SAVE_FOLDER.savedValue());
-        }
-
-        // With a folder picked, the comment media folder is a folder inside it.
-        SaveTreeTest.install();
-        assertTrue(SaveTree.keep(context, SaveTreeTest.TREE));
-        try (ActivityController<Activity> controller = Robolectric.buildActivity(Activity.class).setup()) {
-            Preference row = pageIn(controller).findPreference(Settings.COMMENT_SAVE_FOLDER.key);
-            assertEquals(L10n.f("Photos, GIFs and videos you save from comments go to %1$s inside the folder you picked.",
-                    L10n.isolate("Comments")), String.valueOf(row.getSummary()));
-        } finally {
-            SaveTree.forget(context);
         }
     }
 
@@ -1690,19 +1236,6 @@ public class DownloadSettingsTest {
             assertEquals("{shortcode}", Settings.FILENAME_TEMPLATE.savedValue());
             assertEquals("Videos and photos use " + L10n.isolate("{shortcode}")
                     + ". Unknown codes are left out.", name.getSummary().toString());
-
-            // #961: the dialog names both caption tokens, a template with one is kept as typed, and
-            // the summary says it names photos too.
-            assertTrue(message, message.contains(L10n.isolate("{caption}"))
-                    && message.contains(L10n.isolate("{caption_no_hashtags}")) && message.contains("without hashtags"));
-            ShadowToast.reset();
-            assertTrue("a caption template was changed", ok.onPreferenceChange(name, "{owner} {caption_no_hashtags}"));
-            name.setText("{owner} {caption_no_hashtags}");
-            ShadowLooper.idleMainLooper();
-            assertEquals("{owner} {caption_no_hashtags}", Settings.FILENAME_TEMPLATE.savedValue());
-            assertNull("a clean caption template raised a toast", ShadowToast.getLatestToast());
-            assertEquals("Videos and photos use " + L10n.isolate("{owner} {caption_no_hashtags}")
-                    + ". A post without a caption leaves it out.", name.getSummary().toString());
         }
     }
 
@@ -1781,7 +1314,6 @@ public class DownloadSettingsTest {
     public void bothEditDialogsResizeAboveTheKeyboardInTheScreensColours() {
         assertResizes(Settings.SAVE_FOLDER.key);
         assertResizes(Settings.FILENAME_TEMPLATE.key);
-        assertResizes(Settings.COMMENT_SAVE_FOLDER.key);
         HushgramPreferenceFragment.fitAboveKeyboard(null);
     }
 
@@ -1808,7 +1340,7 @@ public class DownloadSettingsTest {
     }
 
     private static void assertResizes(String key) {
-        PatchFamily.inBuildForTests = EnumSet.of(PatchFamily.REEL_DOWNLOAD, PatchFamily.COMMENT_PHOTO);
+        PatchFamily.inBuildForTests = EnumSet.of(PatchFamily.REEL_DOWNLOAD);
         try (ActivityController<Activity> controller = Robolectric.buildActivity(Activity.class).setup()) {
             EditTextPreference row = (EditTextPreference) pageInDialog(controller).findPreference(key);
             assertNotNull("no row for " + key, row);

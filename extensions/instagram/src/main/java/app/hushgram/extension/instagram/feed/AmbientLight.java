@@ -44,19 +44,14 @@ import androidx.annotation.Nullable;
 import java.lang.ref.WeakReference;
 import java.util.ArrayList;
 import java.util.Arrays;
-import java.util.Collections;
 import java.util.List;
 import java.util.Map;
-import java.util.Set;
 import java.util.WeakHashMap;
 import java.util.function.Consumer;
 import java.util.function.Predicate;
 
-import app.hushgram.extension.instagram.media.PlayerSurfaces;
 import app.hushgram.extension.instagram.misc.GlassTabBar;
-import app.hushgram.extension.instagram.misc.StoryBands;
 import app.hushgram.extension.instagram.reels.ReelBlurBars;
-import app.hushgram.extension.instagram.reels.ReelCover;
 import app.hushgram.extension.instagram.settings.FamilyNames;
 import app.hushgram.extension.instagram.settings.Settings;
 import app.hushgram.extension.instagram.settings.SettingsStatus;
@@ -85,8 +80,7 @@ import app.hushgram.extension.shared.diagnostics.HookStatus;
  * only there. A reel on the Reels tab lights its bands the same way, and Instagram's tab bar under
  * it, which covers that view's glow, draws the same glow over its own colour: in its background, or
  * round a docked glass pill through what the pill paints there ({@link #drawUnderPill}). A floating
- * pill has the host's glow round it already. With Move story controls off the story on, a story's
- * controls sit in its bands, so its glow reaches {@link #BANDS_FILLED} times as far and fills them (#902).
+ * pill has the host's glow round it already.
  *
  * <p>Two views between a story's picture and the glow paint over it themselves (#630). The frame sits
  * in Instagram's media layout, which is black, so with Rounded corners on stories the frame's cut
@@ -95,16 +89,6 @@ import app.hushgram.extension.shared.diagnostics.HookStatus;
  * ({@link #coversOf}). Each such view wears a {@link Glow} in its overlay that draws the same glow over
  * its own colour there and nowhere else: in the frame's corners, or in the strip above the view's
  * children, so a story's progress bar and header stay on top. The host leaves that strip to it.
- * Rounded corners on Reels cuts a reel's frame the same way, and the black behind it showed in its
- * corners too (#722), so the view the frame sits in draws the glow there ({@link #reelBackOf}).
- *
- * <p>A photo reel has frames of its own ({@link ReelCorners#PHOTO_FRAMES}), lit like a video's, and a
- * carousel's video gets the page round it as its stage, since its frame is the video's own size
- * ({@link #reelVideoStageOf}). A photo or a carousel with a song sits in a video's frame as its cover,
- * under a video view that plays the song and never draws, so that cover is lit in the video's place
- * ({@link ReelCover#stillCoverIn}, #1006). A reel Instagram still plays on a SurfaceView is lit and copied through
- * {@link PlayerSurfaces}. The bar a hidden comment box leaves under a reel, with its room kept, wears
- * the glow like the tab bar ({@link #dressFooter}). Each of those stayed black (#796).
  *
  * <p>Every {@link AmbientSpeed#sampleMillis} each light on screen takes a small copy of its picture
  * (a video's own frame, or the window's pixels for a photo). A story video Instagram still plays on a
@@ -121,8 +105,6 @@ import app.hushgram.extension.shared.diagnostics.HookStatus;
  */
 public final class AmbientLight {
     static final String MEDIA_FRAME = "com.instagram.ui.widget.framelayout.MediaFrameLayout";
-    /** The pager a feed carousel's pages slide in, found by class name like {@link #MEDIA_FRAME}. */
-    static final String PAGER = "com.instagram.common.ui.widget.reboundviewpager.ReboundViewPager";
     static final String REEL_FRAME = ReelCorners.FRAME;
     /** The frame a story's photo or video sits in, the same one Rounded corners on stories finds. */
     static final String STORY_FRAME = StoryCorners.FRAME;
@@ -132,8 +114,6 @@ public final class AmbientLight {
     static final String CHAT = "thread_view_root";
     /** The black bar with the comment box, under a reel opened from the feed. */
     static final String REEL_FOOTER = "clips_footer_mask_container";
-    /** The view round a carousel page's video frame, both the video's own size (#796). */
-    static final String CAROUSEL_VIDEO = "clips_carousel_video_media_content";
 
     /** What a light shines around. */
     enum Kind { POST, REEL, STORY }
@@ -141,22 +121,8 @@ public final class AmbientLight {
     /** How many pictures glow at once. A feed shows two or three, Reels one and its neighbours. */
     static final int MAX_LIGHTS = 6;
 
-    /** How long a story's glow waits for the next story to take it over once its picture has gone. */
-    static final long STORY_GLOW_KEPT_MS = 1000L;
-
     /** How many parents of a picture are asked whether they're its stage. */
     static final int STAGE_DEPTH = 16;
-    /**
-     * How many parents of a stage are asked whether they span the window and light the bands round
-     * it. On 454 the Reels tab's reel is 18 views below that one (#722), so this looks further than
-     * {@link #STAGE_DEPTH}. The walk still stops at the activity's content view.
-     */
-    static final int HOST_DEPTH = 40;
-    /**
-     * How many parents above a photo reel's stage are asked whether the picture leaves room in them.
-     * On 454 the reel's own view is one up. Past two, a full screen photo reaches the window's layout.
-     */
-    static final int PHOTO_STAGE_DEPTH = 2;
     /** The methods taking a Canvas that a view draws itself in. */
     private static final List<String> DRAWS = Arrays.asList("draw", "onDraw", "dispatchDraw", "onDrawForeground");
 
@@ -168,12 +134,6 @@ public final class AmbientLight {
 
     /** The glow's alpha right at the picture's edge, out of 255. It falls to nothing at the ring's outer edge. */
     static final int STRENGTH = 150;
-
-    /**
-     * How many times its deepest band a story's glow reaches while its controls sit in the bands
-     * (#902), so the glow is still about half as strong at the window's edges as at the picture.
-     */
-    static final int BANDS_FILLED = 3;
 
     /** A copy whose channels moved less than this on average leaves the glow as it is. */
     static final int CHANGE = 6;
@@ -197,7 +157,6 @@ public final class AmbientLight {
     static final String COUNT_LIT = "pictures lit";
     static final String COUNT_STORIES = "story pictures lit";
     static final String COUNT_SURFACE_STORIES = "story videos read off a SurfaceView";
-    static final String COUNT_SURFACE_REELS = "reel videos read off a SurfaceView";
     static final String NO_COPY = "copies that failed";
 
     /** Copies [source]'s picture into [into], then answers whether it worked. Tests stand in for the screen. */
@@ -214,9 +173,8 @@ public final class AmbientLight {
         }
         try {
             if (source instanceof SurfaceView) {
-                // The video's own layer: the window's pixels have only a hole where it shows. The
-                // player's surface first, as its picture can be there instead (#583, #796).
-                PlayerSurfaces.copy((SurfaceView) source, into, main, done);
+                // The video's own layer: the window's pixels have only a hole where it shows.
+                PixelCopy.request((SurfaceView) source, into, result -> done.accept(result == PixelCopy.SUCCESS), main);
                 return;
             }
             PixelCopy.request(owner.getWindow(), inWindow, into, result -> done.accept(result == PixelCopy.SUCCESS), main);
@@ -226,13 +184,6 @@ public final class AmbientLight {
     };
 
     private static Sampler sampler = SCREEN;
-    /** Told a window's story glow went out, so its strips get their covers in the same frame. Swapped in tests. */
-    private static Consumer<View> storyGlowOut = StoryBands::glowWentOut;
-    /** The windows that lost a story's light since the strips were last told. Main thread only. */
-    private static final Set<View> storyGlowsOut = Collections.newSetFromMap(new WeakHashMap<>());
-    /** The story light last put out while it glowed, for the next story to go on from, and when. Main thread only. */
-    @Nullable private static Light parted;
-    private static long partedAt;
 
     private static final ResourceIdCache ids = new ResourceIdCache();
     private static final WeakHashMap<Activity, Session> sessions = new WeakHashMap<>();
@@ -255,15 +206,11 @@ public final class AmbientLight {
     static volatile Predicate<View> floatingGlass = GlassTabBar::wearsFloatingGlass;
     /** Whether each view class asked about is Instagram's media frame. */
     private static final Map<Class<?>, Boolean> frames = new WeakHashMap<>();
-    /** Whether each view class asked about is Instagram's carousel pager. */
-    private static final Map<Class<?>, Boolean> pagers = new WeakHashMap<>();
     private static final Runnable TICK = AmbientLight::tick;
     private static final Rect scratch = new Rect(), aim = new Rect();
-    private static final RectF mapped = new RectF(), picture = new RectF();
+    private static final RectF mapped = new RectF();
     private static final int[] where = new int[2];
     private static boolean ticking;
-    /** How many times the tick has run, for tests. */
-    private static int ticks;
     private static volatile boolean registered;
     private static volatile boolean logged;
 
@@ -365,27 +312,15 @@ public final class AmbientLight {
 
     /** Whether [view] is Instagram's media frame, or a kind of it. */
     static boolean mediaFrame(View view) {
-        return named(view.getClass(), MEDIA_FRAME, frames);
-    }
-
-    /** Whether [media] is a carousel page: Instagram's pager sits between it and [stage]. */
-    static boolean carouselPage(View media, ViewGroup stage) {
-        for (ViewParent each = media.getParent(); each instanceof View && each != stage; each = each.getParent()) {
-            if (named(each.getClass(), PAGER, pagers)) return true;
-        }
-        return false;
-    }
-
-    /** Whether [kind] is the class Instagram keeps as [name], or a kind of it, as remembered in [asked]. */
-    private static boolean named(Class<?> kind, String name, Map<Class<?>, Boolean> asked) {
-        Boolean known = asked.get(kind);
+        Class<?> kind = view.getClass();
+        Boolean known = frames.get(kind);
         if (known != null) return known;
-        boolean is = false;
-        for (Class<?> each = kind; each != null && each != View.class && !is; each = each.getSuperclass()) {
-            is = name.equals(each.getName());
+        boolean frame = false;
+        for (Class<?> each = kind; each != null && each != View.class && !frame; each = each.getSuperclass()) {
+            frame = MEDIA_FRAME.equals(each.getName());
         }
-        asked.put(kind, is);
-        return is;
+        frames.put(kind, frame);
+        return frame;
     }
 
     /**
@@ -431,73 +366,6 @@ public final class AmbientLight {
     }
 
     /**
-     * A photo reel's stage: [stage], or when [photo]'s picture fills it, the nearest of its next
-     * {@link #PHOTO_STAGE_DEPTH} parents the picture leaves room in. A photo reel's frame, and the
-     * view round it, are the photo's own size, so a glow on them never showed (#689).
-     */
-    @Nullable
-    static ViewGroup reelPhotoStageOf(ImageView photo, @Nullable ViewGroup stage) {
-        if (stage == null || !pictureFills(photo, stage)) return stage;
-        ViewParent parent = stage.getParent();
-        for (int i = 0; i < PHOTO_STAGE_DEPTH && parent instanceof ViewGroup; i++, parent = parent.getParent()) {
-            ViewGroup group = (ViewGroup) parent;
-            if (!pictureFills(photo, group)) return group;
-        }
-        return stage;
-    }
-
-    /**
-     * A carousel video's stage: [stage], or when [video] fills it, the nearest of its next
-     * {@link #PHOTO_STAGE_DEPTH} parents the video leaves room in. A carousel's video frame, and the
-     * view round it ({@link #CAROUSEL_VIDEO}), are the video's own size, so a carousel reel that
-     * didn't fill the screen never glowed (#796). Only a carousel's video comes here, and a view
-     * spanning the window is never taken: a reel filling its frame glows on its bands host.
-     */
-    @Nullable
-    static ViewGroup reelVideoStageOf(View video, @Nullable ViewGroup stage) {
-        if (stage == null || !videoFills(video, stage)) return stage;
-        ViewParent parent = stage.getParent();
-        for (int i = 0; i < PHOTO_STAGE_DEPTH && parent instanceof ViewGroup; i++, parent = parent.getParent()) {
-            ViewGroup group = (ViewGroup) parent;
-            if (!videoFills(video, group)) return spansWindow(group) ? stage : group;
-        }
-        return stage;
-    }
-
-    /** Whether [group] reaches from the top of its window to the bottom, as a bands host does. */
-    private static boolean spansWindow(ViewGroup group) {
-        int[] at = new int[2];
-        group.getLocationInWindow(at);
-        return at[1] <= 0 && at[1] + group.getHeight() >= group.getRootView().getHeight();
-    }
-
-    /** Whether [video] is at least {@link #FILLS} of [group] both ways. */
-    private static boolean videoFills(View video, ViewGroup group) {
-        return video.getWidth() >= group.getWidth() * FILLS && video.getHeight() >= group.getHeight() * FILLS;
-    }
-
-    /** [view]'s parent, when it's a view group. */
-    @Nullable
-    private static ViewGroup parentOf(View view) {
-        ViewParent parent = view.getParent();
-        return parent instanceof ViewGroup ? (ViewGroup) parent : null;
-    }
-
-    /** Whether [photo]'s picture, as drawn in its view, is at least {@link #FILLS} of [group] both ways. */
-    private static boolean pictureFills(ImageView photo, ViewGroup group) {
-        Drawable drawable = photo.getDrawable();
-        float width = photo.getWidth(), height = photo.getHeight();
-        if (drawable != null && drawable.getIntrinsicWidth() > 0 && drawable.getIntrinsicHeight() > 0
-                && photo.getScaleType() != ImageView.ScaleType.FIT_XY) {
-            picture.set(0, 0, drawable.getIntrinsicWidth(), drawable.getIntrinsicHeight());
-            photo.getImageMatrix().mapRect(picture);
-            width = Math.min(width, picture.width());
-            height = Math.min(height, picture.height());
-        }
-        return width >= group.getWidth() * FILLS && height >= group.getHeight() * FILLS;
-    }
-
-    /**
      * A story's stage: the nearest parent of [media] that spans at least nine tenths of the window both
      * ways, or the width and nearly all the height between the system bars, so the glow can fill the
      * bands the picture leaves above, below and beside it. A tall status bar leaves Instagram's viewer
@@ -536,7 +404,7 @@ public final class AmbientLight {
         stage.getLocationInWindow(at);
         if (at[1] <= 0 && at[1] + stage.getHeight() >= height) return null;
         ViewParent parent = stage.getParent();
-        for (int i = 0; i < HOST_DEPTH && parent instanceof ViewGroup && parent != root; i++, parent = parent.getParent()) {
+        for (int i = 0; i < STAGE_DEPTH && parent instanceof ViewGroup && parent != root; i++, parent = parent.getParent()) {
             ViewGroup group = (ViewGroup) parent;
             group.getLocationInWindow(at);
             if (at[0] <= 0 && at[0] + group.getWidth() >= width && at[1] <= 0 && at[1] + group.getHeight() >= height) return group;
@@ -559,23 +427,6 @@ public final class AmbientLight {
     }
 
     /**
-     * The view whose colour shows in a reel's [frame]'s corners once they're cut round (#722): the
-     * outermost of Instagram's rounded layouts between the frame and its [host] that paints its own
-     * corners, else the view the frame sits in, which on 454 is the reel's stage. Null without a frame.
-     */
-    @Nullable
-    static ViewGroup reelBackOf(@Nullable View frame, @Nullable ViewGroup host) {
-        ViewParent parent = frame == null ? null : frame.getParent();
-        if (!(parent instanceof ViewGroup)) return null;
-        ViewGroup back = (ViewGroup) parent;
-        if (cutCorners.isEmpty()) return back;
-        for (int i = 0; i < HOST_DEPTH && parent instanceof ViewGroup && parent != host; i++, parent = parent.getParent()) {
-            if (paintedCorner((View) parent) > 0) back = (ViewGroup) parent;
-        }
-        return back;
-    }
-
-    /**
      * The views from a story's [stage] up to its [host] that leave a strip above their children and
      * can paint it themselves, over the host's glow (#630). On Instagram the layout round the story
      * viewer holds it below the status bar and paints the status bar's strip.
@@ -583,7 +434,7 @@ public final class AmbientLight {
     static List<ViewGroup> coversOf(ViewGroup stage, ViewGroup host) {
         List<ViewGroup> found = new ArrayList<>(1);
         ViewParent parent = stage.getParent();
-        for (int i = 0; i < HOST_DEPTH && parent instanceof ViewGroup && parent != host; i++, parent = parent.getParent()) {
+        for (int i = 0; i < STAGE_DEPTH && parent instanceof ViewGroup && parent != host; i++, parent = parent.getParent()) {
             ViewGroup group = (ViewGroup) parent;
             if (stripUnder(group) > 0) found.add(group);
         }
@@ -660,35 +511,6 @@ public final class AmbientLight {
     }
 
     /**
-     * A photo reel's picture under [view] in the reel's [frame]: the first photo that shows with a
-     * picture of its own, nine tenths of the frame's width and a fifth of its height or more, so the
-     * profile picture, the song's cover and the buttons over the reel are passed by.
-     *
-     * <p>With [sizeless], [frame] is a photo reel's own ({@link ReelCorners#PHOTO_FRAMES}), and a picture
-     * with no size of its own counts: Instagram draws those photos through a drawable of its own that
-     * fills the view and says -1 for its size, so they stayed dark (#796). A video's frame still wants
-     * a sized picture, so a cover that hasn't loaded is passed by.
-     */
-    @Nullable
-    static ImageView reelPhotoIn(View view, View frame, boolean sizeless, int[] budget) {
-        if (budget[0]-- <= 0 || view.getVisibility() != View.VISIBLE) return null;
-        if (view instanceof ImageView) {
-            Drawable picture = ((ImageView) view).getDrawable();
-            boolean big = view.getWidth() >= frame.getWidth() * 0.9f && view.getHeight() >= frame.getHeight() / 5;
-            boolean sized = picture != null && (sizeless || picture.getIntrinsicWidth() > 0 && picture.getIntrinsicHeight() > 0);
-            return big && sized ? (ImageView) view : null;
-        }
-        if (view instanceof ViewGroup) {
-            ViewGroup group = (ViewGroup) view;
-            for (int i = 0; i < group.getChildCount(); i++) {
-                ImageView found = reelPhotoIn(group.getChildAt(i), frame, sizeless, budget);
-                if (found != null) return found;
-            }
-        }
-        return null;
-    }
-
-    /**
      * Lights the picture in a story's [frame]: its video if it has one showing, else its photo. A
      * picture that took its place (the next story, a photo giving way to a video) puts the old
      * one's light out.
@@ -717,7 +539,6 @@ public final class AmbientLight {
                 if (old.kind == Kind.REEL) {
                     old.keepBar(barUnder(owner, old.host()));
                     old.keepFooter(footerOn(owner, old.host()));
-                    old.keepBack(reelBackOf(anchor, old.host()));
                 } else if (old.kind == Kind.STORY) {
                     keepFronts(old, anchor, stage, old.host());
                 }
@@ -732,7 +553,6 @@ public final class AmbientLight {
         if (kind == Kind.REEL) {
             light.keepBar(barUnder(owner, host));
             light.keepFooter(footerOn(owner, host));
-            light.keepBack(reelBackOf(anchor, host));
         } else if (kind == Kind.STORY) {
             keepFronts(light, anchor, stage, host);
         }
@@ -740,12 +560,7 @@ public final class AmbientLight {
         glow.lights.add(light);
         if (host != null) glowOn(host).lights.add(light);
         light.place(media, stage);
-        if (kind == Kind.STORY && takeOverStoryGlow(light)) {
-            glow.invalidateSelf();
-            if (host != null) glowOn(host).invalidateSelf();
-        }
         dressBar(light, host);
-        dressFooter(light, host);
         dressFronts(light);
         HookStatus.counted(FamilyNames.AMBIENT_LIGHT, kind == Kind.STORY ? COUNT_STORIES : COUNT_LIT);
         if (!logged) {
@@ -757,71 +572,6 @@ public final class AmbientLight {
             main.post(TICK);
         }
         return true;
-    }
-
-    /**
-     * Starts a new story's [light] from the glow of the story before it, showing or just gone, so its
-     * strips keep glowing until its own first copy comes back and the glow fades to that (#751).
-     * Answers whether there was one to take over.
-     */
-    private static boolean takeOverStoryGlow(Light light) {
-        Light from = null;
-        for (Light other : lights.values()) {
-            if (other != light && other.kind == Kind.STORY && other.face != null && sameBands(other, light)) {
-                from = other;
-                break;
-            }
-        }
-        if (from == null && parted != null && SystemClock.uptimeMillis() - partedAt <= STORY_GLOW_KEPT_MS
-                && sameBands(parted, light)) {
-            from = parted;
-        }
-        if (from == null || from.face == null) return false;
-        light.face = from.face.copy(Bitmap.Config.ARGB_8888, true);
-        System.arraycopy(from.current, 0, light.current, 0, light.current.length);
-        // A glow still fading goes on fading here, or it would stay as faint as it was at the swipe.
-        System.arraycopy(from.before, 0, light.before, 0, light.before.length);
-        System.arraycopy(from.shown, 0, light.shown, 0, light.shown.length);
-        light.fadeStart = from.fadeStart;
-        light.fadeMillis = from.fadeMillis;
-        light.fading = from.fading;
-        return true;
-    }
-
-    /** Whether two lights fill the same bands: those of one host, or of one stage without a host. */
-    private static boolean sameBands(Light one, Light other) {
-        ViewGroup host = other.host();
-        if (host != null) return one.host() == host;
-        ViewGroup stage = other.stage.get();
-        return stage != null && one.host == null && one.stage.get() == stage;
-    }
-
-    /** Whether another story's glow is on the bands [light] fills. */
-    private static boolean otherStoryLit(Light light) {
-        for (Light other : lights.values()) {
-            if (other != light && other.kind == Kind.STORY && other.face != null && !other.hostLit.isEmpty()
-                    && sameBands(other, light)) {
-                return true;
-            }
-        }
-        return false;
-    }
-
-    /** Tells the strips of each window that lost a story's light, once the frame's lights are settled. */
-    private static void tellStripsOfGlowsOut() {
-        if (storyGlowsOut.isEmpty()) return;
-        List<View> windows = new ArrayList<>(storyGlowsOut);
-        storyGlowsOut.clear();
-        for (View window : windows) {
-            if (window != null) storyGlowOut.accept(window);
-        }
-    }
-
-    /** Notes that [light], a story's, is going out of its window. */
-    private static void noteStoryGlowOut(Light light) {
-        Activity owner = light.owner.get();
-        View window = owner == null || owner.getWindow() == null ? null : owner.getWindow().peekDecorView();
-        if (window != null) storyGlowsOut.add(window);
     }
 
     /** The glow [stage] wears, wrapping its background now. A background Instagram set since is wrapped afresh. */
@@ -865,40 +615,6 @@ public final class AmbientLight {
         int id = ids.resolve(owner.getResources(), Utils.resourcePackage(owner), REEL_FOOTER, false);
         View footer = id == 0 ? null : host.findViewById(id);
         return footer != null && footer.isShown() && footer.getHeight() > 0 ? footer : null;
-    }
-
-    /**
-     * Whether the bar over a reel's foot shows nothing of its own: the room of a comment box that's
-     * hidden, kept with Keep the comment bar's room. Its black covered the glow there (#796).
-     */
-    static boolean emptyFooter(View footer) {
-        if (!(footer instanceof ViewGroup)) return false;
-        ViewGroup group = (ViewGroup) footer;
-        for (int i = 0; i < group.getChildCount(); i++) {
-            View child = group.getChildAt(i);
-            if (child.getVisibility() == View.VISIBLE && child.getWidth() > 0 && child.getHeight() > 0) return false;
-        }
-        return true;
-    }
-
-    /**
-     * Has an empty bar over [light]'s reel's foot draw the host's glow over its own colour, as the tab
-     * bar does, and takes it off a bar that shows something again, or with no host.
-     */
-    static void dressFooter(Light light, @Nullable ViewGroup host) {
-        View footer = light.footer();
-        if (footer == null) return;
-        boolean wears = host != null && footer.isAttachedToWindow() && footer.isShown() && emptyFooter(footer);
-        Glow worn = glows.get(footer);
-        if (wears) {
-            Glow glow = glowOn(footer);
-            if (!glow.lights.contains(light)) {
-                glow.lights.add(light);
-                glow.invalidateSelf();
-            }
-        } else if (worn != null && worn.lights.contains(light)) {
-            putOut(footer, light);
-        }
     }
 
     /**
@@ -1059,20 +775,12 @@ public final class AmbientLight {
     /** Puts out [media]'s light, and gives its stage, host and tab bar their own backgrounds back when it was the last. */
     private static void drop(View media, Light light) {
         lights.remove(media);
-        if (light.kind == Kind.STORY) {
-            noteStoryGlowOut(light);
-            if (light.face != null) {
-                parted = light;
-                partedAt = SystemClock.uptimeMillis();
-            }
-        }
         light.takeEdges(media);
         putOut(light.stage.get(), light);
         putOut(light.host(), light);
         View bar = light.bar();
         putOut(bar, light);
         dropPill(bar, light);
-        putOut(light.footer(), light);
         takeFronts(light);
     }
 
@@ -1134,33 +842,15 @@ public final class AmbientLight {
             boolean story = light.kind == Kind.STORY;
             if (stage == null || !media.isAttachedToWindow() || !stage.isAttachedToWindow() || !under(media, stage)
                     || (light.host != null && (host == null || !host.isAttachedToWindow() || !under(stage, host)))
-                    || (story ? !stories || !media.isShown() : !feed || (light.kind == Kind.REEL && blurred))
-                    // A photo reel's picture hidden for its video keeps no glow of its own.
-                    || (light.kind == Kind.REEL && media instanceof ImageView && !media.isShown())) {
+                    || (story ? !stories || !media.isShown() : !feed || (light.kind == Kind.REEL && blurred))) {
                 drop(media, light);
                 continue;
-            }
-            if (light.kind == Kind.REEL && media instanceof ImageView) {
-                ViewGroup roomier = reelPhotoStageOf((ImageView) media, stage);
-                if (roomier != null && roomier != stage) {
-                    // A photo reel's layout can settle after its light went on: the view the picture had
-                    // room in comes down to the picture's own size with no layout pass for the walk to
-                    // see, and the glow on it never showed (#905). The light moves out to a view with room.
-                    Activity owner = light.owner.get();
-                    View anchor = light.anchor.get();
-                    drop(media, light);
-                    if (owner != null) light(owner, media, Kind.REEL, anchor, roomier);
-                    continue;
-                }
             }
             Glow glow = glowOn(stage);
             Glow bands = host == null ? null : glowOn(host);
             dressBar(light, host);
-            dressFooter(light, host);
-            boolean wasLit = story && !light.hostLit.isEmpty();
             boolean moved = light.place(media, stage);
-            if (wasLit && light.hostLit.isEmpty()) noteStoryGlowOut(light);
-            if (story || light.kind == Kind.REEL) dressFronts(light);
+            if (story) dressFronts(light);
             if (moved) {
                 glow.invalidateSelf();
                 if (bands != null) bands.invalidateSelf();
@@ -1171,11 +861,8 @@ public final class AmbientLight {
         }
     }
 
-    /** Has the tab bar, and an empty bar over the reel's foot, carrying [light]'s glow draw it again. */
+    /** Has the tab bar carrying [light]'s glow draw it again. */
     private static void redrawBar(Light light) {
-        View footer = light.footer();
-        Glow foot = footer == null ? null : glows.get(footer);
-        if (foot != null && foot.lights.contains(light)) foot.invalidateSelf();
         View bar = light.bar();
         if (bar == null) return;
         Glow worn = glows.get(bar);
@@ -1186,14 +873,9 @@ public final class AmbientLight {
 
     /** Has each light on screen take a copy of its picture, and comes back after the speed chosen. */
     static void tick() {
-        ticks++;
         ticking = false;
         try {
             if (!wanted() || lights.isEmpty()) return;
-            // With Instagram in the background or every light behind another screen there is nothing to
-            // copy, and a tick that kept coming back woke the phone for nothing (#341). The next frame
-            // that shows a light starts it again (wakeTick).
-            if (!anyInFront()) return;
             for (Light light : new ArrayList<>(lights.values())) sample(light);
             ticking = true;
             main.postDelayed(TICK, Settings.AMBIENT_LIGHT_SPEED.get().sampleMillis);
@@ -1202,45 +884,22 @@ public final class AmbientLight {
         }
     }
 
-    /** Starts the tick again after it rested, once a frame shows a light. Main thread only. */
-    static void wakeTick() {
-        if (ticking || lights.isEmpty() || !anyInFront()) return;
-        ticking = true;
-        main.post(TICK);
-    }
-
-    private static boolean anyInFront() {
-        for (View media : lights.keySet()) {
-            if (media != null && inFront(media)) return true;
-        }
-        return false;
-    }
-
-    /**
-     * Whether [media] can be seen: it and every parent show, in a window that shows. isShown() alone
-     * misses a window the system hid while its views still say they show.
-     */
-    private static boolean inFront(View media) {
-        return media.isShown() && media.getWindowVisibility() == View.VISIBLE;
-    }
-
     private static void sample(Light light) {
         View media = light.media.get();
         Activity owner = light.owner.get();
-        if (media == null || owner == null || light.asking || !inFront(media) || !media.getGlobalVisibleRect(scratch)) return;
+        if (media == null || owner == null || light.asking || !media.isShown() || !media.getGlobalVisibleRect(scratch)) return;
         media.getLocationInWindow(where);
         boolean moved = where[0] != light.atX || where[1] != light.atY;
         light.atX = where[0];
         light.atY = where[1];
         if (moved) light.stir();
         // Reading a picture back is what costs. While the list moves the copy waits for it to stop,
-        // and a still photo rests between copies. A picture with no copy yet still gets its first,
-        // also when it glows with the last story's colors for now.
-        if (light.seen != null && (moved || SystemClock.uptimeMillis() < light.restUntil)) return;
+        // and a still photo rests between copies. A picture with no glow yet still gets its first.
+        if (light.face != null && (moved || SystemClock.uptimeMillis() < light.restUntil)) return;
         light.asking = true;
         try {
             if (!light.inView.isEmpty()) {
-                // A letterboxed story or reel photo: copy the picture, not the black bands of its view.
+                // A letterboxed story photo: copy the picture, not the black bands of its view.
                 media.getLocationInWindow(where);
                 aim.set(light.inView);
                 aim.offset(where[0], where[1]);
@@ -1349,9 +1008,7 @@ public final class AmbientLight {
     static void putBack() {
         main.removeCallbacks(TICK);
         ticking = false;
-        parted = null;
         for (Map.Entry<View, Light> entry : new ArrayList<>(lights.entrySet())) {
-            if (entry.getValue().kind == Kind.STORY) noteStoryGlowOut(entry.getValue());
             if (entry.getKey() != null) entry.getValue().takeEdges(entry.getKey());
         }
         for (Map.Entry<View, Glow> entry : new ArrayList<>(glows.entrySet())) {
@@ -1376,10 +1033,6 @@ public final class AmbientLight {
         ids.putForTests(Utils.resourcePackage(context), REEL_FRAME, id);
     }
 
-    static void storyGlowOutForTests(Consumer<View> stand) {
-        storyGlowOut = stand;
-    }
-
     static void storyIdForTests(Context context, int id) {
         ids.putForTests(Utils.resourcePackage(context), STORY_FRAME, id);
     }
@@ -1390,14 +1043,6 @@ public final class AmbientLight {
 
     static void footerIdForTests(Context context, int id) {
         ids.putForTests(Utils.resourcePackage(context), REEL_FOOTER, id);
-    }
-
-    /**
-     * Tests give a photo reel's frame, [name] one of {@link ReelCorners#PHOTO_FRAMES}, or the view round
-     * a carousel's video, {@link #CAROUSEL_VIDEO}, an id of their own.
-     */
-    static void reelIdForTests(Context context, String name, int id) {
-        ids.putForTests(Utils.resourcePackage(context), name, id);
     }
 
     static void chatIdForTests(Context context, int id) {
@@ -1417,11 +1062,6 @@ public final class AmbientLight {
 
     static int litForTests() {
         return lights.size();
-    }
-
-    /** How many times the tick has run since the last reset. For tests. */
-    static int ticksForTests() {
-        return ticks;
     }
 
     @Nullable
@@ -1463,15 +1103,11 @@ public final class AmbientLight {
             sessions.clear();
         }
         putBack();
-        storyGlowsOut.clear();
-        storyGlowOut = StoryBands::glowWentOut;
         frames.clear();
-        pagers.clear();
         cutCorners.clear();
         drawing.clear();
         sampler = SCREEN;
         logged = false;
-        ticks = 0;
         blurInBuildForTests = null;
         barRef = null;
         wearsGlass = GlassTabBar::wearsGlass;
@@ -1567,16 +1203,7 @@ public final class AmbientLight {
 
         /** Takes [found] as the bar over the reel's foot now. */
         void keepFooter(@Nullable View found) {
-            View before = footer();
-            if (before == found) return;
-            if (before != null) putOut(before, this);
             footer = found == null ? null : new WeakReference<>(found);
-        }
-
-        /** The bar over the reel's foot, or null. */
-        @Nullable
-        View footer() {
-            return footer == null ? null : footer.get();
         }
 
         /** The view a story's frame sits in below the stage, or null. */
@@ -1665,11 +1292,7 @@ public final class AmbientLight {
             }
             int depth = Math.round(EDGE_DP * stage.getResources().getDisplayMetrics().density);
             boolean upAndDown = stage.getHeight() > media.getHeight();
-            // A carousel page's sides meet the pages beside it. A swipe, or Peek at the next carousel page, leaves
-            // the glow room there, and a side that faded each time cut a picture running across two pages (#906).
-            boolean sides = !carouselPage(media, stage);
-            edges.fit(media.getWidth(), media.getHeight(), depth, upAndDown,
-                    sides && lit.left > 0, sides && lit.right < stage.getWidth(), stage);
+            edges.fit(media.getWidth(), media.getHeight(), depth, upAndDown, lit.left > 0, lit.right < stage.getWidth(), stage);
         }
 
         /** Takes Blend post edges off [media]. */
@@ -1681,31 +1304,22 @@ public final class AmbientLight {
 
         /**
          * Finds where [media]'s picture is on [stage] now, and on the host round it. A picture less
-         * than half across the screen, like a carousel's next page, gets no glow, except a story being
-         * swiped away, which stays lit where it was until the next one is lit. A picture filling its
-         * stage glows on the host only. True when it moved, or the spread changed.
+         * than half across the screen, like a carousel's next page, gets no glow. A picture filling
+         * its stage glows on the host only. True when it moved, or the spread changed.
          */
         boolean place(View media, ViewGroup stage) {
-            boolean story = kind == Kind.STORY;
             at.setEmpty();
-            boolean showing = media.isShown() && media.getGlobalVisibleRect(at);
-            boolean enough = showing && at.width() * 2 >= media.getWidth();
-            // Letting go here left the strips bare for a frame at each swipe, white on a light theme (#751).
-            // Still tall on the screen means it's turning away, not being pulled down to close.
-            if (story && showing && !enough && at.height() * 2 >= media.getHeight() && !hostLit.isEmpty()
-                    && !otherStoryLit(this)) {
-                return false;
-            }
             inView.setEmpty();
+            boolean story = kind == Kind.STORY;
             boolean fills = false;
-            if (enough) {
+            if (media.isShown() && media.getGlobalVisibleRect(at) && at.width() * 2 >= media.getWidth()) {
                 at.setEmpty();
                 if (kind != Kind.POST && media instanceof TextureView) {
                     ((TextureView) media).getTransform(transform);
                     content.set(0, 0, media.getWidth(), media.getHeight());
                     transform.mapRect(content);
                     content.round(at);
-                } else if ((story || kind == Kind.REEL) && media instanceof ImageView && ((ImageView) media).getDrawable() != null
+                } else if (story && media instanceof ImageView && ((ImageView) media).getDrawable() != null
                         && ((ImageView) media).getDrawable().getIntrinsicWidth() > 0
                         && ((ImageView) media).getDrawable().getIntrinsicHeight() > 0) {
                     // A photo letterboxed inside its own view: where the drawable lands, padding included.
@@ -1734,27 +1348,19 @@ public final class AmbientLight {
                 onHost.set(at);
                 onto(stage, band, onHost);
             }
-            // The host leaves the stage to draw its own part, so a picture just short of the stage keeps
-            // its glow there: 456's reels sit 12 px in from their page, and those rims stayed black (#796).
-            if (fills && (onHost.isEmpty() || coversToThePixel(at, stage))) at.setEmpty();
+            if (fills) at.setEmpty();
             int reach = Math.round(Settings.AMBIENT_LIGHT_SPREAD.get().dp * stage.getResources().getDisplayMetrics().density);
             // A story's bands can be deeper than the glow reaches, so the glow reaches the edge of the
             // host, or of the stage without one. Both draw it the same way, so it runs on unbroken. A
-            // reel's reaches the host's edges too, past the tab bar, which draws the host's glow, and a
-            // reel with no host fills its stage's bands the same way, so a reel opened from a profile or
-            // the Reels tab glows like one opened from a link (#689).
-            // With Move story controls off the story on, the story's controls sit in its bands (#902),
-            // so its glow fills them out to the window's edges instead of fading out on the way.
-            int fill = story && Settings.STORY_CONTROLS_OFF_STORY.get() ? BANDS_FILLED : 1;
+            // reel's reaches the host's edges too, past the tab bar, which draws the host's glow.
             if ((story || kind == Kind.REEL) && !onHost.isEmpty()) {
-                reach = Math.max(reach, farthest(onHost, band) * fill);
-            } else if ((story || kind == Kind.REEL) && !at.isEmpty()) {
-                reach = Math.max(reach, farthest(at, stage) * fill);
+                reach = Math.max(reach, farthest(onHost, band));
+            } else if (story && !at.isEmpty()) {
+                reach = Math.max(reach, farthest(at, stage));
             }
             int cut = -1;
             View foot = footer == null ? null : footer.get();
-            // An empty bar, the comment box's room kept with the box hidden, wears the glow instead (#796).
-            if (band != null && !onHost.isEmpty() && foot != null && foot.isShown() && !emptyFooter(foot)) {
+            if (band != null && !onHost.isEmpty() && foot != null && foot.isShown()) {
                 foot.getLocationInWindow(footerAt);
                 band.getLocationInWindow(hostAt);
                 cut = footerAt[1] - hostAt[1];
@@ -1768,9 +1374,7 @@ public final class AmbientLight {
             View frame = anchor.get();
             if (behind != null && frame != null && media.isShown() && under(frame, behind)) {
                 if (frame.getClipToOutline()) {
-                    // Rounded corners on Reels cuts a reel's frame round the video it shows, not at its own edges.
-                    if (kind == Kind.REEL) fresh.set(RoundedFrames.shown(frame));
-                    else fresh.set(0, 0, frame.getWidth(), frame.getHeight());
+                    fresh.set(0, 0, frame.getWidth(), frame.getHeight());
                     onto(frame, behind, fresh);
                 }
                 // Instagram's media layout paints its own corners solid over the frame, cut round or not (#630).
@@ -1807,12 +1411,6 @@ public final class AmbientLight {
             corner = rounded;
             spread = reach;
             return true;
-        }
-
-        /** Whether [at], a picture on [stage], reaches each of the stage's edges to within {@link #ROUNDING}. */
-        private static boolean coversToThePixel(Rect at, View stage) {
-            return at.left <= ROUNDING && at.top <= ROUNDING
-                    && at.right >= stage.getWidth() - ROUNDING && at.bottom >= stage.getHeight() - ROUNDING;
         }
 
         /** How far in the Rounded corners switch for this kind of picture cuts it, in pixels, or 0 with it off. */
@@ -2208,8 +1806,7 @@ public final class AmbientLight {
      * What Blend post edges lays over a post's picture (#510): at each edge with room past it for the
      * glow, a strip in the page's color, as strong at the edge as what the glow lets through there and
      * gone a little way in. Right at the edge the picture then reads like the glow beside it, so the
-     * edge stops showing as a line. A carousel page's sides get none, since the next page carries the
-     * picture on there (#906).
+     * edge stops showing as a line.
      */
     static final class Edges extends Drawable {
         private final Paint paint = new Paint();
@@ -2295,10 +1892,6 @@ public final class AmbientLight {
         private boolean stories;
         /** A chat's root, as of the last search: what's under it stays dark. */
         private int chat;
-        /** The photo reels' frames the build has, as of the last search (#796). */
-        private int[] photoFrames = new int[0];
-        /** The view round a carousel's video frame, as of the last search, or 0. */
-        private int carouselVideo;
 
         Session(Activity activity) {
             this.activity = new WeakReference<>(activity);
@@ -2332,11 +1925,9 @@ public final class AmbientLight {
                 if (!wanted()) {
                     putBack();
                     detach();
-                    tellStripsOfGlowsOut();
                     return false;
                 }
                 follow();
-                wakeTick();
                 if (laidOut) {
                     boolean feed = feedWanted(), stories = storiesWanted();
                     int frame = 0, storyFrame = 0;
@@ -2362,17 +1953,9 @@ public final class AmbientLight {
                     posts = feed;
                     this.stories = stories;
                     chat = feed ? ids.resolve(owner.getResources(), Utils.resourcePackage(owner), CHAT, false) : 0;
-                    photoFrames = new int[feed ? ReelCorners.PHOTO_FRAMES.length : 0];
-                    for (int i = 0; i < photoFrames.length; i++) {
-                        // A build without one leaves it 0, and only video reels glow there.
-                        photoFrames[i] = ids.resolve(owner.getResources(), Utils.resourcePackage(owner), ReelCorners.PHOTO_FRAMES[i], false);
-                    }
-                    carouselVideo = feed ? ids.resolve(owner.getResources(), Utils.resourcePackage(owner), CAROUSEL_VIDEO, false) : 0;
                     walk(owner, owner.getWindow().getDecorView(), frame, storyFrame, feed && !reelsBlurred(),
                             new int[] {ReelCorners.MAX_VIEWS});
                 }
-                // After the walk, so a story that took another's place keeps its strips lit (#751).
-                tellStripsOfGlowsOut();
             } catch (Throwable failure) {
                 HookStatus.threw(FamilyNames.AMBIENT_LIGHT, HOOK, failure);
             }
@@ -2393,8 +1976,11 @@ public final class AmbientLight {
                 light(owner, view, Kind.POST, null, stageOf(view));
                 return;
             }
-            if ((frame != 0 && view.getId() == frame) || photoFrame(view.getId())) {
-                if (reels) lightReel(owner, view, budget);
+            if (frame != 0 && view.getId() == frame) {
+                if (reels) {
+                    TextureView video = videoIn(view, budget);
+                    if (video != null) light(owner, video, Kind.REEL, null, reelStageOf(video, view));
+                }
                 return;
             }
             if (view instanceof ViewGroup) {
@@ -2403,68 +1989,15 @@ public final class AmbientLight {
             }
         }
 
-        /** Whether [id] is a photo reel's frame: one photo's, or a photo carousel page's picture (#796). */
-        private boolean photoFrame(int id) {
-            if (id == View.NO_ID) return false;
-            for (int photo : photoFrames) {
-                if (photo != 0 && photo == id) return true;
-            }
-            return false;
-        }
-
-        /**
-         * Lights the reel in [frame]: its video, or with none showing a photo reel's picture, which
-         * Instagram shows in a photo view of its own and which stayed dark (#689). [frame] is a
-         * video's frame or a photo reel's (#796), and the picture in it can be the frame itself, a
-         * photo carousel's page. A picture that took the other's place, a video starting over its
-         * cover, puts the old one's light out.
-         */
-        private void lightReel(Activity owner, View frame, int[] budget) {
-            View media = videoIn(frame, budget);
-            if (media != null) {
-                // A photo or a carousel with a song plays the song through a video view that never draws,
-                // over the picture, so the picture is what glows (#1006).
-                ImageView still = ReelCover.stillCoverIn(frame);
-                if (still != null) media = still;
-            }
-            if (media == null) media = reelPhotoIn(frame, frame, photoFrame(frame.getId()), budget);
-            View stale = null;
-            for (Map.Entry<View, Light> entry : lights.entrySet()) {
-                View lit = entry.getKey();
-                if (lit != null && lit != media && entry.getValue().kind == Kind.REEL && (lit == frame || under(lit, frame))) stale = lit;
-            }
-            if (stale != null) drop(stale, lights.get(stale));
-            if (media == null) return;
-            ViewGroup stage = media == frame ? parentOf(media) : reelStageOf(media, frame);
-            if (media instanceof ImageView) {
-                stage = reelPhotoStageOf((ImageView) media, stage);
-            } else if (inCarousel(frame)) {
-                stage = reelVideoStageOf(media, stage);
-            }
-            if (light(owner, media, Kind.REEL, frame, stage) && media instanceof SurfaceView) {
-                HookStatus.counted(FamilyNames.AMBIENT_LIGHT, COUNT_SURFACE_REELS);
-            }
-        }
-
-        /** Whether the video [frame] is a carousel page's, sitting in the view round it, and the video's own size. */
-        private boolean inCarousel(View frame) {
-            ViewParent parent = frame.getParent();
-            return carouselVideo != 0 && parent instanceof View && ((View) parent).getId() == carouselVideo;
-        }
-
-        /**
-         * The first video under [view] that shows: a TextureView, or a SurfaceView, which Instagram's
-         * player can still choose for a reel while a switch here asks for TextureViews, and whose reel
-         * stayed dark, black bands and all (#796).
-         */
+        /** The first video under [view] that shows. */
         @Nullable
-        private View videoIn(View view, int[] budget) {
+        private TextureView videoIn(View view, int[] budget) {
             if (budget[0]-- <= 0 || view.getVisibility() != View.VISIBLE) return null;
-            if (view instanceof TextureView || view instanceof SurfaceView) return view;
+            if (view instanceof TextureView) return (TextureView) view;
             if (view instanceof ViewGroup) {
                 ViewGroup group = (ViewGroup) view;
                 for (int i = 0; i < group.getChildCount(); i++) {
-                    View video = videoIn(group.getChildAt(i), budget);
+                    TextureView video = videoIn(group.getChildAt(i), budget);
                     if (video != null) return video;
                 }
             }

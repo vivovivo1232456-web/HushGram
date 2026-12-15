@@ -11,8 +11,6 @@ import app.morphe.patcher.patch.PatchException
 import app.morphe.patcher.patch.bytecodePatch
 import app.morphe.patcher.util.proxy.mutableTypes.MutableMethod
 import app.morphe.patches.instagram.direct.keep.findMessageParser
-import app.morphe.patches.instagram.direct.keep.messageKeyReader
-import app.morphe.patches.instagram.misc.extension.loadsString
 import app.morphe.patches.instagram.direct.lock.ChatPauseFingerprint
 import app.morphe.patches.instagram.direct.lock.ChatResumeFingerprint
 import app.morphe.patches.instagram.misc.extension.EXTENSION_PACKAGE
@@ -49,14 +47,8 @@ internal const val KEY_SENDER = "user_id"
 internal const val KEY_SENT = "is_sent_by_viewer"
 internal const val KEY_TEXT = "text"
 internal const val KEY_KIND = "item_type"
-/** The id of the media a message shares, its pk, which the chat reels read (#738); the history doesn't. */
-internal const val KEY_SHARED = "original_media_igid"
 
-/**
- * The message class and the fields the extension reads, all in it. [kind] is null when the type isn't an
- * enum, and [shared], the id of the media a message shares, when the build's messages keep none the
- * extension can read.
- */
+/** The message class and the fields the extension reads, all in it. [kind] is null when the type isn't an enum. */
 internal class MessageFields(
     val owner: String,
     val id: FieldReference,
@@ -65,7 +57,6 @@ internal class MessageFields(
     val sent: FieldReference,
     val text: FieldReference,
     val kind: FieldReference?,
-    val shared: FieldReference? = null,
 )
 
 internal class ChatHistoryTargets(
@@ -86,8 +77,7 @@ private fun refuse(why: String): Nothing = throw PatchException("$CHAT_HISTORY_P
 val chatHistoryPatch = bytecodePatch(
     name = "Chat history tools",
     description = "Tap the clock button at the top of a chat, or long press its name, to jump to its first message " +
-        "or to a date, or to save the chat as a text file. Select messages there ticks messages to copy, share or save. " +
-        "The chat loads its older messages on its own, with a count " +
+        "or to a date, or to save the chat as a text file. The chat loads its older messages on its own, with a count " +
         "and a Cancel button. Both start off. Turn them on in HushGram settings > Messages.",
 ) {
     category("Messages")
@@ -197,9 +187,7 @@ internal fun writeMessageBridges(f: MessageFields, bridges: Map<String, MutableM
  * shared with another key (text, and the type). All of them sit in one public class.
  */
 internal fun BytecodePatchContext.findMessageFields(): MessageFields {
-    val parser = findMessageParser()
-    // From 458 the keys the history reads are read by the key reader the builder shares with other messages.
-    val parse = messageKeyReader(parser)?.second?.takeIf { loadsString(it, KEY_ID) } ?: parser
+    val parse = findMessageParser()
     val code = parse.implementation?.instructions?.toList() ?: refuse("the message parser has no code")
     val address = IntArray(code.size + 1)
     code.forEachIndexed { index, instruction -> address[index + 1] = address[index] + instruction.codeUnits }
@@ -231,7 +219,6 @@ internal fun BytecodePatchContext.findMessageFields(): MessageFields {
     val sent = storeFor(KEY_SENT, Opcode.IPUT_BOOLEAN)
     val text = storeFor(KEY_TEXT, Opcode.IPUT_OBJECT)
     val kind = storeFor(KEY_KIND, Opcode.IPUT_OBJECT)
-    val shared = if (code.indices.count { stringLoadedAt(code, it) == KEY_SHARED } == 1) storeFor(KEY_SHARED, Opcode.IPUT_OBJECT) else null
     for ((key, field) in listOf(KEY_ID to id, KEY_TIME to time, KEY_SENDER to sender, KEY_TEXT to text)) {
         if (field.type != STRING) refuse("the message's $key isn't text")
     }
@@ -251,11 +238,5 @@ internal fun BytecodePatchContext.findMessageFields(): MessageFields {
     }
     val kindClass = classDefByOrNull(kind.type)
     val kindField = kind.takeIf { kindClass != null && kindClass.superclass == ENUM && AccessFlags.PUBLIC.isSet(kindClass.accessFlags) }
-    val sharedField = shared?.takeIf { field ->
-        field.type == STRING && field.definingClass == owner && ownerClass.fields.any {
-            it.name == field.name && it.type == field.type &&
-                AccessFlags.PUBLIC.isSet(it.accessFlags) && !AccessFlags.STATIC.isSet(it.accessFlags)
-        }
-    }
-    return MessageFields(owner, id, time, sender, sent, text, kindField, sharedField)
+    return MessageFields(owner, id, time, sender, sent, text, kindField)
 }

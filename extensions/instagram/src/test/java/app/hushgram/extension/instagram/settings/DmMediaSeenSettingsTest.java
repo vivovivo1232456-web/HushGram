@@ -36,7 +36,7 @@ public class DmMediaSeenSettingsTest {
         RuntimeEnvironment.getApplication().getApplicationInfo().targetSdkVersion = 37;
         Settings.VIEW_DM_MEDIA_ANONYMOUSLY.resetToDefault();
         Settings.VIEW_STORIES_ANONYMOUSLY.resetToDefault();
-        HushgramPreferenceFragment.riskNoticeOffForTests = true;
+        Settings.SIGN_IN_NOTICE_HIDDEN.save(true);
         BaseSettings.PAUSED.save(false);
         BaseSettings.SAFE_MODE.save(false);
         PauseForTests.resume();
@@ -47,7 +47,7 @@ public class DmMediaSeenSettingsTest {
         Utils.awaitBackgroundTasksForTests();
         PatchFamily.inBuildForTests = null;
         Settings.VIEW_DM_MEDIA_ANONYMOUSLY.resetToDefault();
-        HushgramPreferenceFragment.riskNoticeOffForTests = false;
+        Settings.SIGN_IN_NOTICE_HIDDEN.resetToDefault();
         BaseSettings.PAUSED.save(false);
         PauseForTests.resume();
     }

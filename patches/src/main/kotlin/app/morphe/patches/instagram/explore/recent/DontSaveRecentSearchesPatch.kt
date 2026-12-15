@@ -22,7 +22,6 @@ import app.morphe.patches.instagram.misc.extension.requireStatusMethod
 import app.morphe.patches.instagram.misc.extension.uniqueMethod
 import app.morphe.patches.instagram.misc.settings.settingsPatch
 import app.morphe.patches.shared.compat.AppCompatibilities
-import app.morphe.util.readOnly
 import com.android.tools.smali.dexlib2.AccessFlags
 import com.android.tools.smali.dexlib2.iface.Method
 import com.android.tools.smali.dexlib2.iface.instruction.ReferenceInstruction
@@ -55,8 +54,7 @@ internal object RegisterRecentSearchFingerprint : Fingerprint(
 val dontSaveRecentSearchesPatch = bytecodePatch(
     name = "Don't save recent searches",
     description = "Keeps the accounts and tags you open from search out of your Recent list. Searches already in " +
-        "Recent stay until you clear them. Starts off. Turn it on in HushGram settings > Explore. " +
-        "Meta can see this one.",
+        "Recent stay until you clear them. Starts off. Turn it on in HushGram settings > Explore.",
     default = true,
 ) {
     category("Privacy")
@@ -110,6 +108,6 @@ internal fun MutableMethod.askFirst() {
     )
 }
 
-private fun Method.callsListAddAt(): Boolean = readOnly().implementation?.instructions?.any {
+private fun Method.callsListAddAt(): Boolean = implementation?.instructions?.any {
     ((it as? ReferenceInstruction)?.reference as? MethodReference)?.toString() == LIST_ADD_AT
 } == true

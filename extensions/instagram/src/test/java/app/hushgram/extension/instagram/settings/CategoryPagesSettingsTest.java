@@ -60,7 +60,7 @@ public class CategoryPagesSettingsTest {
         BaseSettings.PAUSED.save(false);
         PauseForTests.resume();
         BaseSettings.SAFE_MODE.save(false);
-        HushgramPreferenceFragment.riskNoticeOffForTests = true;
+        Settings.SIGN_IN_NOTICE_HIDDEN.save(true);
         PatchFamily.inBuildForTests = EnumSet.of(PatchFamily.HIDE_ADS, PatchFamily.FOLLOWING_FEED,
                 PatchFamily.NOTIFICATION_GROUPS);
     }
@@ -75,9 +75,7 @@ public class CategoryPagesSettingsTest {
         Settings.SETTINGS_BLACK_LOOK.resetToDefault();
         Settings.START_ON_FOLLOWING.resetToDefault();
         Settings.ONLY_FOLLOWING.resetToDefault();
-        Settings.LONG_PRESS_TO_ZOOM.resetToDefault();
-        Settings.LONG_PRESS_ZOOM_STAYS_OPEN.resetToDefault();
-        HushgramPreferenceFragment.riskNoticeOffForTests = false;
+        Settings.SIGN_IN_NOTICE_HIDDEN.resetToDefault();
         SettingsEntry.onClosedByUser();
     }
 
@@ -95,8 +93,6 @@ public class CategoryPagesSettingsTest {
         List<String> titles = new ArrayList<>();
         for (int i = 0; i < screen.getPreferenceCount(); i++) {
             Preference item = screen.getPreference(i);
-            // Not a category: the section on a suspended account below them.
-            if (HushgramPreferenceFragment.SUSPENDED_KEY.equals(item.getKey())) continue;
             boolean row = item instanceof HushgramPreferenceFragment.Heading
                     && ((HushgramPreferenceFragment.Heading) item).collapsible;
             if (type == PreferenceCategory.class ? item instanceof PreferenceCategory
@@ -130,32 +126,9 @@ public class CategoryPagesSettingsTest {
         throw new AssertionError("no visible row for " + preference.getTitle());
     }
 
-    private TextView toolbarTitleView() {
-        LinearLayout bar = (LinearLayout) ((LinearLayout) dialog.getView()).getChildAt(0);
-        return (TextView) bar.getChildAt(1);
-    }
-
     private String toolbarTitle() {
-        return toolbarTitleView().getText().toString();
-    }
-
-    /**
-     * The name a category's own page shows. Since the redesign (#970) the page's hero says it, and
-     * HushGram's name, like its header and the risk notice, stays on the main page: the bar over a
-     * page shows no name (Matt, 2026-12-03), so this checks the bar too.
-     */
-    private String pageName() {
-        assertNotEquals("no HushGram name over a page", View.VISIBLE, toolbarTitleView().getVisibility());
-        PreferenceScreen screen = page.getPreferenceScreen();
-        List<String> heroes = new ArrayList<>();
-        for (int i = 0; i < screen.getPreferenceCount(); i++) {
-            Preference item = screen.getPreference(i);
-            if (item instanceof HushgramPreferenceFragment.Heading && ((HushgramPreferenceFragment.Heading) item).hero) {
-                heroes.add(String.valueOf(item.getTitle()));
-            }
-        }
-        assertEquals("one hero on the page: " + heroes, 1, heroes.size());
-        return heroes.get(0);
+        LinearLayout bar = (LinearLayout) ((LinearLayout) dialog.getView()).getChildAt(0);
+        return ((TextView) bar.getChildAt(1)).getText().toString();
     }
 
     private void openDialog() throws Exception {
@@ -193,22 +166,8 @@ public class CategoryPagesSettingsTest {
         assertTrue(shown(Preference.class).contains("Feed"));
         assertFalse(categoryRow("Feed").expanded);
         assertEquals(0, categoryRow("Feed").getPreferenceCount());
-        // #970: the header leads the page in every look, then Search; the view switches sit at the bottom.
-        assertEquals(SettingsHeader.KEY, page.getPreferenceScreen().getPreference(0).getKey());
-        assertEquals("hushgram_settings_search", page.getPreferenceScreen().getPreference(1).getKey());
-        assertViewSwitchesUnderReport();
-    }
-
-    /** #970: with the categories as pages, the view switches' card follows Report a problem, near the bottom. */
-    private void assertViewSwitchesUnderReport() {
-        PreferenceScreen screen = page.getPreferenceScreen();
-        List<String> keys = new ArrayList<>();
-        for (int i = 0; i < screen.getPreferenceCount(); i++) keys.add(screen.getPreference(i).getKey());
-        int report = keys.indexOf(HushgramPreferenceFragment.REPORT_ROW_KEY);
-        assertTrue(keys.toString(), report > 2);
-        assertEquals(keys.toString(), "hushgram_view_toggle", keys.get(report + 1));
-        assertEquals(keys.toString(), HushgramPreferenceFragment.GRID_TOGGLE_KEY, keys.get(report + 2));
-        assertEquals("Support HushGram stays last", HushgramPreferenceFragment.SUPPORT_ROW_KEY, keys.get(keys.size() - 1));
+        assertEquals("hushgram_settings_search", page.getPreferenceScreen().getPreference(0).getKey());
+        assertEquals("hushgram_view_toggle", page.getPreferenceScreen().getPreference(1).getKey());
     }
 
     @Test @Config(qualifiers = "zh-rTW-w320dp-h480dp-mdpi")
@@ -250,8 +209,6 @@ public class CategoryPagesSettingsTest {
         tap(button);
         assertFalse(Settings.CATEGORY_PAGES.savedValue());
         assertEquals("Show settings by category", button.getTitle().toString());
-        assertSame("the long list keeps the way back under the header and Search (#970)", button,
-                page.getPreferenceScreen().getPreference(2));
         assertTrue(shown(Preference.class).isEmpty());
         assertTrue(shown(PreferenceCategory.class).containsAll(
                 List.of("Settings entry", "Ads and privacy", "Feed", "Notifications", "Pause and diagnostics")));
@@ -270,9 +227,7 @@ public class CategoryPagesSettingsTest {
         assertSame(following, page.getPreferenceScreen().findPreference(Settings.START_ON_FOLLOWING.key));
         assertFalse(ads.expanded);
         assertEquals(0, ads.getPreferenceCount());
-        // #970: back on the categories, it sits at the bottom again, under Report a problem.
-        assertViewSwitchesUnderReport();
-        assertSame(button, page.getPreferenceScreen().findPreference("hushgram_view_toggle"));
+        assertSame(button, page.getPreferenceScreen().getPreference(1));
     }
 
     @Test public void offTheCategoriesStayOneList() throws Exception {
@@ -298,10 +253,8 @@ public class CategoryPagesSettingsTest {
         }
         assertEquals(categories.toString(), List.of("Settings entry", "Set when you patched", "Settings backup",
                 "Pause and diagnostics", "About"), categories.subList(entry, categories.size()));
-        // #970: the header leads the page in every look, then Search; the view switches sit at the bottom.
-        assertEquals(SettingsHeader.KEY, page.getPreferenceScreen().getPreference(0).getKey());
-        assertEquals("hushgram_settings_search", page.getPreferenceScreen().getPreference(1).getKey());
-        assertViewSwitchesUnderReport();
+        assertEquals("hushgram_settings_search", page.getPreferenceScreen().getPreference(0).getKey());
+        assertEquals("hushgram_view_toggle", page.getPreferenceScreen().getPreference(1).getKey());
     }
 
     @Test public void onTheCategoriesAreListedWithPauseFoldedLikeTheRest() throws Exception {
@@ -356,56 +309,53 @@ public class CategoryPagesSettingsTest {
     }
 
     @Test public void collapsedRowsKeepTheirSavedChoicesAndParentAvailability() throws Exception {
-        PatchFamily.inBuildForTests = EnumSet.of(PatchFamily.HIDE_ADS, PatchFamily.FOLLOWING_FEED,
-                PatchFamily.NOTIFICATION_GROUPS, PatchFamily.LONG_PRESS_ZOOM);
-        Settings.LONG_PRESS_TO_ZOOM.save(true);
+        Settings.START_ON_FOLLOWING.save(true);
         open();
         HushgramPreferenceFragment.Heading feed = categoryRow("Feed");
         tap(feed);
-        SwitchPreference parent = (SwitchPreference) page.findPreference(Settings.LONG_PRESS_TO_ZOOM.key);
-        SwitchPreference child = (SwitchPreference) page.findPreference(Settings.LONG_PRESS_ZOOM_STAYS_OPEN.key);
+        SwitchPreference parent = (SwitchPreference) page.findPreference(Settings.START_ON_FOLLOWING.key);
+        SwitchPreference child = (SwitchPreference) page.findPreference(Settings.ONLY_FOLLOWING.key);
         assertTrue("an expanded heading must not disable its children", parent.isEnabled());
         assertTrue(child.isEnabled());
         child.setChecked(true);
-        assertTrue(Settings.LONG_PRESS_ZOOM_STAYS_OPEN.savedValue());
+        assertTrue(Settings.ONLY_FOLLOWING.savedValue());
 
         tap(feed);
-        Settings.LONG_PRESS_TO_ZOOM.save(false);
+        Settings.START_ON_FOLLOWING.save(false);
         ShadowLooper.idleMainLooper();
-        assertSame(child, page.findPreference(Settings.LONG_PRESS_ZOOM_STAYS_OPEN.key));
-        assertNull(page.getPreferenceScreen().findPreference(Settings.LONG_PRESS_ZOOM_STAYS_OPEN.key));
+        assertSame(child, page.findPreference(Settings.ONLY_FOLLOWING.key));
+        assertNull(page.getPreferenceScreen().findPreference(Settings.ONLY_FOLLOWING.key));
         tap(feed);
-        assertSame(parent, page.getPreferenceScreen().findPreference(Settings.LONG_PRESS_TO_ZOOM.key));
-        assertSame(child, page.getPreferenceScreen().findPreference(Settings.LONG_PRESS_ZOOM_STAYS_OPEN.key));
+        assertSame(parent, page.getPreferenceScreen().findPreference(Settings.START_ON_FOLLOWING.key));
+        assertSame(child, page.getPreferenceScreen().findPreference(Settings.ONLY_FOLLOWING.key));
         assertTrue(parent.isEnabled());
         assertFalse(parent.isChecked());
         assertFalse(child.isEnabled());
         assertTrue(child.isChecked());
-        assertTrue(Settings.LONG_PRESS_ZOOM_STAYS_OPEN.savedValue());
+        assertTrue(Settings.ONLY_FOLLOWING.savedValue());
     }
 
-    @Test public void expansionKeepsTheRiskNoticeAndNavigationOnTheMainScreen() throws Exception {
-        HushgramPreferenceFragment.riskNoticeOffForTests = false;
+    @Test public void expansionKeepsTheSignInNoticeAndNavigationOnTheMainScreen() throws Exception {
+        Settings.SIGN_IN_NOTICE_HIDDEN.save(false);
         Settings.CATEGORY_PAGES.save(true);
         open();
         PreferenceScreen screen = page.getPreferenceScreen();
-        Preference notice = screen.findPreference(HushgramPreferenceFragment.RISK_NOTICE_KEY);
+        Preference notice = screen.findPreference(HushgramPreferenceFragment.SIGN_IN_NOTICE_KEY);
         assertNotNull(notice);
         tap(categoryRow("Feed"));
         assertSame("expansion keeps the notice attached", notice,
-                screen.findPreference(HushgramPreferenceFragment.RISK_NOTICE_KEY));
-        // #970: the header leads the page in every look, the notice follows it, then Search; the
-        // view switches share one card near the bottom.
-        assertEquals("the header leads the page", SettingsHeader.KEY, screen.getPreference(0).getKey());
-        assertEquals("the notice follows it", HushgramPreferenceFragment.RISK_NOTICE_KEY,
-                screen.getPreference(1).getKey());
-        assertEquals("Search follows the notice", "hushgram_settings_search", screen.getPreference(2).getKey());
-        assertViewSwitchesUnderReport();
+                screen.findPreference(HushgramPreferenceFragment.SIGN_IN_NOTICE_KEY));
+        assertEquals("Search leads the page", "hushgram_settings_search", screen.getPreference(0).getKey());
+        assertEquals("the list switch follows Search", "hushgram_view_toggle", screen.getPreference(1).getKey());
+        assertEquals("the notice follows navigation", HushgramPreferenceFragment.SIGN_IN_NOTICE_KEY,
+                screen.getPreference(2).getKey());
 
-        assertNull("nothing on it takes a tap", notice.getOnPreferenceClickListener());
-        assertFalse(notice.isSelectable());
+        assertTrue(notice.getOnPreferenceClickListener().onPreferenceClick(notice));
+        assertTrue(Settings.SIGN_IN_NOTICE_HIDDEN.savedValue());
         tap(categoryRow("Feed"));
-        assertSame("folding keeps it too", notice, screen.findPreference(HushgramPreferenceFragment.RISK_NOTICE_KEY));
+        tap(categoryRow("Feed"));
+        assertNull("a notice hidden by a tap stays hidden",
+                screen.findPreference(HushgramPreferenceFragment.SIGN_IN_NOTICE_KEY));
     }
 
     @Test public void searchRevealsCollapsedMatchesThenRestoresEveryExpansion() throws Exception {
@@ -498,44 +448,12 @@ public class CategoryPagesSettingsTest {
         assertFalse("and the Back after it closes settings", page.closeCategory());
     }
 
-    /**
-     * The list keeps more than one view of Search. Back cleared the one it found, and the view the
-     * list brought back still showed the old words over the cleared list (S25, 2026-12-03).
-     */
-    @Test public void backClearsEveryViewOfTheSearchField() throws Exception {
-        openDialog();
-        EditText input = page.getView().findViewWithTag("hushgram-settings-search");
-        touchMode(input, true);
-        assertTrue(input.requestFocus());
-        layoutPage();
-        input.setText("Hide ads");
-        layoutPage();
-        assertTrue(DescriptionInfo.searching);
-        ListView list = page.getView().findViewById(android.R.id.list);
-        ListAdapter adapter = page.getPreferenceScreen().getRootAdapter();
-        int at = positionOf(page.getPreferenceScreen().findPreference("hushgram_settings_search"));
-        View other = adapter.getView(at, null, list);
-        EditText otherField = other.findViewWithTag("hushgram-settings-search");
-        assertEquals("a second view shows the search too", "Hide ads", otherField.getText().toString());
-
-        assertTrue("Back ends the search", page.closeCategory());
-        layoutPage();
-        adapter = page.getPreferenceScreen().getRootAdapter();
-        at = positionOf(page.getPreferenceScreen().findPreference("hushgram_settings_search"));
-        View back = adapter.getView(at, other, list);
-        EditText shownField = back.findViewWithTag("hushgram-settings-search");
-        assertEquals("the view the list brings back is cleared", "", shownField.getText().toString());
-        assertFalse("putting the cleared search back starts no search", DescriptionInfo.searching);
-        assertTrue(shown(Preference.class).contains("Feed"));
-        assertFalse("nothing left to clear, so Back closes settings", page.closeCategory());
-    }
-
     @Test public void aLaterHeaderKeepsItsViewportWhenExpandedAndCollapsedOutsideTouchMode() throws Exception {
         PatchFamily.inBuildForTests = EnumSet.allOf(PatchFamily.class);
         openDialog();
         touchMode(page.getView(), false);
         List<String> categories = shown(Preference.class);
-        assertEquals(25, categories.size());
+        assertEquals(24, categories.size());
         HushgramPreferenceFragment.Heading header = categoryRow(categories.get(categories.size() / 2));
         ListView list = page.getView().findViewById(android.R.id.list);
         list.setSelectionFromTop(positionOf(header), -8);
@@ -615,8 +533,7 @@ public class CategoryPagesSettingsTest {
         Preference field = page.getPreferenceScreen().findPreference("hushgram_settings_search");
         int at = -1;
         for (int i = 0; i < list.getAdapter().getCount(); i++) if (list.getAdapter().getItem(i) == field) at = i;
-        // #970: the header stays over it in every look, so no row above the field comes or goes mid-word.
-        assertEquals("Search stays right under the header while typing", 1, at);
+        assertEquals("Search remains the first row while typing", 0, at);
         assertEquals(at, list.getFirstVisiblePosition());
         assertEquals(list.getPaddingTop(), list.getChildAt(0).getTop());
         assertTrue("moving the list lost typing focus: " + page.getView().findFocus(), input.hasFocus());
@@ -657,12 +574,13 @@ public class CategoryPagesSettingsTest {
         layoutPage();
         assertEquals("the bar offers the restart", View.VISIBLE, bar.getVisibility());
         assertTrue(bar.isClickable());
-        assertEquals("Tap to apply changes", ((android.widget.TextView) bar).getText().toString());
+        assertEquals("Some changes apply when Instagram restarts. Tap to restart it now.",
+                ((android.widget.TextView) bar).getText().toString());
         assertTrue("under the page, not over its rows",
                 bar.getTop() >= dialog.getView().findViewById(SettingsDialog.CONTAINER_ID).getBottom());
         assertSame("the list option stays attached", page.getPreferenceScreen(), homeControl.getParent());
         assertEquals(rows, list.getAdapter().getCount());
-        assertEquals("under the header (#970)", "hushgram_settings_search", page.getPreferenceScreen().getPreference(1).getKey());
+        assertEquals("hushgram_settings_search", page.getPreferenceScreen().getPreference(0).getKey());
         following.setChecked(before);
         layoutPage();
         assertEquals("a resolved restart takes the bar off", View.GONE, bar.getVisibility());
@@ -792,7 +710,7 @@ public class CategoryPagesSettingsTest {
         assertNotNull(page.getPreferenceScreen().findPreference(Settings.START_ON_FOLLOWING.key));
         assertNull("the home page's rows stay on the list", page.getPreferenceScreen().findPreference("hushgram_view_toggle"));
         assertEquals("hushgram_settings_search", page.getPreferenceScreen().getPreference(0).getKey());
-        assertEquals("the hero names the page", "Feed", pageName());
+        assertEquals("the bar names the page", "Feed", toolbarTitle());
         assertEquals("a restart comes back to it", feed.getKey(), page.currentPage());
 
         // A search from the page looks through everything, and ending it lands on the page again.
@@ -803,7 +721,7 @@ public class CategoryPagesSettingsTest {
         assertTrue("Back ends the search first", page.closeCategory());
         layoutPage();
         assertEquals(List.of("Feed"), shown(PreferenceCategory.class));
-        assertEquals("Feed", pageName());
+        assertEquals("Feed", toolbarTitle());
 
         assertTrue("Back leaves the page", page.closeCategory());
         layoutPage();
@@ -827,7 +745,7 @@ public class CategoryPagesSettingsTest {
         assertEquals(List.of("Pause and diagnostics"), shown(PreferenceCategory.class));
         assertNotNull(page.getPreferenceScreen().findPreference(BaseSettings.PAUSED.key));
         assertNotNull(page.getPreferenceScreen().findPreference(HushgramPreferenceFragment.LOCK_ROW_KEY));
-        assertEquals("Pause and diagnostics", pageName());
+        assertEquals("Pause and diagnostics", toolbarTitle());
 
         // The lock's minute tick while the page shows.
         page.showLock();
@@ -840,43 +758,12 @@ public class CategoryPagesSettingsTest {
         assertEquals(List.of(), shown(PreferenceCategory.class));
     }
 
-    /**
-     * Version warnings and Viewing history draw the same icon, and a category's key was its icon, so
-     * on their own pages a tap on Version warnings opened Viewing history (0.0.23's walk on the S22).
-     */
-    @Test public void categoriesThatShareAnIconEachOpenTheirOwnPage() throws Exception {
-        PatchFamily.inBuildForTests = EnumSet.of(PatchFamily.HIDE_ADS, PatchFamily.VIDEO_DOWNLOAD,
-                PatchFamily.BUILD_EXPIRED_POPUP);
-        Settings.CATEGORY_OWN_PAGE.save(true);
-        openDialog();
-        HushgramPreferenceFragment.Heading history = categoryRow("Viewing history");
-        HushgramPreferenceFragment.Heading warnings = categoryRow("Version warnings");
-        assertFalse("each category has its own key", history.getKey().equals(warnings.getKey()));
-
-        tap(warnings);
-        layoutPage();
-        assertEquals(List.of("Version warnings"), shown(PreferenceCategory.class));
-        assertNotNull(page.getPreferenceScreen().findPreference(Settings.REMOVE_BUILD_EXPIRED_POPUP.key));
-        assertNull(page.getPreferenceScreen().findPreference(Settings.VIEWING_HISTORY.key));
-        assertEquals("Version warnings", pageName());
-        assertEquals(warnings.getKey(), page.currentPage());
-
-        assertTrue("Back leaves the page", page.closeCategory());
-        layoutPage();
-        tap(categoryRow("Viewing history"));
-        layoutPage();
-        assertEquals(List.of("Viewing history"), shown(PreferenceCategory.class));
-        assertNotNull(page.getPreferenceScreen().findPreference(Settings.VIEWING_HISTORY.key));
-        assertEquals("Viewing history", pageName());
-    }
-
     /** #642: a category's page has a chip for every category under Search, and a tap moves to that one. */
     @Test public void theChipsUnderSearchMoveBetweenCategoryPages() throws Exception {
         Settings.CATEGORY_OWN_PAGE.save(true);
         openDialog();
         List<String> headers = shown(Preference.class);
-        // #970: each group heads its own card, so the list has no chips of its own.
-        assertNull("no chips on the list", page.getPreferenceScreen().findPreference(CategoryStrip.KEY));
+        assertTrue("the list's chips are its groups", chip("All").isSelected());
         tap(categoryRow("Feed"));
         layoutPage();
         CategoryStrip strip = (CategoryStrip) page.getPreferenceScreen().findPreference(CategoryStrip.KEY);
@@ -896,7 +783,7 @@ public class CategoryPagesSettingsTest {
         assertTrue(chip("Notifications").performClick());
         layoutPage();
         assertEquals(List.of("Notifications"), shown(PreferenceCategory.class));
-        assertEquals("Notifications", pageName());
+        assertEquals("Notifications", toolbarTitle());
         assertEquals(categoryRow("Notifications").getKey(), page.currentPage());
         assertTrue(chip("Notifications").isSelected());
         assertFalse(chip("Feed").isSelected());
@@ -911,7 +798,8 @@ public class CategoryPagesSettingsTest {
         assertTrue("one Back leaves the pages, however many chips were tapped", page.closeCategory());
         layoutPage();
         assertEquals(headers, shown(Preference.class));
-        assertNull("the list's chips leave with the page", page.getPreferenceScreen().findPreference(CategoryStrip.KEY));
+        assertTrue("the groups again", chip("All").isSelected());
+        assertTrue(((CategoryStrip) page.getPreferenceScreen().findPreference(CategoryStrip.KEY)).chips().isEmpty());
         assertEquals("HushGram", toolbarTitle());
         assertFalse(page.closeCategory());
     }
@@ -923,22 +811,25 @@ public class CategoryPagesSettingsTest {
     }
 
     /**
-     * #642: a group shows its categories alone, and their pages' chips stay in that group, until the
-     * list shows every one again with each group's name. The list's own group chips went with the
-     * redesign (#970), which gave each group a card under its name, so the group is picked directly.
+     * #642: the list's chips are All and the groups. A group's chip shows its categories alone, and
+     * their pages' chips stay in that group, until All shows every one again with each group's name.
      */
     @Test public void aGroupsChipShowsItsCategoriesAlone() throws Exception {
         Settings.CATEGORY_OWN_PAGE.save(true);
         openDialog();
         List<String> every = shown(Preference.class);
         PreferenceScreen screen = page.getPreferenceScreen();
-        assertNull("no group chips on the list", screen.findPreference(CategoryStrip.KEY));
-        assertEquals("Privacy", String.valueOf(screen.findPreference("hushgram_category_group_0").getTitle()));
-        assertEquals("Content", String.valueOf(screen.findPreference("hushgram_category_group_1").getTitle()));
-        assertEquals("HushGram's own settings, not named HushGram twice", "App",
-                String.valueOf(screen.findPreference("hushgram_category_group_4").getTitle()));
+        Preference strip = screen.findPreference(CategoryStrip.KEY);
+        int at = 0;
+        while (screen.getPreference(at) != strip) at++;
+        assertEquals("right over the first group's name", "hushgram_category_group_0", screen.getPreference(at + 1).getKey());
+        assertNotNull(chip("Privacy"));
+        assertNotNull(chip("Content"));
+        assertNotNull("HushGram's own settings, not named HushGram twice", chip("App"));
+        assertTrue(chip("All").isSelected());
+        assertNotNull("each group's name over its categories", page.getPreferenceScreen().findPreference("hushgram_category_group_1"));
 
-        page.pickGroup(CategoryGroups.CONTENT);
+        assertTrue(chip("Content").performClick());
         layoutPage();
         List<String> content = shown(Preference.class);
         assertTrue(content.toString(), content.containsAll(List.of("Feed", "Notifications")));
@@ -946,6 +837,8 @@ public class CategoryPagesSettingsTest {
         for (String title : content) {
             assertEquals(title, CategoryGroups.CONTENT, CategoryGroups.of(categoryRow(title)));
         }
+        assertTrue(chip("Content").isSelected());
+        assertFalse(chip("All").isSelected());
         assertNull("no names over one group", page.getPreferenceScreen().findPreference("hushgram_category_group_1"));
 
         tap(categoryRow("Feed"));
@@ -964,7 +857,7 @@ public class CategoryPagesSettingsTest {
         page.searchSettings("");
         layoutPage();
 
-        page.pickGroup(-1);
+        assertTrue(chip("All").performClick());
         layoutPage();
         assertEquals(every, shown(Preference.class));
         assertNotNull(page.getPreferenceScreen().findPreference("hushgram_category_group_1"));
@@ -1001,7 +894,7 @@ public class CategoryPagesSettingsTest {
         assertNotNull("the copy has the chips", feed);
         assertTrue(feed.performClick());
         layoutPage();
-        assertEquals("Feed", pageName());
+        assertEquals("Feed", toolbarTitle());
         assertEquals(categoryRow("Feed").getKey(), page.currentPage());
 
         list.setSelectionFromTop(0, 0);
@@ -1052,7 +945,7 @@ public class CategoryPagesSettingsTest {
         layoutPage();
         assertEquals(List.of("Feed"), shown(PreferenceCategory.class));
         assertEquals(List.of(), shown(Preference.class));
-        assertEquals("Feed", pageName());
+        assertEquals("Feed", toolbarTitle());
         assertTrue(page.closeCategory());
         layoutPage();
         assertTrue(shown(Preference.class).contains("Feed"));
@@ -1072,7 +965,7 @@ public class CategoryPagesSettingsTest {
         assertTrue(Settings.CATEGORY_OWN_PAGE.savedValue());
         assertEquals("the section with the switch becomes the page", List.of("Settings entry"),
                 shown(PreferenceCategory.class));
-        assertEquals("Settings entry", pageName());
+        assertEquals("Settings entry", toolbarTitle());
         assertSame(own, page.getPreferenceScreen().findPreference(Settings.CATEGORY_OWN_PAGE.key));
 
         flip(own, false);

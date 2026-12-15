@@ -4,7 +4,6 @@
  */
 package app.morphe.patches.instagram.feed.commentgifs
 
-import app.morphe.patches.instagram.misc.comment.modelGetter
 import app.morphe.patcher.extensions.InstructionExtensions.addInstructions
 import app.morphe.patcher.extensions.InstructionExtensions.addInstructionsWithLabels
 import app.morphe.patcher.extensions.InstructionExtensions.getInstruction
@@ -26,7 +25,6 @@ import app.morphe.patches.instagram.misc.comment.hashGetter
 import app.morphe.patches.instagram.misc.comment.matches
 import app.morphe.patches.instagram.misc.comment.one
 import app.morphe.patches.instagram.misc.comment.parameters
-import app.morphe.patches.instagram.misc.comment.rawCommentParameter
 import app.morphe.patches.instagram.misc.comment.refuse
 import app.morphe.patches.instagram.misc.comment.requirePublic
 import app.morphe.patches.instagram.misc.comment.treeBacked
@@ -136,7 +134,7 @@ internal fun BytecodePatchContext.findCommentRow(): CommentRowPlan = discovering
         .filter { type -> type.methods.any { it.abstractGetterOf(GIPHY) } }
         .one("raw comment among $where's parameters")
     raw.requireInterface()
-    val comment = rawCommentParameter(builder, raw.type)
+    val comment = types.indices.filter { types[it] == raw.type }.one("raw comment parameter of $where")
 
     val gif = raw.methods.filter { it.abstractGetterOf(GIPHY) }.one("raw comment's GIF getter")
     val tree = classes.values.filter { raw.type in it.interfaces && treeBacked(it, classes) }.one("tree comment")
@@ -154,7 +152,7 @@ internal fun BytecodePatchContext.findCommentRow(): CommentRowPlan = discovering
 
     val mediaType = classes[MEDIA] ?: refuse("no class for $MEDIA")
     requirePublic(mediaType)
-    val mediaGif = modelGetter(mediaType, GIF_FIELD, GIPHY, classes)
+    val mediaGif = hashGetter(mediaType, GIF_FIELD, GIPHY, classes)
     if (!AccessFlags.PUBLIC.isSet(mediaGif.accessFlags)) refuse("${mediaGif.text()} isn't public")
 
     val code = builder.code()
@@ -337,7 +335,7 @@ val hideCommentGifsPatch = bytecodePatch(
         "A comment with words keeps them. One that's only a GIF goes, along with its replies. Starts off. " +
         "Turn it on in HushGram settings > Comments.",
 ) {
-    category("Comments")
+    category("Interaction")
     dependsOn(settingsPatch, instagramExtensionPatch)
     compatibleWith(*AppCompatibilities.instagram())
 

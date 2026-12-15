@@ -12,7 +12,7 @@ import app.morphe.patcher.patch.PatchException
 import app.morphe.patcher.util.proxy.mutableTypes.MutableMethod
 import app.morphe.patches.instagram.FixtureDex
 import app.morphe.patches.instagram.NeutralNativePath
-import app.morphe.patches.instagram.media.taptoplay.REELS_PLAYER_PAUSE
+import app.morphe.patches.instagram.reels.tapvolume.TOGGLE_AUDIO
 import app.morphe.patches.shared.compat.AppCompatibilities
 import com.android.tools.smali.dexlib2.AccessFlags
 import com.android.tools.smali.dexlib2.Opcode
@@ -47,22 +47,19 @@ class StartFeedVideosWithSoundHookTest {
     private val userSession = "Lcom/instagram/common/session/UserSession;"
     private val state = "Lfixture/AudioState;"
     private val reels = "Lfixture/ClipsVideoPlayerController;"
+    private val toggleMarker = "android_purge_26_q3_$TOGGLE_AUDIO"
 
     /**
      * The instructions the hook adds: test the flag, ask, test the answer, set the flag, take the session, test it,
-     * take the account's audio state and set it on, then go on; and for a flag already true, ask whether feed videos
-     * keep muted, test the answer and clear the flag (#718).
+     * take the account's audio state and set it on.
      */
-    private val hookLength = 16
-
-    /** Where the muted branch starts, counted from the flag test, with a one boolean setter. */
-    private val loudAt = 12
+    private val hookLength = 11
 
     /** The hook's opcodes, with a one boolean setter. */
     private val hookOpcodes = listOf(
         Opcode.IF_NEZ, Opcode.INVOKE_STATIC_RANGE, Opcode.MOVE_RESULT, Opcode.IF_EQZ, Opcode.CONST_4,
         Opcode.MOVE_OBJECT_FROM16, Opcode.IGET_OBJECT, Opcode.IF_EQZ, Opcode.INVOKE_STATIC, Opcode.MOVE_RESULT_OBJECT,
-        Opcode.INVOKE_VIRTUAL, Opcode.GOTO, Opcode.INVOKE_STATIC, Opcode.MOVE_RESULT, Opcode.IF_EQZ, Opcode.CONST_4,
+        Opcode.INVOKE_VIRTUAL,
     )
 
     /** The hook the patch writes is in the FeedSound the bundle ships, public and static, and takes the controller as an Object. */
@@ -72,7 +69,6 @@ class StartFeedVideosWithSoundHookTest {
             .filter { AccessFlags.PUBLIC.isSet(it.accessFlags) && AccessFlags.STATIC.isSet(it.accessFlags) }
             .map { "${it.name}(${it.parameterTypes.joinToString("")})${it.returnType}" }
         assertTrue("$FEED_START_WITH_SOUND is not in the extension: $declared", FEED_START_WITH_SOUND.substringAfter("->") in declared)
-        assertTrue("$FEED_KEEPS_MUTED is not in the extension: $declared", FEED_KEEPS_MUTED.substringAfter("->") in declared)
     }
 
     /**
@@ -112,29 +108,7 @@ class StartFeedVideosWithSoundHookTest {
         assertTrue("the hook wrote the controller's register or a parameter: $written", written.all { it < p0 })
         assertEquals("what's left of the method", original.size + hookLength, code.size)
         assertEquals("the original instructions keep their order", original, code.take(ask - 1).map { it.describe() } + code.drop(call).map { it.describe() })
-        val loud = ask - 1 + loudAt
-        assertMutedBranch("", code, ask, loud, call, flag)
-        assertEquals("only the muted branch is jumped to inside the hook", listOf(loud), (ask until call).filter { it in context.start().jumpTargets() })
-    }
-
-    /**
-     * A flag already true jumps to the muted branch, the loud path goes on to the flag call, and the branch asks
-     * [FEED_KEEPS_MUTED] with nothing, tests its answer in the register the first ask used, and on a yes clears the flag.
-     */
-    private fun assertMutedBranch(what: String, code: List<Instruction>, ask: Int, loud: Int, call: Int, flag: Int) {
-        assertEquals("${what}a true flag goes to the muted branch", loud, code[ask - 1].jumpTarget())
-        // dexlib2 widens the goto when the hook pushes the flag call past a plain goto's reach.
-        assertTrue("${what}the loud path goes on to the flag call, not ${code[loud - 1].opcode}",
-            code[loud - 1].opcode in setOf(Opcode.GOTO, Opcode.GOTO_16, Opcode.GOTO_32))
-        assertEquals("${what}to the flag call", call, code[loud - 1].jumpTarget())
-        assertEquals("${what}the muted branch asks", FEED_KEEPS_MUTED, code[loud].referenceText())
-        assertEquals("${what}with nothing", emptyList<Int>(), code[loud].arguments())
-        val answer = (code[ask + 1] as OneRegisterInstruction).registerA
-        assertEquals("${what}into the first answer's register", answer, (code[loud + 1] as OneRegisterInstruction).registerA)
-        assertEquals("${what}tests it", answer, (code[loud + 2] as OneRegisterInstruction).registerA)
-        assertEquals("${what}a no goes on to the flag call", call, code[loud + 2].jumpTarget())
-        assertEquals("${what}a yes clears the flag", flag, (code[loud + 3] as OneRegisterInstruction).registerA)
-        assertEquals("${what}to false", 0, (code[loud + 3] as NarrowLiteralInstruction).narrowLiteral)
+        assertTrue("a jump lands inside the hook", (ask until call).none { it in context.start().jumpTargets() })
     }
 
     /** Without one session field on the controller, or with the audio state out of its reach, the patch stops first. */
@@ -163,8 +137,7 @@ class StartFeedVideosWithSoundHookTest {
 
     @Test
     fun aVideoStartThatDoesNotSetTheFlagOnceFails() {
-        for (shape in listOf(StartShape.NO_CALL, StartShape.TWO_STATES, StartShape.FLAG_FROM_A_CALL, StartShape.STATE_REWRITTEN,
-                StartShape.COPIED_FROM_A_CALL)) {
+        for (shape in listOf(StartShape.NO_CALL, StartShape.TWO_STATES, StartShape.FLAG_FROM_A_CALL, StartShape.STATE_REWRITTEN)) {
             val context = PatchContexts.of(classes(shape = shape))
             val failure = assertThrows(shape.name, PatchException::class.java) { context.findFeedSoundSite() }
             assertTrue("$shape: ${failure.message}", failure.message!!.contains("found 0") || failure.message!!.contains("found 2"))
@@ -172,54 +145,10 @@ class StartFeedVideosWithSoundHookTest {
         }
     }
 
-    /**
-     * 457 branches onto the flag call from after the state is made (06mS.A0D on 386314341): the branch lands on the
-     * hook, the flag call still follows it, and nothing outside the hook goes straight to the call.
-     */
-    @Test
-    fun aJumpOntoTheCallLandsOnTheHook() {
-        val context = PatchContexts.of(classes(shape = StartShape.JUMP_AFTER_STATE))
-        val original = context.start().code().size
-
-        context.apply { applyFeedSound(findFeedSoundSite()) }
-
-        val code = context.start().code()
-        val ask = code.indexOfFirst { it.referenceText() == FEED_START_WITH_SOUND }
-        val call = ask - 1 + hookLength
-        assertEquals("the flag call follows the hook", "$item->setSound(Z)V", code[call].referenceText())
-        assertEquals("the branch lands on the hook", 1, code.take(ask - 1).count { it.jumpTarget() == ask - 1 })
-        assertTrue("nothing outside the hook goes straight to the call", code.take(ask - 1).none { it.jumpTarget() == call })
-        assertEquals("what's left of the method", original + hookLength, code.size)
-    }
-
-    /**
-     * 459's v7a build works the flag out in a high register and copies it down for the call (const/16 v21, then
-     * move/from16 v0, v21 in LX/04hT;->A0T on 386513438): the copy's source is read as the flag, and the hook goes
-     * between the copy and the call, on the register the call hands over.
-     */
-    @Test
-    fun aFlagCopiedDownForTheCallIsReadThroughTheCopy() {
-        val context = PatchContexts.of(classes(shape = StartShape.COPIED_DOWN))
-        val original = context.start().code().map { it.describe() }
-
-        context.apply { applyFeedSound(findFeedSoundSite()) }
-
-        val code = context.start().code()
-        val ask = code.indexOfFirst { it.referenceText() == FEED_START_WITH_SOUND }
-        val call = ask - 1 + hookLength
-        assertEquals("the flag call follows the hook", "$item->setSound(Z)V", code[call].referenceText())
-        assertEquals("the copy comes right before the hook", Opcode.MOVE, code[ask - 2].opcode)
-        val flag = (code[call] as FiveRegisterInstruction).registerD
-        assertEquals("the hook tests the register the call hands over", flag, (code[ask - 1] as OneRegisterInstruction).registerA)
-        assertEquals("and sets it", flag, (code[ask + 3] as OneRegisterInstruction).registerA)
-        assertEquals("the original instructions keep their order", original, code.take(ask - 1).map { it.describe() } + code.drop(call).map { it.describe() })
-    }
-
-    /** A branch onto the call from before the state is made can't be told which state it hands the flag to. */
     @Test
     fun aJumpIntoTheCallOrAnOverwrittenControllerFails() {
         val jump = assertThrows(PatchException::class.java) { PatchContexts.of(classes(shape = StartShape.JUMP_TO_CALL)).findFeedSoundSite() }
-        assertTrue(jump.message!!, jump.message!!.contains("found 0"))
+        assertTrue(jump.message!!, jump.message!!.contains("jumps to the sound flag call"))
         val overwritten = assertThrows(PatchException::class.java) { PatchContexts.of(classes(shape = StartShape.THIS_OVERWRITTEN)).findFeedSoundSite() }
         assertTrue(overwritten.message!!, overwritten.message!!.isNotEmpty())
     }
@@ -282,9 +211,7 @@ class StartFeedVideosWithSoundHookTest {
                 }
                 assertEquals("$what: the setter", site.setter.toString(), code[ask + 9 + extra].referenceText())
                 assertEquals("$what: set to the flag", site.flag, (code[ask + 9 + extra] as FiveRegisterInstruction).registerD)
-                val loud = ask - 1 + loudAt + extra
-                assertMutedBranch("$what: ", code, ask, loud, call, site.flag)
-                assertEquals("$what: only the muted branch is jumped to inside the hook", listOf(loud), (ask until call).filter { it in start.jumpTargets() })
+                assertTrue("$what: a jump lands inside the hook", (ask until call).none { it in start.jumpTargets() })
                 val p0 = start.implementation!!.registerCount - 11
                 assertEquals("$what: the controller is read from its own register", listOf(p0), code[ask].arguments())
                 val borrowed = code.subList(ask - 1, call).mapNotNull { (it as? OneRegisterInstruction)?.registerA }
@@ -302,16 +229,13 @@ class StartFeedVideosWithSoundHookTest {
     // The classes a build is read from: the controller and the types its code makes, the Reels audio toggles and the
     // classes their code calls into, the audio state among them.
     private fun wanted(apk: File, holder: ClassDef): Set<String> {
-        val toggles = FixtureDex.classesLoading(apk, REELS_PLAYER_PAUSE)
+        val toggles = FixtureDex.classesHolding(apk, toggleMarker)
         val called = toggles.flatMap { c -> c.methods.flatMap { m -> m.code().mapNotNull { (it.reference() as? MethodReference)?.definingClass } } }
         return holder.methods.flatMap { m -> m.code().filter { it.opcode == Opcode.NEW_INSTANCE }.map { (it as ReferenceInstruction).reference.toString() } }
             .toSet() + holder.type + toggles.map { it.type } + called.filter { it.startsWith("L") }
     }
 
-    private enum class StartShape {
-        PLAIN, NO_CALL, TWO_STATES, FLAG_FROM_A_CALL, STATE_REWRITTEN, JUMP_TO_CALL, JUMP_AFTER_STATE, THIS_OVERWRITTEN,
-        COPIED_DOWN, COPIED_FROM_A_CALL,
-    }
+    private enum class StartShape { PLAIN, NO_CALL, TWO_STATES, FLAG_FROM_A_CALL, STATE_REWRITTEN, JUMP_TO_CALL, THIS_OVERWRITTEN }
 
     /**
      * A small app: a controller holding the user session, whose video start makes a state object, hands it a flag that
@@ -326,8 +250,6 @@ class StartFeedVideosWithSoundHookTest {
     ): List<ClassDef> {
         val flagInit = when (shape) {
             StartShape.FLAG_FROM_A_CALL -> "invoke-virtual { p0 }, $controller->soundSetting()Z\nmove-result v0"
-            StartShape.COPIED_DOWN -> "const/16 v1, 0x0\nif-eqz p8, :off\nconst/16 v1, 0x1\n:off"
-            StartShape.COPIED_FROM_A_CALL -> "invoke-virtual { p0 }, $controller->soundSetting()Z\nmove-result v1"
             else -> "const/4 v0, 0x0\nif-eqz p8, :off\nconst/4 v0, 0x1\n:off"
         }
         val make = """
@@ -344,13 +266,11 @@ class StartFeedVideosWithSoundHookTest {
         val setCall = when (shape) {
             StartShape.NO_CALL -> ""
             StartShape.TWO_STATES -> "invoke-virtual { v2, v0 }, $item->setSound(Z)V\nnew-instance v2, $item\ninvoke-virtual { v2, v0 }, $item->setSound(Z)V"
-            StartShape.JUMP_TO_CALL, StartShape.JUMP_AFTER_STATE -> ":call\ninvoke-virtual { v2, v0 }, $item->setSound(Z)V"
-            StartShape.COPIED_DOWN, StartShape.COPIED_FROM_A_CALL -> "move v0, v1\ninvoke-virtual { v2, v0 }, $item->setSound(Z)V"
+            StartShape.JUMP_TO_CALL -> ":call\ninvoke-virtual { v2, v0 }, $item->setSound(Z)V"
             else -> "invoke-virtual { v2, v0 }, $item->setSound(Z)V"
         }
         val rewritten = if (shape == StartShape.STATE_REWRITTEN) "const/4 v2, 0x0" else ""
         val jumpIn = if (shape == StartShape.JUMP_TO_CALL) "if-eqz p9, :call" else ""
-        val jumpAfter = if (shape == StartShape.JUMP_AFTER_STATE) "if-eqz p9, :call" else ""
         val thisBefore = if (shape == StartShape.THIS_OVERWRITTEN) "const/4 p0, 0x0" else ""
         val parameters = listOf(media, "Ljava/lang/Object;", "Ljava/lang/Object;", "Ljava/lang/Object;", "I", "I", "I", "Z", "Z", "Z")
         val start = method(controller, "start", parameters, "V", 10, body = """
@@ -358,7 +278,6 @@ class StartFeedVideosWithSoundHookTest {
             $flagInit
             $jumpIn
             $make
-            $jumpAfter
             $rewritten
             $setCall
             iput-object v2, p0, $controller->item:$item
@@ -383,7 +302,7 @@ class StartFeedVideosWithSoundHookTest {
         )
         val audioState = if (statePublic) state else "Lother/AudioState;"
         val toggle = method(reels, "toggleAudio", listOf("I"), "V", 6, body = """
-            const-string v0, "toggleAudio"
+            const-string v0, "$toggleMarker"
             invoke-static { v0 }, $trace
             iget-object v1, p0, $reels->session:$userSession
             invoke-static { v1 }, $audioState->of($userSession)$audioState
@@ -394,16 +313,10 @@ class StartFeedVideosWithSoundHookTest {
             invoke-virtual { v2, v4 }, $audioState->set(Z)V
             return-void
         """)
-        val pause = method(reels, "pause", listOf("Ljava/lang/String;"), "I", 1, body = """
-            const-string v0, "$REELS_PLAYER_PAUSE"
-            invoke-static { v0 }, $trace
-            const/4 v0, 0x0
-            return v0
-        """)
         val reelsClass = ImmutableClassDef(
             reels, AccessFlags.PUBLIC.value or AccessFlags.FINAL.value, "Ljava/lang/Object;", null, null, null,
             listOf(ImmutableField(reels, "session", userSession, AccessFlags.PUBLIC.value, null, null, null)),
-            listOf(toggle, pause),
+            listOf(toggle),
         )
         // Out of the controller's package, a state class that isn't public can't be reached from it.
         val stateClass = ImmutableClassDef(
@@ -467,8 +380,6 @@ class StartFeedVideosWithSoundHookTest {
     private fun Method.code(): List<Instruction> = implementation?.instructions?.toList().orEmpty()
 
     private fun Instruction.reference() = (this as? ReferenceInstruction)?.reference
-
-    private fun Instruction.jumpTarget(): Int? = (this as? BuilderOffsetInstruction)?.target?.location?.index
 
     private fun Instruction.referenceText(): String? = reference()?.toString()
 

@@ -11,7 +11,6 @@ import app.morphe.patcher.patch.PatchException
 import app.morphe.patcher.util.proxy.mutableTypes.MutableMethod
 import app.morphe.patches.instagram.misc.extension.EXTENSION_PACKAGE
 import app.morphe.patches.instagram.misc.extension.parameterRegisterNumber
-import app.morphe.util.readOnly
 import com.android.tools.smali.dexlib2.AccessFlags
 import com.android.tools.smali.dexlib2.Opcode
 import com.android.tools.smali.dexlib2.builder.BuilderInstruction
@@ -227,7 +226,7 @@ private fun FieldReference.sameField(other: FieldReference): Boolean =
 
 private fun Method.describe(): String = "$definingClass->$name"
 
-private fun Method.code(): List<Instruction> = readOnly().implementation?.instructions?.toList().orEmpty()
+private fun Method.code(): List<Instruction> = implementation?.instructions?.toList().orEmpty()
 
 private fun Instruction.stringLoaded(): String? =
     if (opcode != Opcode.CONST_STRING && opcode != Opcode.CONST_STRING_JUMBO) null

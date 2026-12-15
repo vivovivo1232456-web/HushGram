@@ -24,7 +24,6 @@ import android.view.View;
 import android.view.accessibility.AccessibilityNodeInfo;
 import android.widget.FrameLayout;
 import android.widget.SeekBar;
-import android.widget.TextView;
 
 import org.junit.After;
 import org.junit.Before;
@@ -93,8 +92,6 @@ public class ReelSeekThumbTest {
         Settings.DM_REEL_SEEK_BAR.resetToDefault();
         Settings.REEL_SEEK_BAR.resetToDefault();
         Settings.SEEK_BAR_SHAPE.resetToDefault();
-        Settings.REEL_SEEK_LINE_UP.resetToDefault();
-        ReelSeekLineUp.forgetForTests();
         BaseSettings.PAUSED.save(false);
         PauseForTests.resume();
     }
@@ -118,30 +115,6 @@ public class ReelSeekThumbTest {
         assertSame(track, bar.getProgressDrawable());
         assertSame(original, bar.getThumb());
         assertEquals(3, bar.getThumbOffset());
-    }
-
-    /**
-     * #689: the shape is one choice for every seek bar, so Instagram's own bar under a long reel takes
-     * it with no Reels seek bar switch on. That adds no time label and gives short reels no bar, and
-     * Standard hands Instagram's bar back.
-     */
-    @Test public void instagramsOwnReelBarTakesTheShapeWithNoSeekBarSwitch() {
-        Drawable track = bar.getProgressDrawable();
-        Settings.REEL_SEEK_BAR.save(false);
-        Settings.SEEK_BAR_SHAPE.save(SeekShape.WAVE);
-        refresh();
-        assertFalse(ReelSeekBar.switchedOn());
-        assertTrue(ReelSeekBar.shaped());
-        assertEquals("SeekShapeDrawable", bar.getProgressDrawable().getClass().getSimpleName());
-        TextView label = ReelTimeLabel.labelOf(bar);
-        assertTrue("no time label", label == null || label.getVisibility() != View.VISIBLE);
-        assertEquals("a short reel keeps Instagram's answer", 30L, ReelSeekBar.minSeconds(30L));
-
-        Settings.SEEK_BAR_SHAPE.save(SeekShape.STANDARD);
-        refresh();
-        assertFalse(ReelSeekBar.shaped());
-        assertSame(track, bar.getProgressDrawable());
-        assertSame(original, bar.getThumb());
     }
 
     @Test public void defaultOffLeavesTheNativeDrawableAndOffset() {
@@ -646,19 +619,18 @@ public class ReelSeekThumbTest {
      * Off or paused, Instagram's layer is back at the bar's level with its bounds.
      */
     @Test public void instagramsOwnTrackEasesBetweenItsSteps() {
-        ClipDrawable stock = new ClipDrawable(new ColorDrawable(Color.WHITE), Gravity.START, ClipDrawable.HORIZONTAL);
-        LayerDrawable track = new LayerDrawable(new Drawable[] {new ColorDrawable(Color.GRAY), stock});
+        ClipDrawable played = new ClipDrawable(new ColorDrawable(Color.WHITE), Gravity.START, ClipDrawable.HORIZONTAL);
+        LayerDrawable track = new LayerDrawable(new Drawable[] {new ColorDrawable(Color.GRAY), played});
         track.setId(0, android.R.id.background);
         track.setId(1, android.R.id.progress);
         bar.setProgressDrawable(track);
-        Rect bounds = new Rect(stock.getBounds());
+        Rect bounds = new Rect(played.getBounds());
         assertFalse("the bar has given the layer its place", bounds.isEmpty());
         refresh();
 
         Drawable line = track.findDrawableByLayerId(android.R.id.progress);
         assertTrue(line instanceof ReelTimeLabel.EasedLine);
-        Drawable played = ((ReelTimeLabel.EasedLine) line).getDrawable();
-        assertTrue("Instagram's layer draws it, copied so the track's layers are its own", played instanceof ClipDrawable);
+        assertSame("Instagram's layer draws it", played, ((ReelTimeLabel.EasedLine) line).getDrawable());
         assertEquals("in its place", bounds, line.getBounds());
         assertEquals(bounds, played.getBounds());
         assertEquals("from where the bar is", 2500, line.getLevel());
@@ -703,167 +675,6 @@ public class ReelSeekThumbTest {
         PauseForTests.pause(HushgramPause.Reason.SWITCH);
         refresh();
         assertSame("paused, Instagram's own layer", played, track.findDrawableByLayerId(android.R.id.progress));
-    }
-
-    /**
-     * #10: "sometimes the seek bar does not move at all". Android builds each new reel's bar from layers
-     * its resource cache shares with the first bar. The eased line went into those, so the next bar got
-     * the same line, which then followed that bar while the one playing stood still. Each bar's line
-     * follows its own bar, and a copy gets Instagram's own layer.
-     */
-    @Test public void eachReelBarKeepsALineOfItsOwn() {
-        ClipDrawable stock = new ClipDrawable(new ColorDrawable(Color.WHITE), Gravity.START, ClipDrawable.HORIZONTAL);
-        LayerDrawable track = new LayerDrawable(new Drawable[] {new ColorDrawable(Color.GRAY), stock});
-        track.setId(0, android.R.id.background);
-        track.setId(1, android.R.id.progress);
-        Drawable.ConstantState cached = track.getConstantState();
-        assertNotNull(cached);
-        bar.setProgressDrawable(track);
-        refresh();
-        Drawable line = track.findDrawableByLayerId(android.R.id.progress);
-        assertTrue(line instanceof ReelTimeLabel.EasedLine);
-
-        // The next reel's bar, its track made the way the resource cache makes one.
-        SeekBar next = new SeekBar(activity.get());
-        next.setMax(100);
-        next.setProgress(0);
-        LayerDrawable copy = (LayerDrawable) cached.newDrawable(bar.getResources());
-        next.setProgressDrawable(copy);
-        Drawable nextLine = copy.findDrawableByLayerId(android.R.id.progress);
-        assertNotSame("the next bar doesn't get this bar's line", line, nextLine);
-        assertFalse("it gets Instagram's own layer", nextLine instanceof ReelTimeLabel.EasedLine);
-        assertSame("the line still belongs to its own track", track, line.getCallback());
-
-        // The first reel plays on, and its line follows it rather than the next bar at 0.
-        Canvas canvas = new Canvas(Bitmap.createBitmap(400, 28, Bitmap.Config.ARGB_8888));
-        ShadowSystemClock.advanceBy(100, TimeUnit.MILLISECONDS);
-        bar.setProgress(50);
-        ShadowSystemClock.advanceBy(300, TimeUnit.MILLISECONDS);
-        line.draw(canvas);
-        assertEquals("on with its own reel", 5000, ((ReelTimeLabel.EasedLine) line).getDrawable().getLevel());
-    }
-
-    /**
-     * #914: lined up, Instagram's square-ended track gives way to a rounded line as thick as it and in its
-     * colors, drawn from one gap to the other with nothing in the gaps. Off or paused, Instagram's track
-     * and padding are back.
-     */
-    @Test public void liningUpRoundsInstagramsTrackInItsColorsBetweenEqualGaps() {
-        int behind = 0x66FFFFFF;
-        bar.setPadding(5, 24, 7, 0);
-        bar.setProgressTintList(null);
-        bar.setProgressBackgroundTintList(null);
-        LayerDrawable instagrams = new LayerDrawable(new Drawable[] {new ColorDrawable(behind),
-                new ClipDrawable(new ColorDrawable(Color.WHITE), Gravity.START, ClipDrawable.HORIZONTAL)});
-        instagrams.setId(0, android.R.id.background);
-        instagrams.setId(1, android.R.id.progress);
-        bar.setProgressDrawable(instagrams);
-        int thickness = instagrams.getBounds().height();
-        assertEquals("Instagram's track is the few pixels under its padding", 28 - 24, thickness);
-        Settings.REEL_SEEK_BAR.save(false);
-        Settings.REEL_SEEK_LINE_UP.save(true);
-        refresh();
-
-        int gap = Math.round(ReelSeekLineUp.GAP_DP * bar.getResources().getDisplayMetrics().density);
-        assertEquals("no profile picture measured yet: Instagram's margin", gap, bar.getPaddingLeft());
-        assertEquals(gap, bar.getPaddingRight());
-        assertEquals("the padding above stays Instagram's", 24, bar.getPaddingTop());
-        Drawable track = bar.getProgressDrawable();
-        assertNotSame(instagrams, track);
-        assertTrue(((LayerDrawable) track).findDrawableByLayerId(android.R.id.progress) instanceof ReelTimeLabel.Pill);
-        assertEquals("the track runs between the gaps", 400 - 2 * gap, track.getBounds().width());
-
-        Bitmap pixels = Bitmap.createBitmap(400, 28, Bitmap.Config.ARGB_8888);
-        bar.draw(new Canvas(pixels));
-        int middle = 24 + thickness / 2;
-        assertEquals("nothing in the left gap", 0, Color.alpha(pixels.getPixel(gap / 2, middle)));
-        assertEquals("nothing in the right gap", 0, Color.alpha(pixels.getPixel(400 - gap / 2, middle)));
-        assertEquals("played, Instagram's white", Color.WHITE, pixels.getPixel(gap + 20, middle));
-        assertEquals("to come, Instagram's color", behind, pixels.getPixel(400 - gap - 20, middle));
-        int corner = pixels.getPixel(400 - gap - 1, 24);
-        assertTrue("the end is round: " + Integer.toHexString(corner),
-                Color.alpha(corner) < Color.alpha(pixels.getPixel(400 - gap - 20, 24)));
-
-        Settings.REEL_SEEK_LINE_UP.save(false);
-        refresh();
-        assertSame("off, Instagram's track", instagrams, bar.getProgressDrawable());
-        assertEquals(5, bar.getPaddingLeft());
-        assertEquals(7, bar.getPaddingRight());
-        assertEquals("sized for Instagram's padding again", 400 - 12, instagrams.getBounds().width());
-
-        Settings.REEL_SEEK_LINE_UP.save(true);
-        refresh();
-        assertNotSame(instagrams, bar.getProgressDrawable());
-        PauseForTests.pause(HushgramPause.Reason.SWITCH);
-        refresh();
-        assertSame("paused, Instagram's track", instagrams, bar.getProgressDrawable());
-        assertEquals(5, bar.getPaddingLeft());
-    }
-
-    /**
-     * #914: padding Instagram sets after the gaps went in is Instagram's own from then on, so turning the
-     * switch off gives that back, not the padding from before.
-     */
-    @Test public void paddingInstagramSetsLaterIsWhatComesBack() {
-        Settings.REEL_SEEK_LINE_UP.save(true);
-        refresh();
-        int gap = bar.getPaddingLeft();
-        assertTrue(gap > 0);
-        bar.setPadding(9, 0, 11, 0);
-        refresh();
-        assertEquals("lined up again", gap, bar.getPaddingLeft());
-        Settings.REEL_SEEK_LINE_UP.save(false);
-        refresh();
-        assertEquals(9, bar.getPaddingLeft());
-        assertEquals(11, bar.getPaddingRight());
-    }
-
-    /**
-     * #914: the bigger bar draws a rounded line of its own, so lined up it keeps that one between the gaps,
-     * whichever of the two updates first, and both off give Instagram's own track back.
-     */
-    @Test public void aLookOfOursKeepsItsTrackBetweenTheGapsAndInstagramsComesBack() {
-        Drawable instagrams = bar.getProgressDrawable();
-        Settings.REEL_SEEK_LINE_UP.save(true);
-        refresh();
-        Drawable rounded = bar.getProgressDrawable();
-        assertNotSame(instagrams, rounded);
-        int gap = bar.getPaddingLeft();
-
-        // The bigger bar's first update is a frame, before the bar's own.
-        Settings.BIG_REEL_SEEK_BAR.save(true);
-        root.getViewTreeObserver().dispatchOnPreDraw();
-        refresh();
-        Drawable bigger = bar.getProgressDrawable();
-        assertNotSame(rounded, bigger);
-        assertTrue(((LayerDrawable) bigger).findDrawableByLayerId(android.R.id.progress) instanceof ReelTimeLabel.Pill);
-        assertEquals("still lined up", gap, bar.getPaddingLeft());
-        assertEquals("sized for the gaps", 400 - 2 * gap, bigger.getBounds().width());
-
-        Settings.BIG_REEL_SEEK_BAR.save(false);
-        refresh();
-        assertNotSame("the rounded line again", instagrams, bar.getProgressDrawable());
-        Settings.REEL_SEEK_LINE_UP.save(false);
-        refresh();
-        assertSame("both off, Instagram's own", instagrams, bar.getProgressDrawable());
-        assertEquals(0, bar.getPaddingLeft());
-    }
-
-    /** #914: a seek bar shape draws the track itself, so lined up it only gets the gaps. */
-    @Test public void aShapeKeepsItsTrackBetweenTheGaps() {
-        Drawable instagrams = bar.getProgressDrawable();
-        Settings.REEL_SEEK_LINE_UP.save(true);
-        refresh();
-        Settings.SEEK_BAR_SHAPE.save(SeekShape.WAVE);
-        refresh();
-        assertEquals("SeekShapeDrawable", bar.getProgressDrawable().getClass().getSimpleName());
-        int gap = Math.round(ReelSeekLineUp.GAP_DP * bar.getResources().getDisplayMetrics().density);
-        assertEquals(gap, bar.getPaddingLeft());
-        Settings.SEEK_BAR_SHAPE.save(SeekShape.STANDARD);
-        Settings.REEL_SEEK_LINE_UP.save(false);
-        refresh();
-        assertSame(instagrams, bar.getProgressDrawable());
-        assertEquals(0, bar.getPaddingLeft());
     }
 
     private void refresh() {

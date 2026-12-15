@@ -72,8 +72,6 @@ public class FeedSaveRowTest {
         Settings.SAVE_IN_POST_MENU.save(true);
         Settings.HIDE_FEED_SAVE_BUTTON.resetToDefault();
         Settings.HIDE_FEED_LIKE_BUTTON.resetToDefault();
-        Settings.HIDE_FEED_COUNTS.resetToDefault();
-        Settings.HIDE_LIKED_BY.resetToDefault();
         HookStatus.clear();
 
         controller = Robolectric.buildActivity(Activity.class).setup().visible();
@@ -123,8 +121,6 @@ public class FeedSaveRowTest {
         Settings.SAVE_IN_POST_MENU.resetToDefault();
         Settings.HIDE_FEED_SAVE_BUTTON.resetToDefault();
         Settings.HIDE_FEED_LIKE_BUTTON.resetToDefault();
-        Settings.HIDE_FEED_COUNTS.resetToDefault();
-        Settings.HIDE_LIKED_BY.resetToDefault();
         BaseSettings.PAUSED.save(false);
         PauseForTests.resume();
         HookStatus.clear();
@@ -466,132 +462,6 @@ public class FeedSaveRowTest {
         assertTrue("a switch that throws", FeedSaveRow.likeCountState(true, () -> {
             throw new IllegalStateException("broken switch");
         }));
-        String missing = HookStatus.missing(FamilyNames.FEED_SAVE).toString();
-        assertTrue(missing, missing.contains(FeedSaveRow.HOOK));
-    }
-
-    /**
-     * Hide counts on posts (#762): the comment, share and repost counts go through the same state,
-     * left out while the switch is on, the answer handed over otherwise. The like count answers for
-     * it too, with the Like button left where it is.
-     */
-    @Test
-    public void theCountsAreLeftOutOfTheRowWhileTheirSwitchIsOn() {
-        assertTrue("off to start", FeedSaveRow.countState(1));
-        assertFalse("Instagram's own no stays", FeedSaveRow.countState(0));
-        Settings.HIDE_FEED_LIKE_BUTTON.save(true);
-        assertTrue("Hide the Like button leaves the other counts", FeedSaveRow.countState(1));
-        Settings.HIDE_FEED_LIKE_BUTTON.save(false);
-
-        Settings.HIDE_FEED_COUNTS.save(true);
-        assertFalse(FeedSaveRow.countState(1));
-        assertFalse(FeedSaveRow.countState(0));
-        assertFalse("the like count goes with them", FeedSaveRow.likeCountState(1));
-        String report = String.join("\n", HookStatus.report());
-        assertTrue(report, report.contains(FeedSaveRow.COUNT_COUNTS_OFF));
-
-        FeedSaveRow.likeHider().watch(activity);
-        assertFalse("the Like button stays", FeedSaveRow.likeHider().listeningForTests(activity));
-
-        BaseSettings.PAUSED.save(true);
-        PauseForTests.pause(HushgramPause.Reason.SWITCH);
-        assertTrue("paused", FeedSaveRow.countState(1));
-        BaseSettings.PAUSED.save(false);
-        PauseForTests.resume();
-
-        assertTrue("a switch that throws", FeedSaveRow.countState(true, () -> {
-            throw new IllegalStateException("broken switch");
-        }));
-        String missing = HookStatus.missing(FamilyNames.FEED_SAVE).toString();
-        assertTrue(missing, missing.contains(FeedSaveRow.HOOK));
-    }
-
-    /**
-     * Hide Liked by (#762): the likes row's render answers null while the switch is on, which the
-     * render hands back itself for a post with nothing to show, and the row it was handed otherwise.
-     */
-    @Test
-    public void theLikesRowIsLeftOutWhileItsSwitchIsOn() {
-        Object row = new Object();
-        assertSame("off to start", row, FeedSaveRow.likesRow(row));
-        assertNull("no row stays no row", FeedSaveRow.likesRow(null));
-
-        Settings.HIDE_LIKED_BY.save(true);
-        assertNull(FeedSaveRow.likesRow(row));
-        assertNull(FeedSaveRow.likesRow(null));
-        String report = String.join("\n", HookStatus.report());
-        assertTrue(report, report.contains(FeedSaveRow.COUNT_LIKES_ROW_OFF));
-
-        BaseSettings.PAUSED.save(true);
-        PauseForTests.pause(HushgramPause.Reason.SWITCH);
-        assertSame("paused", row, FeedSaveRow.likesRow(row));
-        BaseSettings.PAUSED.save(false);
-        PauseForTests.resume();
-
-        assertSame("a switch that throws", row, FeedSaveRow.likesRow(row, () -> {
-            throw new IllegalStateException("broken switch");
-        }));
-        String missing = HookStatus.missing(FamilyNames.FEED_SAVE).toString();
-        assertTrue(missing, missing.contains(FeedSaveRow.HOOK));
-    }
-
-    /**
-     * Hide the Like button (D#877): the row's builder gets null for the heart while the switch is on,
-     * so it skips adding it and the Comment button moves into its place, and the heart otherwise.
-     */
-    @Test
-    public void theLikeButtonIsLeftOutOfTheRowWhileItsSwitchIsOn() {
-        Object heart = new Object();
-        assertSame("off to start", heart, FeedSaveRow.likeButton(heart));
-        assertNull("no button stays no button", FeedSaveRow.likeButton(null));
-
-        Settings.HIDE_LIKED_BY.save(true);
-        Settings.HIDE_FEED_COUNTS.save(true);
-        Settings.HIDE_FEED_SAVE_BUTTON.save(true);
-        assertSame("only its own switch takes it out", heart, FeedSaveRow.likeButton(heart));
-
-        Settings.HIDE_FEED_LIKE_BUTTON.save(true);
-        assertNull(FeedSaveRow.likeButton(heart));
-        assertNull(FeedSaveRow.likeButton(null));
-        String report = String.join("\n", HookStatus.report());
-        assertTrue(report, report.contains(FeedSaveRow.COUNT_LIKE_LEFT_OUT));
-
-        BaseSettings.PAUSED.save(true);
-        PauseForTests.pause(HushgramPause.Reason.SWITCH);
-        assertSame("paused", heart, FeedSaveRow.likeButton(heart));
-        BaseSettings.PAUSED.save(false);
-        PauseForTests.resume();
-
-        assertSame("a switch that throws", heart, FeedSaveRow.likeButton(heart, () -> {
-            throw new IllegalStateException("broken switch");
-        }));
-        String missing = HookStatus.missing(FamilyNames.FEED_SAVE).toString();
-        assertTrue(missing, missing.contains(FeedSaveRow.HOOK));
-    }
-
-    /**
-     * Hide the Like button's Comment button (D#877): with the heart left out, the comment's gap is the
-     * heart's spacing, so the comment starts where the heart did. Its own gap otherwise, and while the
-     * patch couldn't read the heart's.
-     */
-    @Test
-    public void theCommentTakesTheHeartsSpacingWhileTheHeartIsLeftOut() {
-        int gap = 0x7f070021;
-        int heart = 0x7f07002e;
-        assertEquals("off to start", gap, FeedSaveRow.commentSpacing(gap));
-        assertEquals("the stub reads nothing as built", 0, FeedSaveRow.heartSpacing());
-        Settings.HIDE_FEED_LIKE_BUTTON.save(true);
-        assertEquals("without the heart's spacing", gap, FeedSaveRow.commentSpacing(gap));
-
-        assertEquals("the heart left out", heart, FeedSaveRow.commentSpacing(gap, () -> true, () -> heart));
-        String report = String.join("\n", HookStatus.report());
-        assertTrue(report, report.contains(FeedSaveRow.COUNT_COMMENT_MOVED));
-        assertEquals("the heart kept", gap, FeedSaveRow.commentSpacing(gap, () -> false, () -> heart));
-        assertEquals("no spacing read", gap, FeedSaveRow.commentSpacing(gap, () -> true, () -> 0));
-
-        assertEquals("a switch that throws", gap, FeedSaveRow.commentSpacing(gap, () -> {
-            throw new IllegalStateException("broken switch");
-        }, () -> heart));
         String missing = HookStatus.missing(FamilyNames.FEED_SAVE).toString();
         assertTrue(missing, missing.contains(FeedSaveRow.HOOK));
     }

@@ -53,12 +53,11 @@ import app.hushgram.extension.shared.diagnostics.HookStatus;
  * every button hides. A switch that was never on costs one check per story. Nothing here throws into
  * Instagram.
  *
- * <p>With Speed in the story menu on (#621) a video story's three-dot menu gets Playback speed,
- * through Download any story's menu hooks
+ * <p>With Speed in the story menu on (#621) the button stays hidden and a video story's three-dot
+ * menu gets Playback speed instead, through Download any story's menu hooks
  * ({@link app.hushgram.extension.instagram.download.StoryDownload}). A tap there opens the same
  * speeds as a list, {@link #fromMenu}, and a pick is kept and set on the video playing as a tap on
- * the button is. The story stays paused until the list closes ({@link #afterList}). The button
- * follows its own switch alone (#976): with both on, the button and the menu row share one speed.
+ * the button is. The story stays paused until the list closes ({@link #afterList}).
  */
 public final class StorySpeed {
     static final float NORMAL = 1f;
@@ -250,7 +249,7 @@ public final class StorySpeed {
                     }
                 }
             }
-            // With only Speed in the story menu on, the speed is kept but no button shows.
+            // With Speed in the story menu on, the speed is kept but the button stays hidden.
             boolean show = on && !ad && item != null && buttonWanted();
             if (!show && !added) return;
             Utils.runOnMainThreadNowOrLater(() -> header(reader, viewer, item, holder, show));
@@ -537,12 +536,9 @@ public final class StorySpeed {
         return Utils.settingsReady() && (Settings.STORY_SPEED_BUTTON.get() || inMenu());
     }
 
-    /**
-     * Whether the button shows: its switch on, whatever Speed in the story menu says. Both on, the
-     * button and the menu row show the same kept speed (#976).
-     */
+    /** Whether the button shows: its switch on and the speed not moved to the story menu. */
     static boolean buttonWanted() {
-        return Utils.settingsReady() && Settings.STORY_SPEED_BUTTON.get();
+        return Utils.settingsReady() && Settings.STORY_SPEED_BUTTON.get() && !inMenu();
     }
 
     /** Whether the speed is in the story menu: its switch on, with the menu's hooks in the build. */

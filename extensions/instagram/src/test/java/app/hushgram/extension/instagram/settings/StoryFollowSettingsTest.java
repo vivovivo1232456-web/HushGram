@@ -9,6 +9,7 @@ import android.app.Activity;
 import android.preference.PreferenceGroup;
 import android.preference.SwitchPreference;
 import java.util.Arrays;
+import java.util.Collections;
 import java.util.EnumSet;
 import org.junit.After;
 import org.junit.Before;
@@ -41,7 +42,7 @@ public class StoryFollowSettingsTest {
         BaseSettings.PAUSED.save(false);
         PauseForTests.resume();
         BaseSettings.SAFE_MODE.save(false);
-        HushgramPreferenceFragment.riskNoticeOffForTests = true;
+        Settings.SIGN_IN_NOTICE_HIDDEN.save(true);
     }
     @After public void close() throws Exception {
         if (controller != null) controller.close();
@@ -50,7 +51,7 @@ public class StoryFollowSettingsTest {
         Settings.HIDE_STORY_FOLLOW.resetToDefault();
         BaseSettings.PAUSED.save(false);
         PauseForTests.resume();
-        HushgramPreferenceFragment.riskNoticeOffForTests = false;
+        Settings.SIGN_IN_NOTICE_HIDDEN.resetToDefault();
     }
     private void open(EnumSet<PatchFamily> build) throws Exception {
         PatchFamily.inBuildForTests = build;
@@ -91,8 +92,7 @@ public class StoryFollowSettingsTest {
         assertFalse(row.isChecked());
         assertFalse(Settings.HIDE_STORY_FOLLOW.get());
         assertFalse("each bind reads the switch, so no restart prompt", Settings.HIDE_STORY_FOLLOW.rebootApp);
-        assertEquals("its own switch leads, the header line switches (#866) follow", Settings.HIDE_STORY_FOLLOW,
-                PatchFamily.STORY_FOLLOW.switches.get(0));
+        assertEquals(Collections.singletonList(Settings.HIDE_STORY_FOLLOW), PatchFamily.STORY_FOLLOW.switches);
         assertEquals("Hide Follow on stories", PatchFamily.STORY_FOLLOW.patchName);
         assertTrue(ConfigurationBackup.eligible().containsKey(Settings.HIDE_STORY_FOLLOW.key));
 

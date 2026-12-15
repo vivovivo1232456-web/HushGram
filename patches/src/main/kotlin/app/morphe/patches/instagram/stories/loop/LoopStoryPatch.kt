@@ -38,15 +38,10 @@ private const val STORY_ITEM = "Lcom/instagram/model/reels/ReelItem;"
  * The server flag behind Instagram's own story loop test. On 450 it's read once, in the story
  * viewer's private check of whether a story item plays again, after the check has already said no
  * for an ad and for a few special kinds of story. 452 renumbered it from 451's 0x81100c000156bd, 453 from 452's 0x810ff8000155de,
- * 454 from 453's 0x810fdd000155ff (A1S there, A1U on 454), 455 from 454's 0x810f9f00015620 (A1X on 455), and
- * 456 from 455's 0x810f890001561a (A1X again); the one read there is still the viewer's private check of one
- * story item.
+ * and 454 from 453's 0x810fdd000155ff (A1S there, A1U on 454);
+ * the one read there is still the viewer's private check of one story item.
  */
-// 457 moved it from 456's 0x810f6b00015603, and reads it a second time outside the viewer: its story
-// video bookmarks (06M0, through 0NOA.A00) log "loop" as a reason when the test is on. That read is
-// left to Instagram.
-// 459 moved it from 458's 0x810f1700015501.
-internal const val STORY_LOOP_FLAG = 0x810eed00015494L
+internal const val STORY_LOOP_FLAG = 0x810f9f00015620L
 
 /**
  * Plays a story again when it ends instead of moving on. In the default selection with its switch
@@ -92,8 +87,7 @@ internal fun BytecodePatchContext.loopStories() {
 private fun refuse(detail: String): Nothing = throw PatchException("$PATCH: $detail")
 
 /**
- * Finds the story viewer's one read of [STORY_LOOP_FLAG] (457 reads it elsewhere too, see there). It
- * has to be the flag's own read, in a method of the
+ * Finds the one read of [STORY_LOOP_FLAG]. It has to be the flag's own read, in a method of the
  * story viewer taking one story item and answering a boolean, and the viewer's handler for a
  * finished story item (the one Stop Story auto-advance guards) has to ask that method exactly once,
  * since that's where a photo starts over. Fails before anything changes when any of it isn't so,
@@ -102,9 +96,8 @@ private fun refuse(detail: String): Nothing = throw PatchException("$PATCH: $det
 internal fun BytecodePatchContext.findStoryLoop(): FlagLoad {
     val done = uniqueMethod(PATCH, "finished story handler", StoryItemDoneFingerprint)
     val flag = STORY_LOOP_FLAG.toString(16)
-    val all = findFlagLoads(PATCH, STORY_LOOP_FLAG, "Z")
-    val reads = all.filter { it.type == STORY_VIEWER }.ifEmpty { all }
-    val read = reads.singleOrNull() ?: refuse("expected one read of the story loop flag $flag in $STORY_VIEWER, found ${reads.size}")
+    val reads = findFlagLoads(PATCH, STORY_LOOP_FLAG, "Z")
+    val read = reads.singleOrNull() ?: refuse("expected one read of the story loop flag $flag, found ${reads.size}")
     val where = "${read.type}->${read.name}"
     if (read.shared) refuse("the read of $flag in $where is shared with another flag")
     if (read.type != STORY_VIEWER || read.parameters != listOf(STORY_ITEM) || read.returnType != "Z") {

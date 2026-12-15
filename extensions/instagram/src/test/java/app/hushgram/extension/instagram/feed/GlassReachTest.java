@@ -15,11 +15,9 @@ import android.content.Context;
 import android.graphics.Bitmap;
 import android.graphics.Canvas;
 import android.graphics.Color;
-import android.graphics.Insets;
 import android.graphics.drawable.Drawable;
 import android.view.View;
 import android.view.ViewGroup;
-import android.view.WindowInsets;
 import android.widget.FrameLayout;
 
 import org.junit.After;
@@ -37,7 +35,6 @@ import org.robolectric.shadows.ShadowLooper;
 import java.util.Collections;
 import java.util.List;
 
-import app.hushgram.extension.instagram.misc.GlassTabBar;
 import app.hushgram.extension.instagram.settings.Settings;
 import app.hushgram.extension.shared.SettingsContextRule;
 import app.hushgram.extension.shared.diagnostics.HookStatus;
@@ -54,8 +51,6 @@ public class GlassReachTest {
     private static final int TALL = 2000;
     private static final int STATUS = 75;
     private static final int HEADER = 150;
-    private static final int STORIES = 300;
-    private static final int STORIES_ID = 0x7f0b3a01;
 
     @Rule public final SettingsContextRule settings = new SettingsContextRule();
 
@@ -100,14 +95,12 @@ public class GlassReachTest {
     @After
     public void restore() {
         GlassReach.insets = GlassReach::statusBar;
-        TraySheen.trayId = 0;
         resetSwitches();
     }
 
     private static void resetSwitches() {
         Settings.SEE_THROUGH_HOME_TOP_BAR.resetToDefault();
         Settings.KEEP_HOME_TOP_BAR.resetToDefault();
-        Settings.GLASS_TAB_BAR.resetToDefault();
         BaseSettings.PAUSED.save(false);
         PauseForTests.resume();
         HookStatus.clear();
@@ -177,52 +170,8 @@ public class GlassReachTest {
 
         header.setTranslationY(-HEADER - 30f);
         frame();
-        assertArrayEquals("slid past its own height, it reaches down to where the strip's fade ends",
-                new int[] {0, 30 + fade()}, GlassTopBar.reach(header));
-    }
-
-    /**
-     * Instagram 456 slides the header itself up behind the clock with its logo still in it: what stays is the
-     * strip, fading out under the clock instead of ending on a hard line (#450).
-     */
-    @Test
-    @GraphicsMode(GraphicsMode.Mode.NATIVE)
-    @Config(sdk = 33)
-    public void aHeaderSlidUnderTheClockFadesItsStripOut() {
-        logoInHeader();
-        glaze();
-        assertFalse(GlassTopBar.hollow(header));
-
-        header.setTranslationY(-HEADER);
-        frame();
-        assertTrue("only the strip is left", GlassTopBar.hollow(header));
-        Bitmap drawn = drawn(-HEADER);
-        int middle = Color.alpha(drawn.getPixel(WIDE / 2, STATUS / 2));
-        assertNotEquals(0, middle);
-        assertEquals("whole down to the clock's bottom", middle, Color.alpha(drawn.getPixel(WIDE / 2, STATUS - 1)));
-        int halfway = Color.alpha(drawn.getPixel(WIDE / 2, STATUS + fade() / 2));
-        assertTrue("fading under it: " + halfway + " of " + middle, halfway > middle / 4 && halfway < middle * 3 / 4);
-        assertEquals("gone where the fade ends", 0, Color.alpha(drawn.getPixel(WIDE / 2, STATUS + fade())));
-
-        // Instagram 456 stops its slide with the header's one pixel divider still below the clock.
-        header.setTranslationY(-HEADER + 1f);
-        frame();
-        assertTrue("its divider alone below the clock leaves only the strip", GlassTopBar.hollow(header));
-        Bitmap stopped = drawn(-HEADER + 1);
-        assertEquals("no line where the clock ends", middle, Color.alpha(stopped.getPixel(WIDE / 2, STATUS - 1)));
-        assertEquals("the strip fades out the same", 0, Color.alpha(stopped.getPixel(WIDE / 2, STATUS + fade())));
-
-        header.setTranslationY(-HEADER + slack() + 1f);
-        frame();
-        assertFalse("more than a hairline below the clock keeps the whole band", GlassTopBar.hollow(header));
-    }
-
-    private int fade() {
-        return Math.round(GlassTopBar.STRIP_FADE * header.getResources().getDisplayMetrics().density);
-    }
-
-    private int slack() {
-        return Math.max(1, Math.round(GlassTopBar.SLID_SLACK * header.getResources().getDisplayMetrics().density));
+        assertArrayEquals("slid past its own height, it reaches down to the status bar's bottom",
+                new int[] {0, 30}, GlassTopBar.reach(header));
     }
 
     @Test
@@ -302,157 +251,16 @@ public class GlassReachTest {
         assertEquals("the band goes", 0, slid[1]);
     }
 
-    /** The strip behind the clock fades out under it, with no hard edge and no hairline (#450). */
-    @Test
-    @GraphicsMode(GraphicsMode.Mode.NATIVE)
-    @Config(sdk = 33)
-    public void aHollowHeadersStripFadesOutUnderTheClock() {
-        View logo = logoInHeader();
-        glaze();
-        logo.setAlpha(0f);
-        frame();
-        assertTrue(GlassTopBar.hollow(header));
-        int fade = Math.round(GlassTopBar.STRIP_FADE * header.getResources().getDisplayMetrics().density);
-
-        Bitmap drawn = drawn(0);
-        int middle = drawn.getPixel(WIDE / 2, STATUS / 2);
-        int edge = drawn.getPixel(WIDE / 2, STATUS - 1);
-        int over = drawn.getPixel(WIDE / 2, STATUS - 3);
-        assertNotEquals(0, Color.alpha(middle));
-        assertEquals("whole down to the clock's bottom", Color.alpha(middle), Color.alpha(edge));
-        assertEquals("no hairline along it", Color.red(over), Color.red(edge), 3);
-        int halfway = Color.alpha(drawn.getPixel(WIDE / 2, STATUS + fade / 2));
-        assertTrue("fading under it: " + halfway + " of " + Color.alpha(middle),
-                halfway > Color.alpha(middle) / 4 && halfway < Color.alpha(middle) * 3 / 4);
-        assertEquals("gone where the fade ends", 0, Color.alpha(drawn.getPixel(WIDE / 2, STATUS + fade)));
-
-        // Slid up past its own height, the backdrop is still recorded down to where the fade ends.
-        header.setTranslationY(-HEADER - 30f);
-        frame();
-        assertArrayEquals(new int[] {0, 30 + fade}, GlassTopBar.reach(header));
-    }
-
     /** The glass's alpha halfway down the strip and halfway down the header at rest, with the header slid by [moved]. */
     private int[] drawnAcross(int moved) {
-        Bitmap bitmap = drawn(moved);
-        return new int[] {Color.alpha(bitmap.getPixel(WIDE / 2, STATUS / 2)),
-                Color.alpha(bitmap.getPixel(WIDE / 2, STATUS + HEADER / 2 + moved))};
-    }
-
-    /**
-     * A header still showing ends in the same fade as the strip, at rest and part way through a slide, so scrolling
-     * back up never stops on a hard line (#462).
-     */
-    @Test
-    @GraphicsMode(GraphicsMode.Mode.NATIVE)
-    @Config(sdk = 33)
-    public void theGlassFadesOutBelowAHeaderStillShowing() {
-        logoInHeader();
-        glaze();
-        int fade = fade();
-        for (int moved : new int[] {0, -40}) {
-            header.setTranslationY(moved);
-            frame();
-            assertFalse(GlassTopBar.hollow(header));
-
-            Bitmap drawn = drawn(moved, fade + 1);
-            int bottom = STATUS + moved + HEADER;
-            int middle = drawn.getPixel(WIDE / 2, bottom - HEADER / 2);
-            int edge = drawn.getPixel(WIDE / 2, bottom - 1);
-            assertNotEquals(0, Color.alpha(middle));
-            assertEquals("whole down to the header's bottom", Color.alpha(middle), Color.alpha(edge));
-            assertEquals("no hairline along it", Color.red(middle), Color.red(edge), 3);
-            int halfway = Color.alpha(drawn.getPixel(WIDE / 2, bottom + fade / 2));
-            assertTrue("fading below it: " + halfway + " of " + Color.alpha(middle),
-                    halfway > Color.alpha(middle) / 4 && halfway < Color.alpha(middle) * 3 / 4);
-            assertEquals("gone where the fade ends", 0, Color.alpha(drawn.getPixel(WIDE / 2, bottom + fade)));
-        }
-    }
-
-    /**
-     * With the glass tab bar on, the sheen on Home's header runs on down over the stories row under it to the row's
-     * bottom, so the row doesn't read as a dark band between the glass and the posts (#800). With the row scrolled
-     * up under the header, or the tab bar's glass off, it ends with the glass's soft edge as it always did.
-     */
-    @Test
-    @GraphicsMode(GraphicsMode.Mode.NATIVE)
-    @Config(sdk = 33)
-    public void theSheenRunsOnOverTheStoriesRow() {
-        View row = storiesRow();
-        logoInHeader();
-        Settings.GLASS_TAB_BAR.save(true);
-        glaze();
-        int end = HEADER + STORIES;
-        assertEquals("down to the row's bottom", end, GlassTopBar.sheenTo(header));
-
-        // The sheen runs from the window's top, where the glass starts, to the row's bottom.
-        Bitmap drawn = drawn(0, STORIES + 10);
-        int length = STATUS + end;
-        int top = Color.alpha(GlassTabBar.sheenTop(true));
-        for (int y : new int[] {STATUS + HEADER + fade() + 10, STATUS + HEADER + STORIES / 2, length - 20}) {
-            int expected = Math.round(top * (float) (length - y) / length);
-            assertNotEquals(0, expected);
-            assertEquals("the header's sheen carried on at " + y, expected, Color.alpha(drawn.getPixel(WIDE / 2, y)), 2);
-        }
-        assertEquals("gone at the row's bottom", 0, Color.alpha(drawn.getPixel(WIDE / 2, length)));
-
-        // Slid up behind the clock, the strip left there runs its sheen on over the row the same way.
-        header.setTranslationY(-HEADER);
-        frame();
-        assertTrue(GlassTopBar.hollow(header));
-        assertEquals("down to the row's bottom from the slid header's top", HEADER + end, GlassTopBar.sheenTo(header));
-        Bitmap slid = drawn(-HEADER, STORIES + 10);
-        int pastStrip = STATUS + fade() + 10;
-        assertEquals("from the strip on over the row", Math.round(top * (float) (length - pastStrip) / length),
-                Color.alpha(slid.getPixel(WIDE / 2, pastStrip)), 2);
-        assertEquals("gone at the row's bottom", 0, Color.alpha(slid.getPixel(WIDE / 2, length)));
-        header.setTranslationY(0f);
-        frame();
-
-        row.setTranslationY(-100f);
-        frame();
-        assertEquals("scrolled part way under the header, to where the row ends now", end - 100, GlassTopBar.sheenTo(header));
-
-        row.setTranslationY(-STORIES);
-        frame();
-        assertEquals("scrolled up under the header", 0, GlassTopBar.sheenTo(header));
-        Bitmap under = drawn(0, STORIES + 10);
-        assertEquals("ends with the soft edge", 0, Color.alpha(under.getPixel(WIDE / 2, STATUS + HEADER + fade() + 10)));
-
-        row.setTranslationY(0f);
-        Settings.GLASS_TAB_BAR.save(false);
-        frame();
-        assertEquals("no sheen without the glass tab bar's look", 0, GlassTopBar.sheenTo(header));
-        assertEquals(0, Color.alpha(drawn(0, STORIES + 10).getPixel(WIDE / 2, STATUS + HEADER + fade() + 10)));
-    }
-
-    /** Home's stories row as Instagram lays it out, the list's first row, just below the header. */
-    private View storiesRow() {
-        TraySheen.trayId = STORIES_ID;
-        list.removeAllViews();
-        FrameLayout row = new FrameLayout(list.getContext());
-        row.setId(STORIES_ID);
-        FrameLayout.LayoutParams params = new FrameLayout.LayoutParams(MATCH, STORIES);
-        params.topMargin = HEADER;
-        list.addView(row, params);
-        layout();
-        return row;
-    }
-
-    /** The glass from the window's top down past the header at rest, with the header slid by [moved]. */
-    private Bitmap drawn(int moved) {
-        return drawn(moved, 0);
-    }
-
-    /** The same, [past] pixels further down. */
-    private Bitmap drawn(int moved, int past) {
-        Bitmap bitmap = Bitmap.createBitmap(WIDE, STATUS + HEADER + past, Bitmap.Config.ARGB_8888);
+        Bitmap bitmap = Bitmap.createBitmap(WIDE, STATUS + HEADER, Bitmap.Config.ARGB_8888);
         Canvas canvas = new Canvas(bitmap);
         canvas.translate(0, STATUS + moved);
         Drawable frost = header.getBackground();
         frost.setBounds(0, 0, WIDE, HEADER);
         frost.draw(canvas);
-        return bitmap;
+        return new int[] {Color.alpha(bitmap.getPixel(WIDE / 2, STATUS / 2)),
+                Color.alpha(bitmap.getPixel(WIDE / 2, STATUS + HEADER / 2 + moved))};
     }
 
     /** A logo two views deep in the header, the way Instagram's sits. */
@@ -500,22 +308,6 @@ public class GlassReachTest {
         assertEquals(0, list.getPaddingTop());
         assertTrue(list.getClipToPadding());
         for (ViewGroup group : new ViewGroup[] {source, panel, screen}) assertTrue(group.getClipChildren());
-    }
-
-    /**
-     * #900: the system window top counts more than the status bar (from Android 15 a camera cutout reaching lower
-     * than it, standing in here as a caption bar), while Instagram lays its headers out below the status bar alone.
-     */
-    @Test
-    @Config(sdk = 37)
-    public void theStatusBarIsReadWithoutWhatReachesLowerThanIt() {
-        WindowInsets insets = new WindowInsets.Builder()
-                .setInsets(WindowInsets.Type.statusBars(), Insets.of(0, 128, 0, 0))
-                .setInsets(WindowInsets.Type.captionBar(), Insets.of(0, 136, 0, 0))
-                .build();
-        assertEquals(136, insets.getSystemWindowInsetTop());
-
-        assertEquals(128, GlassReach.statusBarTop(insets));
     }
 
     @Test
@@ -759,8 +551,7 @@ public class GlassReachTest {
 
         header.setTranslationY(-HEADER - 30f);
         frame();
-        assertArrayEquals("slid behind the clock, it reaches down to where the strip's fade ends",
-                new int[] {0, 30 + fade()}, GlassTopBar.reach(header));
+        assertArrayEquals(new int[] {0, 30}, GlassTopBar.reach(header));
 
         Settings.SEE_THROUGH_HOME_TOP_BAR.save(false);
         frame();

@@ -47,15 +47,6 @@ internal val BLACK_BACKGROUNDS = setOf(
 internal const val PRISM_BLACK_COLOR = "@color/igds_prism_black"
 
 /**
- * The colors one decoded values/colors.xml gives Prism's black, #ff0c1014, as styles name them. 457
- * folds igds_prism_black into camera_settings_background, a color of the same value, so its styles
- * name that instead of [PRISM_BLACK_COLOR].
- */
-internal fun prismBlackColors(colors: String): Set<String> =
-    Regex("""<color name="([^"]+)">#(?:ff)?0c1014</color>""", RegexOption.IGNORE_CASE).findAll(colors)
-        .mapTo(linkedSetOf()) { "@color/${it.groupValues[1]}" }
-
-/**
  * A stock color that's #ff000000 already. Setting igds_prism_black itself would have the patcher
  * re-encode the color table, and that breaks the color state lists Instagram shares between two
  * entries (on 449 three of them named files the patched APK didn't have).
@@ -84,33 +75,28 @@ internal val COMPOSE_PALETTES = listOf(
 internal const val SHEET_BACKGROUND = "igds_color_elevated_background"
 
 /**
- * The dark theme's styles that set [SHEET_BACKGROUND]: Prism's dark palette, the two overlays
- * Instagram lays over it when its gray overrides are on, the last of which wins, and the base dark
- * palette Prism's inherits from. An install Instagram doesn't give Prism (a second copy from Install
- * next to Instagram showed it) reads the base one, bds_grey_9, #ff262626 (#835). The light theme's
- * sheets are white already and have no style here. The patch fails unless all four change.
+ * The dark theme's styles that set [SHEET_BACKGROUND]: Prism's dark palette, and the two overlays
+ * Instagram lays over it when its gray overrides are on, the last of which wins. The light theme's
+ * sheets are white already and have no style here. The patch fails unless all three change.
  */
 internal val DARK_SHEETS = listOf(
     "IgdsPrismSemanticColorsExperimentDark", "IgdsPrismGrayOverridesDark", "IgdsElevatedBackgroundFixDark",
-    "IgdsSemanticColorsDark",
 )
 
 /**
  * The theme attribute the story viewer's root (reel_viewer_root) fills with, which shows in the
  * strip above a story and behind its reply bar, and the color a story's picture shows while it
- * loads. Prism sets it to igds_prism_gray_09, #ff25292e, in both themes (#279); 457 names that gray
- * camera_settings_secondary_background, a color of the same value it folded it into.
+ * loads. Prism sets it to igds_prism_gray_09, #ff25292e, in both themes (#279).
  */
 internal const val STORY_BACKGROUND = "igds_color_stories_loading_background"
 
 /**
- * The dark theme's styles that set [STORY_BACKGROUND]: Prism's dark palette, its gray overrides,
- * and the base dark palette an install without Prism reads, bds_grey_9 there (#835). The light
- * theme's style keeps its gray. On 453 a test account's viewer draws [PRISM_BLACK] in those bands
- * in both themes, without Pure black, and [PURE_BLACK] with it (#322). The patch fails unless all
- * three change.
+ * The dark theme's styles that set [STORY_BACKGROUND]: Prism's dark palette and its gray
+ * overrides. The light theme's style keeps its gray. On 453 a test account's viewer draws [PRISM_BLACK]
+ * in those bands in both themes, without Pure black, and [PURE_BLACK] with it (#322). The patch fails
+ * unless both change.
  */
-internal val DARK_STORIES = listOf("IgdsPrismSemanticColorsExperimentDark", "IgdsPrismGrayOverridesDark", "IgdsSemanticColorsDark")
+internal val DARK_STORIES = listOf("IgdsPrismSemanticColorsExperimentDark", "IgdsPrismGrayOverridesDark")
 
 /**
  * The theme attribute the menu you get by holding a message or a chat in the inbox fills with
@@ -125,23 +111,6 @@ internal const val MENU_BACKGROUND = "igds_context_menu_background_color"
  * patch fails unless both change.
  */
 internal val DARK_MENUS = listOf("IgdsPrismBGBlurFallbackFixDark", "IgdsSemanticColorsDark")
-
-/**
- * The theme attributes Instagram's toasts and snackbars fill with, the bars that pop up at the bottom
- * to say something was done (#816): the 95% gray most of them use (igds_prism_toast_95_alpha_background,
- * #f2212328 on 456), its see-through 50% twin under a blur (igds_prism_toast_background), and the
- * gray the older bar and a photo's tags share (ig_toast_background, #f225292e).
- */
-internal val TOAST_BACKGROUNDS = listOf(
-    "igds_color_toast_95_alpha_background", "igds_color_toast_background", "igds_color_tag_or_toast_background",
-)
-
-/**
- * The dark theme's styles that set [TOAST_BACKGROUNDS]: the base dark palette sets all three, and
- * Prism's dark palette sets the older bar's again. The light theme's bars keep Instagram's dark gray.
- * The patch fails unless each of the three changes.
- */
-internal val DARK_TOASTS = listOf("IgdsSemanticColorsDark", "IgdsPrismSemanticColorsExperimentDark")
 
 /**
  * The dark theme Instagram's newer comments screen wraps itself in (#538). It sets the screen's and
@@ -166,27 +135,6 @@ internal const val ROW_DRAWABLE = "elevated_bg_simple_row_dark"
  * Instagram's code read this attribute for pills and buttons that would vanish on a black screen.
  */
 internal const val ROW_BACKGROUND = "igds_color_elevated_background_dark"
-
-/**
- * HushGram's own attribute [ROW_DRAWABLE] fills with in place of [ROW_BACKGROUND], so a theme can give
- * a Likes row a color of its own. Pure black sets it to [PURE_BLACK_COLOR] in every style that sets
- * [ROW_BACKGROUND], so any theme that resolved that attribute resolves this one, and the dark
- * background styles of Classic colors and Backgrounds in the accent color set it to their raised
- * shade, the sheet's (#639). It ends in `_dark` so their light styles leave it alone, as they leave
- * Instagram's.
- */
-internal const val ROW_ATTRIBUTE = "hushgram_row_background_dark"
-
-/** Declares [ROW_ATTRIBUTE] in a decoded values/attrs.xml unless it's there, and answers whether it added it. */
-internal fun declareRowAttribute(attrs: Document): Boolean {
-    val list = attrs.documentElement.getElementsByTagName("attr")
-    if ((0 until list.length).any { (list.item(it) as Element).getAttribute("name") == ROW_ATTRIBUTE }) return false
-    attrs.documentElement.appendChild(attrs.createElement("attr").apply {
-        setAttribute("name", ROW_ATTRIBUTE)
-        setAttribute("format", "color")
-    })
-    return true
-}
 
 /**
  * The color [INSTAGRAM_LAUNCH_THEME] gives Android 12's launch screen, the backdrop of its icon and
@@ -220,16 +168,15 @@ internal fun blackenLaunchScreen(styles: Document): Int {
 
 /**
  * Points each of [BLACK_BACKGROUNDS] that a style in one decoded styles.xml sets to
- * [PRISM_BLACK_COLOR], or another of [blacks] ([prismBlackColors]), at [PURE_BLACK_COLOR] instead,
- * and answers the styles it changed.
+ * [PRISM_BLACK_COLOR] at [PURE_BLACK_COLOR] instead, and answers the styles it changed.
  */
-internal fun blackenStyles(styles: Document, blacks: Set<String> = setOf(PRISM_BLACK_COLOR)): List<String> {
+internal fun blackenStyles(styles: Document): List<String> {
     val list = styles.getElementsByTagName("style")
     val changed = mutableListOf<String>()
     for (style in (0 until list.length).map { list.item(it) as Element }) {
         val items = style.getElementsByTagName("item")
         val black = (0 until items.length).map { items.item(it) as Element }.filter { item ->
-            item.getAttribute("name").substringAfter(':') in BLACK_BACKGROUNDS && item.textContent.trim() in blacks
+            item.getAttribute("name").substringAfter(':') in BLACK_BACKGROUNDS && item.textContent.trim() == PRISM_BLACK_COLOR
         }
         black.forEach { it.textContent = PURE_BLACK_COLOR }
         if (black.isNotEmpty()) changed += style.getAttribute("name")
@@ -259,14 +206,6 @@ internal fun blackenStories(styles: Document): List<String> = blackenAttribute(s
 internal fun blackenMenus(styles: Document): List<String> = blackenAttribute(styles, MENU_BACKGROUND, DARK_MENUS)
 
 /**
- * Points each of [TOAST_BACKGROUNDS] at [PURE_BLACK_COLOR] in each of [DARK_TOASTS] that one decoded
- * styles.xml holds, and answers the attributes it changed. A bar's text, icon and button keep their
- * colors.
- */
-internal fun blackenToasts(styles: Document): List<String> =
-    TOAST_BACKGROUNDS.filter { blackenAttribute(styles, it, DARK_TOASTS).isNotEmpty() }
-
-/**
  * Points each of [COMMENT_BACKGROUNDS] at [PURE_BLACK_COLOR] in [COMMENT_COLORS] if one decoded
  * styles.xml holds it, and answers the attributes it changed. The comments' text, dividers and
  * highlighted rows keep their colors.
@@ -290,37 +229,16 @@ private fun blackenAttribute(styles: Document, attribute: String, names: List<St
 }
 
 /**
- * Points whatever in one decoded [ROW_DRAWABLE] fills with [ROW_BACKGROUND] at [ROW_ATTRIBUTE], and
- * answers how many it changed. A pressed row keeps its gray, so a press still shows.
+ * Points whatever in one decoded [ROW_DRAWABLE] fills with [ROW_BACKGROUND] at [PURE_BLACK_COLOR],
+ * and answers how many it changed. A pressed row keeps its gray, so a press still shows.
  */
-internal fun routeRow(row: Document): Int {
+internal fun blackenRow(row: Document): Int {
     val solids = row.getElementsByTagName("solid")
     val gray = (0 until solids.length).map { solids.item(it) as Element }.filter { solid ->
         solid.getAttribute("android:color").trim().removePrefix("?").removePrefix("attr/") == ROW_BACKGROUND
     }
-    gray.forEach { it.setAttribute("android:color", "?attr/$ROW_ATTRIBUTE") }
+    gray.forEach { it.setAttribute("android:color", PURE_BLACK_COLOR) }
     return gray.size
-}
-
-/**
- * Gives [ROW_ATTRIBUTE] [PURE_BLACK_COLOR] in each style of one decoded styles.xml that sets
- * [ROW_BACKGROUND] and not [ROW_ATTRIBUTE], and answers the styles it changed. When the accent patch
- * ran first, its dark styles set both and keep their shade.
- */
-internal fun blackenRowStyles(styles: Document): List<String> {
-    val list = styles.getElementsByTagName("style")
-    val changed = mutableListOf<String>()
-    for (style in (0 until list.length).map { list.item(it) as Element }) {
-        val items = style.getElementsByTagName("item")
-        val names = (0 until items.length).map { (items.item(it) as Element).getAttribute("name").substringAfter(':') }
-        if (ROW_BACKGROUND !in names || ROW_ATTRIBUTE in names) continue
-        style.appendChild(styles.createElement("item").apply {
-            setAttribute("name", ROW_ATTRIBUTE)
-            textContent = PURE_BLACK_COLOR
-        })
-        changed += style.getAttribute("name")
-    }
-    return changed
 }
 
 /**
@@ -371,24 +289,21 @@ internal fun BytecodePatchContext.blackenLiterals(): List<String> {
 /**
  * Writes pure black into the decoded styles: the backgrounds [blackenStyles] owns, the sheets
  * [blackenSheets] owns, the story viewer [blackenStories] owns, the held-message menu
- * [blackenMenus] owns, the toasts [blackenToasts] owns, the comments theme [blackenComments] owns and the dark launch screen
- * [blackenLaunchScreen] owns, and into the Likes row's own attribute [blackenRowStyles] owns, which
- * the row [routeRow] owns fills with from then on. Only that row's file, values/attrs.xml, the styles
- * files that name [PRISM_BLACK_COLOR] or [ROW_BACKGROUND] and the night ones naming
- * [SPLASH_BACKGROUND_COLOR] are opened: document() writes its file back, and the
+ * [blackenMenus] owns, the comments theme [blackenComments] owns and the dark launch screen
+ * [blackenLaunchScreen] owns, then into the row [blackenRow] owns. Only that row's file, the styles
+ * files that name [PRISM_BLACK_COLOR] and the night ones naming [SPLASH_BACKGROUND_COLOR] are
+ * opened: document() writes its file back, and the
  * patcher re-encodes every file written. The sheets' and stories' styles sit in the file the
  * palettes are in.
  */
 internal fun ResourcePatchContext.blackenThemes() {
     // Patcher 2.0 decodes only the files a patch asks for.
-    decode("res/values*/colors.xml", "res/values*/styles.xml", "res/values/attrs.xml", "res/drawable*/$ROW_DRAWABLE.xml")
+    decode("res/values*/colors.xml", "res/values*/styles.xml", "res/drawable*/$ROW_DRAWABLE.xml")
     var rows = 0
     get("res").listFiles { file -> file.isDirectory && File(file, "$ROW_DRAWABLE.xml").isFile }.orEmpty().forEach { directory ->
-        document("res/${directory.name}/$ROW_DRAWABLE.xml").use { rows += routeRow(it) }
+        document("res/${directory.name}/$ROW_DRAWABLE.xml").use { rows += blackenRow(it) }
     }
     if (rows == 0) throw PatchException("$PATCH: $ROW_DRAWABLE no longer fills with $ROW_BACKGROUND")
-    if (!get("res/values/attrs.xml").isFile) throw PatchException("$PATCH: there's no values/attrs.xml to declare $ROW_ATTRIBUTE in")
-    document("res/values/attrs.xml").use { declareRowAttribute(it) }
     val values = get("res").listFiles { file -> file.isDirectory && file.name.startsWith("values") }.orEmpty()
     val colors = File(get("res"), "values/colors.xml")
     // 449 stores it as an RGB color, which decodes without the alpha.
@@ -397,40 +312,33 @@ internal fun ResourcePatchContext.blackenThemes() {
     ) {
         throw PatchException("$PATCH: $PURE_BLACK_COLOR is no longer #%08x".format(PURE_BLACK))
     }
-    val blacks = setOf(PRISM_BLACK_COLOR) + prismBlackColors(colors.readText())
     val backgrounds = mutableListOf<String>()
     val sheets = mutableListOf<String>()
     val stories = mutableListOf<String>()
     val menus = mutableListOf<String>()
-    val toasts = mutableListOf<String>()
     val comments = mutableListOf<String>()
     val launchScreens = mutableListOf<String>()
-    val rowStyles = mutableListOf<String>()
     values.forEach { directory ->
         val file = File(directory, "styles.xml")
         if (!file.isFile) return@forEach
         val text = file.readText()
-        val palettes = blacks.any { it in text }
+        val palettes = PRISM_BLACK_COLOR in text
         val launch = isNightValues(directory.name) && SPLASH_BACKGROUND_COLOR in text
-        val row = ROW_BACKGROUND in text
-        if (!palettes && !launch && !row) return@forEach
+        if (!palettes && !launch) return@forEach
         document("res/${directory.name}/styles.xml").use { styles ->
             if (palettes) {
-                backgrounds += blackenStyles(styles, blacks)
+                backgrounds += blackenStyles(styles)
                 sheets += blackenSheets(styles)
                 stories += blackenStories(styles)
                 menus += blackenMenus(styles)
-                toasts += blackenToasts(styles)
                 comments += blackenComments(styles)
             }
-            if (row) rowStyles += blackenRowStyles(styles)
             if (launch && blackenLaunchScreen(styles) > 0) launchScreens += directory.name
         }
     }
-    if (rowStyles.isEmpty()) throw PatchException("$PATCH: no style sets $ROW_BACKGROUND for $ROW_ATTRIBUTE to follow")
     val missing = DARK_PALETTES - backgrounds.toSet()
     if (missing.isNotEmpty()) {
-        throw PatchException("$PATCH: ${missing.joinToString()} no longer set a background to ${blacks.joinToString(" or ")}")
+        throw PatchException("$PATCH: ${missing.joinToString()} no longer set a background to $PRISM_BLACK_COLOR")
     }
     val gray = DARK_SHEETS - sheets.toSet()
     if (gray.isNotEmpty()) throw PatchException("$PATCH: ${gray.joinToString()} no longer set $SHEET_BACKGROUND")
@@ -438,8 +346,6 @@ internal fun ResourcePatchContext.blackenThemes() {
     if (grayStories.isNotEmpty()) throw PatchException("$PATCH: ${grayStories.joinToString()} no longer set $STORY_BACKGROUND")
     val grayMenus = DARK_MENUS - menus.toSet()
     if (grayMenus.isNotEmpty()) throw PatchException("$PATCH: ${grayMenus.joinToString()} no longer set $MENU_BACKGROUND")
-    val grayToasts = TOAST_BACKGROUNDS - toasts.toSet()
-    if (grayToasts.isNotEmpty()) throw PatchException("$PATCH: ${DARK_TOASTS.joinToString()} no longer set ${grayToasts.joinToString()}")
     val grayComments = COMMENT_BACKGROUNDS - comments.toSet()
     if (grayComments.isNotEmpty()) throw PatchException("$PATCH: $COMMENT_COLORS no longer sets ${grayComments.joinToString()}")
     if (launchScreens.none { "v31" in it.split('-') }) {

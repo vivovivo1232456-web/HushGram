@@ -12,7 +12,6 @@ import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertNotNull;
 import static org.junit.Assert.assertTrue;
 
-import android.app.Activity;
 import android.content.ContentProvider;
 import android.content.ContentUris;
 import android.content.ContentValues;
@@ -36,7 +35,6 @@ import org.robolectric.Robolectric;
 import org.robolectric.RobolectricTestRunner;
 import org.robolectric.RuntimeEnvironment;
 import org.robolectric.Shadows;
-import org.robolectric.android.controller.ActivityController;
 import org.robolectric.annotation.Config;
 import org.robolectric.shadows.ShadowContentResolver;
 import org.robolectric.shadows.ShadowMediaExtractor;
@@ -56,10 +54,7 @@ import java.util.Arrays;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
-import java.util.concurrent.CountDownLatch;
-import java.util.concurrent.TimeUnit;
 
-import app.hushgram.extension.instagram.misc.BackgroundWork;
 import app.hushgram.extension.instagram.settings.Settings;
 import app.hushgram.extension.shared.SettingsContextRule;
 import app.hushgram.extension.shared.settings.preference.LogBufferManager;
@@ -117,54 +112,6 @@ public class MediaSaveTest {
         // The join cases tell Robolectric's extractor about their work files, and it keeps that
         // in a static map. Cleared here rather than left to Robolectric's own reset.
         ShadowMediaExtractor.reset();
-    }
-
-    /**
-     * A save going on as Instagram goes to the background runs to its end (#890), since it's work the
-     * person started, and the diagnostic report counts it as run behind. One that ended in front isn't.
-     */
-    @Test
-    public void aSaveGoingOnBehindRunsToItsEndAndIsCounted() throws Exception {
-        BackgroundWork.forgetForTests();
-        BackgroundWork.install(context);
-        ActivityController<Activity> screen = Robolectric.buildActivity(Activity.class).setup();
-        try {
-            serve("/front.mp4", "video/mp4", mp4(4096), 4096);
-            serve("/behind.mp4", "video/mp4", mp4(4096), 4096);
-            Thread front = MediaSave.start(context, true, MediaSave.fileJob(context, origin + "/front.mp4",
-                    Downloader.Kind.VIDEO));
-            front.join(30_000);
-            assertFalse("the first save never finished", front.isAlive());
-            Shadows.shadowOf(Looper.getMainLooper()).idle();
-            assertEquals("a save that ended in front isn't counted", 0L, BackgroundWork.countForTests(BackgroundWork.SAVES));
-
-            Shadows.shadowOf(context.getContentResolver()).registerOutputStream(gallery.videoUri(2),
-                    new ByteArrayOutputStream());
-            CountDownLatch going = new CountDownLatch(1);
-            CountDownLatch behind = new CountDownLatch(1);
-            MediaSave.Job file = MediaSave.fileJob(context, origin + "/behind.mp4", Downloader.Kind.VIDEO);
-            Thread worker = MediaSave.start(context, true, (writer, progress) -> {
-                going.countDown();
-                try {
-                    if (!behind.await(30, TimeUnit.SECONDS)) throw new IllegalStateException("Instagram never went behind");
-                } catch (InterruptedException interrupted) {
-                    Thread.currentThread().interrupt();
-                    throw new IllegalStateException(interrupted);
-                }
-                return file.run(writer, progress);
-            });
-            assertTrue("the save started", going.await(30, TimeUnit.SECONDS));
-            screen.pause().stop();
-            behind.countDown();
-            worker.join(30_000);
-            assertFalse("the save never finished", worker.isAlive());
-            Shadows.shadowOf(Looper.getMainLooper()).idle();
-            assertEquals("both saves reached the gallery", 2, gallery.inserts.size());
-            assertEquals(1L, BackgroundWork.countForTests(BackgroundWork.SAVES));
-        } finally {
-            BackgroundWork.forgetForTests();
-            screen.close();
-        }
     }
 
     private void serve(String path, String type, byte[] body, long announced) {
@@ -957,60 +904,6 @@ public class MediaSaveTest {
         assertEquals(1, gallery.inserts.size());
         String toast = String.valueOf(ShadowToast.getTextOfLatestToast());
         assertTrue(toast, toast.startsWith("Saved to ") && toast.endsWith(" in lower quality than on Instagram"));
-    }
-
-    @Test
-    public void anEqualSizeOriginalFallbackIsNotMarkedLower() {
-        assertOriginalFallbackQuality(false, 1080, false);
-    }
-
-    @Test
-    public void anEqualSizeFallbackBeforeTheNextDashTrackIsNotMarkedLower() {
-        assertOriginalFallbackQuality(true, 1080, false);
-    }
-
-    @Test
-    public void anOriginalFallbackWithAMeasuredShortfallIsStillMarkedLower() {
-        assertOriginalFallbackQuality(false, 720, true);
-    }
-
-    private void assertOriginalFallbackQuality(boolean anotherTrack, int savedShortSide, boolean lower) {
-        byte[] body = mp4(4096);
-        serve("/clip_1080p.mp4", "video/mp4", body, body.length);
-        server.serve("/gone.mp4", 403, "text/plain", new byte[0], 0);
-        DashManifest.Track best = new DashManifest.Track("video/mp4", "avc1.64001f", 1080, 1920,
-                3_000_000, origin + "/gone.mp4", 1080);
-        List<DashManifest.Track> tracks = new ArrayList<>();
-        tracks.add(best);
-        if (anotherTrack) {
-            tracks.add(new DashManifest.Track("video/mp4", "avc1.64001f", 720, 1280,
-                    1_000_000, origin + "/next.mp4", 720));
-        }
-        MediaSave.Rendition fallback = new MediaSave.Rendition(origin + "/clip_1080p.mp4", 1080, 1920, 0);
-        MediaSave.DashChoice choice = MediaSave.DashChoice.of(tracks, Arrays.asList(fallback),
-                DownloadQuality.BEST, false, true);
-        assertEquals(best, choice.taken.video);
-        int port = server.port();
-        MediaSave.policyForTests = new MediaUrlPolicy(host -> new InetAddress[] { InetAddress.getByName("10.9.8.7") }) {
-            @Override
-            Refusal refusal(URL url) {
-                if (url.getPath().equals("/clip_1080p.mp4")) {
-                    describeSavedVideoWorkFile(savedShortSide * 16 / 9, savedShortSide);
-                }
-                if (url.getHost().equals("127.0.0.1") && url.getPort() == port) return null;
-                return super.refusal(url);
-            }
-        };
-        Downloader.Result result = MediaSave.saveOriginalDash(context, tracks, choice, DownloadQuality.BEST,
-                true, new MediaStoreWriter(context, true), Downloader.SILENT);
-        assertEquals(result.toString(), Downloader.Status.OK, result.status);
-        assertEquals(lower, result.lower);
-        assertFalse(result.lowStorage);
-        assertEquals(1, gallery.inserts.size());
-        assertEquals(1, server.hits("/gone.mp4"));
-        assertEquals(1, server.hits("/clip_1080p.mp4"));
-        assertEquals(0, server.hits("/next.mp4"));
-        assertArrayEquals(body, published.toByteArray());
     }
 
     /**

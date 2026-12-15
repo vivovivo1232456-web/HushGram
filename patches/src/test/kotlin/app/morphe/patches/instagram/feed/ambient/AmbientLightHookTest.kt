@@ -144,7 +144,7 @@ class AmbientLightHookTest {
     @Test
     fun anIdTheBuildDoesntDeclareIsMissing() {
         val wrong = reelFrame + "_hushgram"
-        val table = ViewIdFixture.resourceTable(Fixtures.oneBuild())
+        val table = ViewIdFixture.resourceTable(Fixtures.otherBuilds().first())
         assertEquals(listOf(wrong), ViewIdFixture.missing(table, listOf(reelFrame, wrong)))
     }
 

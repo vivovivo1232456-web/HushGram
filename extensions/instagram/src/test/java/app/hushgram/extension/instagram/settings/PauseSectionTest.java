@@ -42,7 +42,7 @@ public class PauseSectionTest {
         Settings.CATEGORY_PAGES.save(true);
         Settings.SETTINGS_LOCK_HOURS.resetToDefault();
         Settings.SETTINGS_LOCK_ASKED.resetToDefault();
-        HushgramPreferenceFragment.riskNoticeOffForTests = true;
+        Settings.SIGN_IN_NOTICE_HIDDEN.save(true);
         BaseSettings.PAUSED.save(false);
         BaseSettings.SAFE_MODE.save(false);
         PauseForTests.resume();
@@ -58,7 +58,7 @@ public class PauseSectionTest {
         Settings.SETTINGS_LOCK_HOURS.resetToDefault();
         Settings.SETTINGS_LOCK_ASKED.resetToDefault();
         Settings.CATEGORY_PAGES.resetToDefault();
-        HushgramPreferenceFragment.riskNoticeOffForTests = false;
+        Settings.SIGN_IN_NOTICE_HIDDEN.resetToDefault();
         BaseSettings.PAUSED.resetToDefault();
         PauseForTests.resume();
         SavesForTests.resetInterruption();

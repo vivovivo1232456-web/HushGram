@@ -25,7 +25,6 @@ import app.morphe.patches.instagram.misc.settings.EXTENSION_ROOT
 import app.morphe.patches.instagram.misc.settings.settingsPatch
 import app.morphe.patches.shared.compat.AppCompatibilities
 import app.morphe.util.addInstructionsAtControlFlowLabel
-import app.morphe.util.readOnly
 import com.android.tools.smali.dexlib2.AccessFlags
 import com.android.tools.smali.dexlib2.Opcode
 import com.android.tools.smali.dexlib2.iface.Method
@@ -61,11 +60,9 @@ private const val LIST = "Ljava/util/List;"
  * 0x2081080a00102a78. The 453 retarget first took 0x208102ea00060a8d, a pending DM inbox gate of
  * the same shape that the tab host never asks, so the choice did nothing on 453. 454 moved it from
  * 453's 0x208107fa00102a5c, read by the same gate (00PP.A04 on 386014758), which now asks for the
- * config through Bbu instead of BbW. 455 moved it again from 454's 0x208107cd00102a43, and 456 from
- * 455's 0x208107bf001029f9, read by the same gate (08va.A05 on 386214574).
+ * config through Bbu instead of BbW.
  */
-// 459 moved it from 458's 0x2081079d00102954.
-internal const val NEW_TAB_BAR_FLAG = 0x2081079000102923L
+internal const val NEW_TAB_BAR_FLAG = 0x208107cd00102a43L
 
 /**
  * Picks the tab bar, newer or classic, instead of leaving it to Instagram (#356). Included in the
@@ -325,7 +322,7 @@ private fun Method.loads(literal: Long): Boolean = implementation?.instructions?
     it.opcode == Opcode.CONST_WIDE && (it as WideLiteralInstruction).wideLiteral == literal
 } == true
 
-private fun Method.readsBoolean(): Boolean = readOnly().implementation?.instructions?.any {
+private fun Method.readsBoolean(): Boolean = implementation?.instructions?.any {
     val called = (it as? ReferenceInstruction)?.reference as? MethodReference
     it.opcode == Opcode.INVOKE_INTERFACE && called != null && called.definingClass == CONFIGS &&
         called.parameterTypes.map(CharSequence::toString) == listOf("J") && called.returnType == "Z"

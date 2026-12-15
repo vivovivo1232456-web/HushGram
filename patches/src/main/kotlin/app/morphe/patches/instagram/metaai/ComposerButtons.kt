@@ -12,7 +12,6 @@ import app.morphe.patches.instagram.misc.extension.EXTENSION_PACKAGE
 import app.morphe.patches.instagram.misc.extension.classesCalling
 import app.morphe.patches.instagram.misc.extension.classesHolding
 import app.morphe.patches.instagram.misc.extension.classesLoading
-import app.morphe.util.readOnly
 import com.android.tools.smali.dexlib2.AccessFlags
 import com.android.tools.smali.dexlib2.Opcode
 import com.android.tools.smali.dexlib2.iface.ClassDef
@@ -31,11 +30,10 @@ internal const val COMPOSER_BUTTON = "$EXTENSION_PACKAGE/metaai/MetaAi;->compose
 internal val COMPOSER_BUTTON_NAMES = listOf("META_AI_DISCOVERY", "META_AI_INVOCATION", "META_AI_VOICE")
 
 /**
- * Instagram 459's row_thread_composer_meta_ai_discover, invocation and voice ids, the same in all three of
- * its builds (aapt2). 458 had them at 0x7f0b3898 to 0x7f0b389a, 457 at 0x7f0b3871 to 0x7f0b3873, 456 at
- * 0x7f0b3890 to 0x7f0b3892, 455 at 0x7f0b3885 to 0x7f0b3887, 454 at 0x7f0b3848 to 0x7f0b384a.
+ * Instagram 454's row_thread_composer_meta_ai_discover, invocation and voice ids, the same in all
+ * ten 454 builds (aapt2). 453 had them at 0x7f0b3862 to 0x7f0b3864.
  */
-internal val COMPOSER_BUTTON_IDS = listOf(0x7f0b388a, 0x7f0b388b, 0x7f0b388c)
+internal val COMPOSER_BUTTON_IDS = listOf(0x7f0b3848, 0x7f0b3849, 0x7f0b384a)
 private const val VIEW = "Landroid/view/View;"
 private const val FIND_VIEW = "$VIEW->findViewById(I)$VIEW"
 
@@ -201,7 +199,7 @@ private fun Instruction.writes(register: Int): Boolean {
     return written == register || (opcode.setsWideRegister() && written + 1 == register)
 }
 
-private fun Method.code(): List<Instruction> = readOnly().implementation?.instructions?.toList().orEmpty()
+private fun Method.code(): List<Instruction> = implementation?.instructions?.toList().orEmpty()
 private fun Instruction.literal(): Int? = (this as? NarrowLiteralInstruction)?.narrowLiteral
 private fun Instruction.string(): String? = ((this as? ReferenceInstruction)?.reference as? StringReference)?.string
 private fun Instruction.methodReference(): MethodReference? = (this as? ReferenceInstruction)?.reference as? MethodReference

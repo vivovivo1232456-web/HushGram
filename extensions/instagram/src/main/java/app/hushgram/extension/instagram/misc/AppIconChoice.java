@@ -28,9 +28,7 @@ public enum AppIconChoice {
     /** The old brown and cream camera icon (#437). */
     RETRO("retro"),
     /** Instagram's glyph in deep pink on pale pink (#470). */
-    PINK("pink"),
-    /** Instagram's glyph as frosted glass on Instagram's own gradient (#885). */
-    GLASS("glass");
+    PINK("pink");
 
     /** The end of this icon's alias, as the patch names it, or null for Instagram's own. */
     @Nullable public final String key;

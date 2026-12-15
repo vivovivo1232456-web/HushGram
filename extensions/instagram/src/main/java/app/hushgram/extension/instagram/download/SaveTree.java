@@ -222,26 +222,18 @@ public final class SaveTree {
     }
 
     /**
-     * The folder in [tree] a save goes to: the tree itself, or the folders [path] names in it, one
-     * clean name per level, each found or made: the comment media folder (#959), the account's for
-     * Folder per account, or the account's inside the comment media folder. Throws when a folder
-     * can't be read or made.
+     * The folder in [tree] a save goes to: the tree itself, or the [account] folder in it, found or
+     * made, for Folder per account. Throws when the folder can't be read or the account's made.
      */
-    static Uri folder(Context context, Uri tree, String path) throws IOException {
+    static Uri folder(Context context, Uri tree, String account) throws IOException {
         Uri root = root(tree);
-        if (path == null || path.isEmpty()) return root;
+        if (account == null || account.isEmpty()) return root;
         synchronized (FOLDERS) {
-            Uri parent = root;
-            for (String name : path.split("/")) {
-                if (name.isEmpty()) continue;
-                Uri found = child(context, tree, parent, name);
-                if (found == null) {
-                    found = DocumentsContract.createDocument(context.getContentResolver(), parent, Document.MIME_TYPE_DIR, name);
-                    if (found == null) throw new IOException("a save's folder could not be made in the folder that was picked");
-                }
-                parent = found;
-            }
-            return parent;
+            Uri found = child(context, tree, root, account);
+            if (found != null) return found;
+            Uri made = DocumentsContract.createDocument(context.getContentResolver(), root, Document.MIME_TYPE_DIR, account);
+            if (made == null) throw new IOException("the account's folder could not be made in the folder that was picked");
+            return made;
         }
     }
 

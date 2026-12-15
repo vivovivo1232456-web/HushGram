@@ -44,7 +44,7 @@ public class FollowingListSettingsTest {
         BaseSettings.PAUSED.save(false);
         PauseForTests.resume();
         BaseSettings.SAFE_MODE.save(false);
-        HushgramPreferenceFragment.riskNoticeOffForTests = true;
+        Settings.SIGN_IN_NOTICE_HIDDEN.save(true);
     }
     @After public void close() throws Exception {
         if (controller != null) controller.close();
@@ -61,7 +61,7 @@ public class FollowingListSettingsTest {
         Settings.FOLLOW_LABEL_PLACE.resetToDefault();
         BaseSettings.PAUSED.save(false);
         PauseForTests.resume();
-        HushgramPreferenceFragment.riskNoticeOffForTests = false;
+        Settings.SIGN_IN_NOTICE_HIDDEN.resetToDefault();
     }
     private void open(boolean installed) throws Exception {
         PatchFamily.inBuildForTests = installed ? EnumSet.of(PatchFamily.FRIENDSHIP_STATUS) : EnumSet.noneOf(PatchFamily.class);
@@ -293,33 +293,6 @@ public class FollowingListSettingsTest {
         page.searchSettings("");
         assertEquals(0, app.hushgram.extension.instagram.profile.Unfollowers.shown(context).checked);
         Settings.TRACK_UNFOLLOWERS.resetToDefault();
-    }
-
-    /** #847: the follow list filter and follow dates sit after Clear unfollower list, each starting off. */
-    @Test public void theFollowListFilterAndDatesStartOffAfterTheUnfollowerRows() throws Exception {
-        open(true);
-        android.preference.Preference clear = page.getPreferenceScreen().findPreference(HushgramPreferenceFragment.CLEAR_UNFOLLOWERS);
-        SwitchPreference filter = (SwitchPreference) page.getPreferenceScreen().findPreference(Settings.FOLLOW_LIST_FILTER.key);
-        SwitchPreference dates = (SwitchPreference) page.getPreferenceScreen().findPreference(Settings.FOLLOW_DATES.key);
-        assertNotNull(filter);
-        assertNotNull(dates);
-        assertEquals("Hold a follow list's tabs to filter it", filter.getTitle().toString());
-        assertEquals("Follow dates in your lists", dates.getTitle().toString());
-        assertFalse(filter.isChecked());
-        assertFalse(dates.isChecked());
-        assertFalse(Settings.FOLLOW_LIST_FILTER.get());
-        assertFalse(Settings.FOLLOW_DATES.get());
-        assertEquals(clear.getOrder() + 1, filter.getOrder());
-        assertEquals(filter.getOrder() + 1, dates.getOrder());
-        assertTrue(PatchFamily.FRIENDSHIP_STATUS.switches.contains(Settings.FOLLOW_LIST_FILTER));
-        assertTrue(PatchFamily.FRIENDSHIP_STATUS.switches.contains(Settings.FOLLOW_DATES));
-
-        controller.close();
-        PatchFamily.unfollowersForTests = false;
-        open(true);
-        assertNull(page.getPreferenceScreen().findPreference(Settings.FOLLOW_LIST_FILTER.key));
-        assertNull(page.getPreferenceScreen().findPreference(Settings.FOLLOW_DATES.key));
-        PatchFamily.unfollowersForTests = null;
     }
 
     @Test public void aBuildWithoutTheFollowersPagerLeavesUnfollowersOut() throws Exception {

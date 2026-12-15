@@ -45,13 +45,12 @@ public class GhostModeSettingsTest {
     private static BooleanSetting[] ghostSwitches() {
         return new BooleanSetting[] {Settings.VIEW_STORIES_ANONYMOUSLY, Settings.VIEW_LIVE_ANONYMOUSLY,
                 Settings.READ_WITHOUT_SEEN_RECEIPT, Settings.VIEW_DM_MEDIA_ANONYMOUSLY, Settings.HIDE_TYPING, Settings.HIDE_SCREENSHOTS,
-                Settings.HIDE_BLEND_VISITS, Settings.DONT_SEND_FEED_VIEW_HISTORY};
+                Settings.HIDE_BLEND_VISITS};
     }
     /** A method too: PatchFamily loads the settings, and a static field would load them with no context. */
     private static EnumSet<PatchFamily> allGhost() {
         return EnumSet.of(PatchFamily.HIDE_ADS, PatchFamily.STORY_SEEN, PatchFamily.LIVE_SEEN, PatchFamily.THREAD_SEEN,
-                PatchFamily.DM_MEDIA_SEEN, PatchFamily.TYPING, PatchFamily.SCREENSHOT_REPORTS, PatchFamily.BLEND_VISITS,
-                PatchFamily.FEED_VIEW_HISTORY);
+                PatchFamily.DM_MEDIA_SEEN, PatchFamily.TYPING, PatchFamily.SCREENSHOT_REPORTS, PatchFamily.BLEND_VISITS);
     }
 
     @Rule public final SettingsContextRule settings = new SettingsContextRule();
@@ -65,7 +64,7 @@ public class GhostModeSettingsTest {
         BaseSettings.PAUSED.save(false);
         PauseForTests.resume();
         BaseSettings.SAFE_MODE.save(false);
-        HushgramPreferenceFragment.riskNoticeOffForTests = true;
+        Settings.SIGN_IN_NOTICE_HIDDEN.save(true);
     }
     @After public void close() throws Exception {
         if (controller != null) controller.close();
@@ -75,7 +74,7 @@ public class GhostModeSettingsTest {
         Settings.GHOST_MODE_PICKS.resetToDefault();
         BaseSettings.PAUSED.save(false);
         PauseForTests.resume();
-        HushgramPreferenceFragment.riskNoticeOffForTests = false;
+        Settings.SIGN_IN_NOTICE_HIDDEN.resetToDefault();
     }
     private void open(EnumSet<PatchFamily> build) throws Exception {
         PatchFamily.inBuildForTests = build;
@@ -139,26 +138,6 @@ public class GhostModeSettingsTest {
         assertEquals(HushgramPreferenceFragment.GHOST_PICKS_ROW, privacy.getPreference(1).getKey());
         assertEquals(Settings.GHOST_TAB_TARGET.key, privacy.getPreference(2).getKey());
         assertEquals(Settings.HIDE_ADS.key, privacy.getPreference(3).getKey());
-        assertNull("no block switch without its patch", own(Settings.BLOCK_GHOST_ACTIONS));
-    }
-
-    /** #876: the switch holding likes and replies back sits right under Ghost mode's own rows, off to start. */
-    @Test public void theBlockSwitchSitsUnderGhostModesRows() throws Exception {
-        EnumSet<PatchFamily> build = allGhost();
-        build.add(PatchFamily.GHOST_ACTIONS);
-        open(build);
-        SwitchPreference block = own(Settings.BLOCK_GHOST_ACTIONS);
-        assertNotNull(block);
-        assertEquals("Block likes, replies and posts in Ghost mode", block.getTitle().toString());
-        assertEquals("While Ghost mode is on, liking, commenting, replying to a story, posting a story or post "
-                + "and copying or sharing a link do nothing, and a message says why. Nothing is sent.",
-                block.getSummary().toString());
-        assertFalse("off to start", block.isChecked());
-        PreferenceGroup privacy = ghost().getParent();
-        assertEquals(Settings.GHOST_TAB_TARGET.key, privacy.getPreference(2).getKey());
-        assertSame(block, privacy.getPreference(3));
-        assertEquals(Settings.HIDE_ADS.key, privacy.getPreference(4).getKey());
-        assertFalse("it isn't one of the switches Ghost mode turns", GhostMode.switches(build).contains(Settings.BLOCK_GHOST_ACTIONS));
     }
 
     /** #251: Ghost mode turns all its switches until you pick some, and a pick naming none of them means all. */

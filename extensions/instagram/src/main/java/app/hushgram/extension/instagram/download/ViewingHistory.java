@@ -33,10 +33,9 @@ import app.hushgram.extension.shared.diagnostics.HookStatus;
  * <p>It reads only what Instagram already loaded for the screen: the media's id, who posted it and
  * the address of a small copy of its picture, or the profile's name and picture. It sends nothing
  * anywhere and reads nothing about other accounts. The history page fetches a row's picture from
- * Meta's media servers, as Instagram does, and keeps a copy in the app's cache. The list holds the
- * newest {@link #MAX_ENTRIES} rows, or the rows of the days Keep history for picks up to
- * {@link #CEILING} (#228), in one small file in the app's own storage, and it's left out of the
- * settings backup.
+ * Meta's media servers, as Instagram does, and keeps a copy in the app's cache. The list holds at
+ * most {@link #MAX_ENTRIES} rows in one small file in the app's own storage, and it's left out of
+ * the settings backup.
  */
 public final class ViewingHistory {
     /** What an entry is. */
@@ -116,28 +115,11 @@ public final class ViewingHistory {
 
     static Fetch fetch = PictureFetch::fetch;
 
-    /**
-     * The size a row's picture is chosen and kept at: the smallest Instagram lists that's at least
-     * this wide, about a grid tile's width on a phone (#773).
-     */
-    static final int THUMB_PX = 320;
+    /** The size a row's picture is chosen at: the smallest Instagram lists that's at least this wide. */
+    static final int THUMB_PX = 160;
 
-    /**
-     * The rows whose small kept copy was fetched again at a grid tile's size since Instagram
-     * started, by kind and id, so a picture that's only that small to begin with is fetched once.
-     */
-    private static final java.util.Set<String> FETCHED_BIGGER = java.util.concurrent.ConcurrentHashMap.newKeySet();
-
-    /** The most rows kept with no time limit, the start. The oldest go first. */
+    /** The most rows kept. The oldest go first. */
     static final int MAX_ENTRIES = 500;
-
-    /**
-     * The most rows kept under a time limit (#228), whatever the days, so the file, the page and the
-     * kept pictures stay small. The oldest go first.
-     */
-    static final int CEILING = 2000;
-
-    static final long DAY = 24L * 60 * 60 * 1000;
 
     /** The same thing coming up again within this long isn't a new row. */
     static final long SAME_AGAIN_MS = 60_000L;
@@ -272,40 +254,8 @@ public final class ViewingHistory {
     }
 
     /**
-     * The days Keep history for picks, 0 for the newest {@link #MAX_ENTRIES} whatever their age, or -1
-     * while the settings can't be read, when nothing is dropped for age and only {@link #CEILING} holds.
-     */
-    static int keptDays() {
-        try {
-            return Utils.settingsReady() ? Math.max(0, Settings.VIEWING_HISTORY_DAYS.get()) : -1;
-        } catch (Throwable failure) {
-            return -1;
-        }
-    }
-
-    /**
-     * Drops into [dropped] the rows Keep history for no longer keeps at [now]: those older than its days,
-     * then the oldest past {@link #CEILING}, or past {@link #MAX_ENTRIES} with no time limit (#228). A row
-     * from later than [now], after the phone's clock went back, stays. Hold {@link #LOCK}.
-     */
-    private static void prune(long now, List<Row> dropped) {
-        int days = keptDays();
-        if (days > 0) {
-            long oldest = now - days * DAY;
-            for (java.util.Iterator<Row> rows = ROWS.iterator(); rows.hasNext(); ) {
-                Row row = rows.next();
-                if (row.time >= oldest) continue;
-                dropped.add(row);
-                rows.remove();
-            }
-        }
-        int most = days == 0 ? MAX_ENTRIES : CEILING;
-        while (ROWS.size() > most) dropped.add(ROWS.remove(ROWS.size() - 1));
-    }
-
-    /**
      * Puts a row at the top unless the same thing was put there within {@link #SAME_AGAIN_MS}, drops
-     * what Keep history for no longer keeps and writes the file off the calling thread. The same
+     * the oldest past {@link #MAX_ENTRIES} and writes the file off the calling thread. The same
      * thing seen again later moves up to the top, so it shows once, with the newer picture address
      * when it came with one, since Instagram's addresses stop working after a while.
      */
@@ -325,7 +275,7 @@ public final class ViewingHistory {
                 break;
             }
             ROWS.add(0, new Row(now, kind, id, owner, keptPicture));
-            prune(now, dropped);
+            while (ROWS.size() > MAX_ENTRIES) dropped.add(ROWS.remove(ROWS.size() - 1));
         }
         Utils.runOnBackgroundThread(() -> {
             save(application);
@@ -333,31 +283,13 @@ public final class ViewingHistory {
         });
     }
 
-    /** The rows, newest first, without what Keep history for no longer keeps. */
+    /** The rows, newest first. */
     public static List<Row> entries(Context context) {
-        return entries(context, System.currentTimeMillis());
-    }
-
-    /**
-     * The rows at [now], newest first. Rows Keep history for no longer keeps go first, and the file
-     * and their pictures follow off the calling thread, so a list nobody adds to still ages.
-     */
-    static List<Row> entries(Context context, long now) {
         Context application = context.getApplicationContext() != null ? context.getApplicationContext() : context;
-        List<Row> dropped = new ArrayList<>();
-        List<Row> rows;
         synchronized (LOCK) {
             load(application);
-            prune(now, dropped);
-            rows = Collections.unmodifiableList(new ArrayList<>(ROWS));
+            return Collections.unmodifiableList(new ArrayList<>(ROWS));
         }
-        if (!dropped.isEmpty()) {
-            Utils.runOnBackgroundThread(() -> {
-                save(application);
-                for (Row gone : dropped) forgetPicture(application, gone);
-            });
-        }
-        return rows;
     }
 
     /** How many rows are kept. */
@@ -376,7 +308,6 @@ public final class ViewingHistory {
                 loadedFrom = file;
                 File work = new File(file.getParentFile(), FILE + ".tmp");
                 if (work.exists() && !work.delete()) return false;
-                FETCHED_BIGGER.clear();
                 boolean pictures = forgetPictures(application);
                 return (!file.exists() || file.delete()) && pictures;
             } catch (Throwable failure) {
@@ -412,41 +343,6 @@ public final class ViewingHistory {
         return true;
     }
 
-    /** The account [row] is of: a profile's own name, else who posted it. Empty when unknown. */
-    public static String account(Row row) {
-        return row.kind == Kind.PROFILE ? row.id : row.owner;
-    }
-
-    /** Whether [row] is [name]'s, in any case: something they posted, or their profile. */
-    public static boolean of(Row row, @Nullable String name) {
-        return name != null && !name.isEmpty() && account(row).equalsIgnoreCase(name);
-    }
-
-    /**
-     * Takes every row of [name]'s off the list (#228), writes the file and deletes their pictures
-     * off the calling thread. Answers how many went.
-     */
-    public static int removeAll(@Nullable Context context, @Nullable String name) {
-        if (context == null || name == null || name.isEmpty()) return 0;
-        Context application = context.getApplicationContext() != null ? context.getApplicationContext() : context;
-        List<Row> gone = new ArrayList<>();
-        synchronized (LOCK) {
-            load(application);
-            for (java.util.Iterator<Row> rows = ROWS.iterator(); rows.hasNext(); ) {
-                Row row = rows.next();
-                if (!of(row, name)) continue;
-                gone.add(row);
-                rows.remove();
-            }
-        }
-        if (gone.isEmpty()) return 0;
-        Utils.runOnBackgroundThread(() -> {
-            save(application);
-            for (Row row : gone) forgetPicture(application, row);
-        });
-        return gone.size();
-    }
-
     private static File file(Context application) {
         return new File(new File(application.getFilesDir(), DIRECTORY), FILE);
     }
@@ -465,31 +361,23 @@ public final class ViewingHistory {
     /**
      * [row]'s picture, [size] pixels across or a little more: the copy kept on the phone, or else
      * fetched from its address and kept, while the row is still in the list. Instagram's addresses
-     * stop working after some days, so the copy is what keeps an older row's picture. The copy is
-     * kept at least {@link #THUMB_PX} across where the picture is that big, so the grid's tiles and
-     * the list's small pictures both come from it (#773). A copy kept smaller, by a version that
-     * kept the list's size, is fetched again once at the grid's size while its address works. Null
-     * when there's none. Blocks on the network: call it on a worker thread. Never throws.
+     * stop working after some days, so the copy is what keeps an older row's picture. Null when
+     * there's none. Blocks on the network: call it on a worker thread. Never throws.
      */
     @Nullable
     public static Bitmap picture(Context context, Row row, int size) {
         try {
             Context application = context.getApplicationContext() != null ? context.getApplicationContext() : context;
             File kept = pictureFile(application, row);
-            boolean small = kept.isFile() && PictureFetch.side(kept) < Math.min(size, THUMB_PX);
-            if (kept.isFile() && !(small && !row.picture.isEmpty() && FETCHED_BIGGER.add(row.kind.name() + "\t" + row.id))) {
+            if (kept.isFile()) {
                 Bitmap bitmap = PictureFetch.decode(kept, size);
                 if (bitmap != null) return bitmap;
             }
-            Bitmap fetched = row.picture.isEmpty() ? null : fetch.fetch(application, row.picture, Math.max(size, THUMB_PX));
-            if (fetched == null) return kept.isFile() ? PictureFetch.decode(kept, size) : null;
+            if (row.picture.isEmpty()) return null;
+            Bitmap fetched = fetch.fetch(application, row.picture, size);
+            if (fetched == null) return null;
             synchronized (LOCK) {
                 if (holds(row)) keep(kept, fetched);
-            }
-            // Kept at the grid's size, but a small picture in the list needn't hold all of it.
-            if (Math.min(fetched.getWidth(), fetched.getHeight()) / 2 >= size && kept.isFile()) {
-                Bitmap shown = PictureFetch.decode(kept, size);
-                if (shown != null) return shown;
             }
             return fetched;
         } catch (Throwable failure) {
@@ -549,8 +437,7 @@ public final class ViewingHistory {
                 } catch (IllegalArgumentException skip) {
                     // A line that isn't one of ours is left out.
                 }
-                // Up to the most any choice keeps. What the choice drops goes on the next add or read.
-                if (ROWS.size() >= CEILING) break;
+                if (ROWS.size() >= MAX_ENTRIES) break;
             }
         } catch (IOException | RuntimeException failure) {
             HookStatus.threw(FAMILY, "viewing history read", failure);
@@ -587,7 +474,6 @@ public final class ViewingHistory {
         synchronized (LOCK) {
             ROWS.clear();
             loadedFrom = null;
-            FETCHED_BIGGER.clear();
         }
     }
 }

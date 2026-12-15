@@ -13,6 +13,7 @@ import app.morphe.patches.instagram.misc.extension.EXTENSION_PACKAGE
 import app.morphe.patches.instagram.misc.extension.enableStatus
 import app.morphe.patches.instagram.misc.extension.instagramExtensionPatch
 import app.morphe.patches.instagram.misc.extension.requireLocals
+import app.morphe.patches.instagram.misc.extension.uniqueMethod
 import app.morphe.patches.instagram.misc.settings.settingsPatch
 import app.morphe.patches.shared.compat.AppCompatibilities
 
@@ -52,7 +53,7 @@ val removeBuildExpiredPopupPatch = bytecodePatch(
     dependsOn(instagramExtensionPatch)
 
     execute {
-        findLockout().suppressLockout()
+        uniqueMethod(PATCH_NAME, LOCKOUT, BuildExpiredLockoutFingerprint).suppressLockout()
 
         enableStatus("buildExpiredPopup")
     }

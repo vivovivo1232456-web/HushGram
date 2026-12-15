@@ -29,7 +29,6 @@ import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.io.File
-import app.morphe.patches.instagram.misc.extension.NAMED_MEDIA
 
 class FeedSeekBarHookTest {
     /** The call the patch writes into the player is in the FeedSeekBar the bundle ships, public and static. */
@@ -48,11 +47,11 @@ class FeedSeekBarHookTest {
     }
 
     /**
-     * The patch finds the feed's player and its progress callback, the holder's view and the
-     * controller's seek (the one a SeekBar listener's onStopTrackingTouch makes), and the player's
-     * pause and play that listener makes around the seek (#472), fills every stub and hands the
-     * callback to the extension first thing. Each build has its own names; on 459.0.0.47.68's arm64
-     * build 386513489 the post is read from LX/019S;->A03 (458's 386421780 read LX/04PO;->A03).
+     * On 454.0.0.54.77's arm64 build 386014758 the patch finds the feed's player (07jT) and its
+     * progress callback (G4a), the holder's view (0Ba1's CXD) and the controller's seek (04Te's A0T,
+     * the one a SeekBar listener's onStopTrackingTouch makes), and the player's pause and play that
+     * listener makes around the seek (A0H and A04, #472), fills every stub and hands the callback to
+     * the extension first thing. Each build has its own names.
      */
     @Test
     fun eachDeclaredBuildFindsTheSeekAndHooksThePlayer() {
@@ -61,12 +60,12 @@ class FeedSeekBarHookTest {
         for (version in versions) {
             for (bundle in Fixtures.files { it.extension == "apks" && it.name.contains("-$version-") }) {
                 val sites = builds(bundle, bundle.name)
-                if (version == "459.0.0.47.68") {
+                if (version == "454.0.0.54.77") {
                     assertEquals(
                         "${bundle.name}: the player, its progress callback, the holder's view, the seek, the pause and the play",
                         listOf(
-                            "LX/03jF;", "G0J", "LX/0Knn;->CBR()Landroid/view/View;", "LX/05k3;->A0X(IZ)V",
-                            "LX/03jF;->A0I(Ljava/lang/String;)V", "LX/03jF;->A06(LX/03jF;Ljava/lang/String;ZZZZ)V",
+                            "LX/07jT;", "G4a", "LX/0Ba1;->CXD()Landroid/view/View;", "LX/04Te;->A0T(IZ)V",
+                            "LX/07jT;->A0H(Ljava/lang/String;)V", "LX/07jT;->A04(LX/07jT;Ljava/lang/String;ZZZ)V",
                         ),
                         listOf(
                             sites.player, sites.progress, sites.view.toString(), sites.seek.toString(),
@@ -117,25 +116,15 @@ class FeedSeekBarHookTest {
         }
     }
 
-    /**
-     * A build without the post class or the strip's map builder stops at the look, before the patch writes
-     * anything. The post class goes from a hand-cut copy of the slice, since a fixture's own slice gets
-     * its build's models back; with no model loading its schema's name, the callback's cast to the
-     * renamed post is no Media's.
-     */
+    /** A build without the post class or the strip's map builder stops at the look, before the patch writes anything. */
     @Test
     fun aBuildThePreviewCantReadFailsBeforeAnythingChanges() {
         val bundle = Fixtures.files { it.extension == "apks" }.first()
-        val FEED_MEDIA = FixtureDex.models(bundle).media
         val all = classes(bundle)
         val sites = PatchContexts.of(all).findFeedSeek()
         val builder = PatchContexts.of(all).findFeedSeekSheet(sites).builder.definingClass
-        val handCut = all.filter { it.type != FEED_MEDIA }.map {
-            ImmutableClassDef(it.type, it.accessFlags, it.superclass, it.interfaces, it.sourceFile, it.annotations, it.fields, it.methods)
-        }
-        val noPost = if (FEED_MEDIA == NAMED_MEDIA) "this build has no $FEED_MEDIA" else "it casts to a Media, found 0"
         val cases = listOf(
-            handCut to noPost,
+            all.filter { it.type != FEED_MEDIA } to "this build has no $FEED_MEDIA",
             all.filter { it.type != builder } to "turning a $SPRITESHEET_INFO into a map, found 0",
         )
         for ((classes, expected) in cases) {
@@ -158,11 +147,9 @@ class FeedSeekBarHookTest {
         fun first(name: String) = reader.methods.single { it.name == name }.code().first().opcode
         assertEquals("the post's own strip is still read", Opcode.CHECK_CAST, first("sheet"))
         assertEquals("the reel strip's stub answers null as shipped", Opcode.CONST_4, first("scrubberSheet"))
-        assertEquals("the post's kind is still read", Opcode.CHECK_CAST, first("mediaType"))
     }
 
     private fun builds(bundle: File, label: String): FeedSeekSites {
-        val FEED_MEDIA = FixtureDex.models(bundle).media
         val classes = classes(bundle)
         val context = PatchContexts.of(classes)
         val sites = context.findFeedSeek()
@@ -172,10 +159,10 @@ class FeedSeekBarHookTest {
         for (key in listOf(SPRITE_URLS, "thumbnail_width", "thumbnail_height", "thumbnails_per_row", "max_thumbnails_per_sprite", "thumbnail_duration")) {
             assertTrue("$label: the map holds $key", context.loadsString(sheet.builder, key))
         }
-        if (label.contains("386513489")) {
+        if (label.contains("386014758")) {
             assertEquals(
                 "$label: the post, its strip and the strip's map",
-                listOf("LX/019S;->A03:Ljava/lang/Object;", "hush\$thumbnails", "LX/09le;", "A02"),
+                listOf("LX/07Jc;->A03:Ljava/lang/Object;", "A2e", "LX/08cg;", "A02"),
                 listOf(sheet.media.toString(), sheet.getter.name, sheet.builder.definingClass, sheet.builder.name),
             )
         }
@@ -208,13 +195,6 @@ class FeedSeekBarHookTest {
             ),
             stub("sheet").mapNotNull { it.method()?.toString() },
         )
-        val type = sheet.mediaType ?: throw AssertionError("$label: no media_type getter")
-        assertEquals("$label: the type stub starts at the post", Opcode.CHECK_CAST, stub("mediaType").first().opcode)
-        assertEquals(
-            "$label: the type stub asks the post for its media_type, then unboxes it",
-            listOf("$FEED_MEDIA->${type.name}()Ljava/lang/Integer;", "Ljava/lang/Integer;->intValue()I"),
-            stub("mediaType").mapNotNull { it.method()?.toString() },
-        )
         val scrubber = stub("scrubberSheet").mapNotNull { it.method() }
         assertEquals("$label: the reel strip stub starts at the post", Opcode.CHECK_CAST, stub("scrubberSheet").first().opcode)
         assertEquals(
@@ -223,10 +203,8 @@ class FeedSeekBarHookTest {
             scrubber.map { it.definingClass to it.returnType },
         )
         assertEquals("$label: the map is the same builder's", sheet.builder.name, scrubber.last().name)
-        if (label.contains("386513489")) {
-            // 459 keeps image_versions2 in Media's holder, so the first is the getter heldGetter writes.
-            // ImageInfo's second strip candidates getter and the candidates' sheet getter (458's DHM and E2z).
-            assertEquals("$label: the reel strip's getters", listOf("hush\$image_versions2", "DCK", "Dwu"), scrubber.dropLast(1).map { it.name })
+        if (label.contains("386014758")) {
+            assertEquals("$label: the reel strip's getters", listOf("A3N", "DT4", "EA6"), scrubber.dropLast(1).map { it.name })
         }
         return sites
     }
@@ -236,7 +214,6 @@ class FeedSeekBarHookTest {
      * extension's stubs.
      */
     private fun classes(bundle: File): List<ClassDef> {
-        val FEED_MEDIA = FixtureDex.models(bundle).media
         val found = mutableListOf<ClassDef>()
         val named = mutableSetOf<String>()
         FixtureDex.forEach(bundle) { dex ->

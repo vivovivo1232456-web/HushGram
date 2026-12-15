@@ -82,11 +82,9 @@ public class FriendLanePicksTest {
         PauseForTests.resume();
         Settings.PICK_FRIENDS_TAB.save(true);
         Settings.FRIENDS_TAB_PICKS.save("ana\nbo");
-        Settings.FRIENDS_TAB_SEEN.resetToDefault();
         HookStatus.clear();
         FeedFilterCounters.clear();
         FriendLanePicks.forgetSeen();
-        FriendLanePicks.forgetAsks();
         ShadowAlertDialog.reset();
         controller = Robolectric.buildActivity(Activity.class).setup();
     }
@@ -101,8 +99,6 @@ public class FriendLanePicksTest {
         HookStatus.clear();
         FeedFilterCounters.clear();
         FriendLanePicks.forgetSeen();
-        FriendLanePicks.forgetAsks();
-        Settings.FRIENDS_TAB_SEEN.resetToDefault();
     }
 
     private static List<?> page(List<?> items, String module) {
@@ -157,163 +153,6 @@ public class FriendLanePicksTest {
         assertSame(items, page(items, LANE));
     }
 
-    /** How many times the viewer was asked for its next page. */
-    private int asks;
-
-    /** Whether the viewer can be asked on this build. */
-    private boolean canAsk = true;
-
-    private final FriendLanePicks.Pager pager = () -> {
-        if (!canAsk) return false;
-        asks++;
-        return true;
-    };
-
-    private List<?> added(List<?> items, String module, int held) {
-        return FriendLanePicks.added(items, module, held, READER, pager);
-    }
-
-    /** #503: a list leaving the viewer no reel stood the tab on its placeholder, since nothing asked for more. */
-    @Test
-    public void aListLeavingTheViewerNoReelAsksForTheNextPageAndAfterEnoughKeepsOne() {
-        Clip zed = new Clip("zed");
-        Clip yan = new Clip("yan");
-        for (int ask = 1; ask <= FriendLanePicks.MOST_ASKS; ask++) {
-            assertEquals("list " + ask + " leaves nothing", Collections.emptyList(), added(Arrays.asList(zed, yan), LANE, 5));
-            assertEquals("list " + ask + " asks", ask, asks);
-        }
-        assertEquals("the next keeps its first reel to stand on", Collections.singletonList(zed), added(Arrays.asList(zed, yan), LANE, 5));
-        assertEquals("and asks for nothing", FriendLanePicks.MOST_ASKS, asks);
-        assertEquals("then it asks again", Collections.emptyList(), added(Arrays.asList(zed, yan), LANE, 5));
-        assertEquals(FriendLanePicks.MOST_ASKS + 1, asks);
-        String counted = FeedFilterCounters.report().toString();
-        assertTrue(counted, counted.contains(FriendLanePicks.ASKED) && counted.contains(FriendLanePicks.ONE_KEPT));
-    }
-
-    @Test
-    public void aListShowingAPickStartsTheCountOver() {
-        for (int ask = 1; ask < FriendLanePicks.MOST_ASKS; ask++) added(Collections.singletonList(new Clip("zed")), LANE, 5);
-        Clip ana = new Clip("ana");
-        assertEquals(Collections.singletonList(ana), added(Arrays.asList(new Clip("zed"), ana), LANE, 5));
-        asks = 0;
-        for (int ask = 1; ask <= FriendLanePicks.MOST_ASKS; ask++) {
-            assertEquals(Collections.emptyList(), added(Collections.singletonList(new Clip("zed")), LANE, 5));
-        }
-        assertEquals("a full run of asks after the pick", FriendLanePicks.MOST_ASKS, asks);
-    }
-
-    @Test
-    public void aListWithoutReelsOrNamesAsksForNothing() {
-        Clip card = new Clip((String[]) null);
-        List<Clip> cards = Collections.singletonList(card);
-        assertSame(cards, added(cards, LANE, 5));
-        List<Clip> nobody = Arrays.asList(new Clip(), new Clip());
-        assertSame(nobody, added(nobody, LANE, 5));
-        assertEquals(0, asks);
-    }
-
-    @Test
-    public void aBuildWhereTheViewerCantBeAskedKeepsTheFirstReelEveryTime() {
-        canAsk = false;
-        Clip zed = new Clip("zed");
-        for (int list = 0; list < 3; list++) {
-            assertEquals(Collections.singletonList(zed), added(Arrays.asList(zed, new Clip("yan")), LANE, 5));
-        }
-        assertEquals(0, asks);
-    }
-
-    @Test
-    public void anUnpatchedViewerIsNeverAskedAndNothingThrows() {
-        assertFalse("nothing to ask on a build the patch didn't fill", FriendLanePicks.PAGER.ask());
-        assertFalse(FriendLanePicks.nextPage());
-        assertTrue(HookStatus.report().toString(), !HookStatus.report().toString().contains("Friends tab picks next page"));
-    }
-
-    /** #503: the reel a pick-less page kept showed between the picked ones, so the tab never looked filtered. */
-    @Test
-    public void onceTheViewerHoldsReelsTheReelAPagelessPickKeptGoesToo() {
-        Clip card = new Clip((String[]) null);
-        Clip zed = new Clip("zed");
-        assertEquals("the reel the page kept goes, the card stays", Collections.singletonList(card), added(Arrays.asList(card, zed), LANE, 5));
-        assertEquals("nothing left is fine once the viewer holds reels", Collections.emptyList(), added(Collections.singletonList(zed), LANE, 2));
-        Clip ana = new Clip("ana");
-        assertEquals(Collections.singletonList(ana), added(Arrays.asList(zed, ana, new Clip()), LANE, 3));
-        assertTrue(FeedFilterCounters.report().toString().contains(FriendLanePicks.ADDED_ROUTE));
-    }
-
-    @Test
-    public void aViewerHoldingOneItemOrNoneKeepsTheReelItsGiven() {
-        List<Clip> items = Collections.singletonList(new Clip("zed"));
-        assertSame(items, added(items, LANE, 0));
-        assertSame(items, added(items, LANE, 1));
-    }
-
-    /**
-     * The first add brings the tab's head pages in while the viewer holds nothing, and {@link
-     * FriendLanePicks#page} keeps one reel of each page without a pick. That add keeps the reel the tab
-     * opens on and loses the other reels none of the picks are on. The next, behind that reel alone,
-     * loses them too unless it would lose every reel, and asks for nothing.
-     */
-    @Test
-    public void theFirstAddKeepsOnlyTheReelTheTabOpensOn() {
-        Clip zed = new Clip("zed");
-        Clip yan = new Clip("yan");
-        Clip ana = new Clip("ana");
-        Clip card = new Clip((String[]) null);
-        assertEquals(Arrays.asList(zed, ana), added(Arrays.asList(zed, yan, ana), LANE, 0));
-        assertEquals(Arrays.asList(card, zed, ana), added(Arrays.asList(card, zed, yan, ana), LANE, 0));
-        assertEquals(Arrays.asList(ana), added(Arrays.asList(ana, zed, yan), LANE, 0));
-        String report = FeedFilterCounters.report().toString();
-        assertTrue(report, report.contains(ReelsAdds.OPENING_KEPT));
-
-        assertEquals(Arrays.asList(ana), added(Arrays.asList(zed, yan, ana), LANE, 1));
-        List<Clip> none = Arrays.asList(zed, yan);
-        assertSame("an add that would lose every reel stays", none, added(none, LANE, 1));
-        assertTrue(FeedFilterCounters.report().toString().contains(ReelsAdds.ADD_KEPT));
-        assertEquals("nothing was asked for", 0, asks);
-    }
-
-    @Test
-    public void addedListsAreLeftAloneElsewhereOffPausedUnpickedOrNamingNobody() {
-        List<Clip> items = Arrays.asList(new Clip("zed"), new Clip("yan"));
-        assertSame(items, added(items, "clips_viewer_clips_tab", 5));
-        assertSame(items, added(items, null, 5));
-        List<Clip> nobody = Arrays.asList(new Clip(), new Clip());
-        assertSame(nobody, added(nobody, LANE, 5));
-        Settings.PICK_FRIENDS_TAB.save(false);
-        assertSame(items, added(items, LANE, 5));
-        Settings.PICK_FRIENDS_TAB.save(true);
-        PauseForTests.pause(HushgramPause.Reason.SWITCH);
-        assertSame(items, added(items, LANE, 5));
-        PauseForTests.resume();
-        Settings.FRIENDS_TAB_PICKS.save("");
-        assertSame(items, added(items, LANE, 5));
-    }
-
-    @Test
-    public void addedNullEmptyAndAReaderThatThrowsAreSafe() {
-        assertNull(added(null, LANE, 5));
-        List<Clip> none = Collections.emptyList();
-        assertSame(none, added(none, LANE, 5));
-        List<Clip> items = Arrays.asList(new Clip("zed"), new Clip("ana"));
-        List<?> answer = FriendLanePicks.added(items, LANE, 5, new FriendLanePicks.Reader() {
-            @Override
-            public Object media(Object item) {
-                throw new IllegalStateException("no");
-            }
-
-            @Override
-            public Collection<String> friends(Object media) {
-                return null;
-            }
-        }, pager);
-        assertSame(items, answer);
-        List<Clip> unpicked = Arrays.asList(new Clip("zed"), new Clip("yan"));
-        assertSame("a pager that throws leaves the list as it came", unpicked, FriendLanePicks.added(unpicked, LANE, 5, READER, () -> {
-            throw new IllegalStateException("no");
-        }));
-    }
-
     @Test
     public void anyOtherViewerIsLeftAlone() {
         List<Clip> items = Arrays.asList(new Clip("zed"), new Clip("ana"));
@@ -365,47 +204,6 @@ public class FriendLanePicksTest {
         Settings.FRIENDS_TAB_PICKS.save("");
         page(Collections.singletonList(new Clip("dee")), LANE);
         assertEquals("picking nothing still fills the list", Arrays.asList("bo", "cy", "dee", "zed"), FriendLanePicks.roster());
-    }
-
-    /** #503: a tab Instagram brings back from its own store only passes through the add. */
-    @Test
-    public void theAddFillsTheListEvenWithNothingPickedOrNothingHeld() {
-        Settings.FRIENDS_TAB_PICKS.save("");
-        List<Clip> items = Arrays.asList(new Clip("zed"), new Clip("Yan"), new Clip((String[]) null));
-        assertSame(items, added(items, LANE, 5));
-        assertEquals(Arrays.asList("yan", "zed"), FriendLanePicks.roster());
-
-        Settings.FRIENDS_TAB_PICKS.save("ana");
-        List<Clip> first = Collections.singletonList(new Clip("cy"));
-        assertSame(first, added(first, LANE, 0));
-        assertEquals(Arrays.asList("ana", "cy", "yan", "zed"), FriendLanePicks.roster());
-
-        added(Collections.singletonList(new Clip("dee")), "clips_viewer_clips_tab", 5);
-        Settings.PICK_FRIENDS_TAB.save(false);
-        added(Collections.singletonList(new Clip("eve")), LANE, 5);
-        Settings.PICK_FRIENDS_TAB.save(true);
-        assertEquals("another viewer or the switch off adds nobody",
-                Arrays.asList("ana", "cy", "yan", "zed"), FriendLanePicks.roster());
-    }
-
-    /** #503: the list the hold opens still has everyone after the app restarts. */
-    @Test
-    public void theFriendsNamedOutlastARestart() {
-        Settings.FRIENDS_TAB_PICKS.save("");
-        page(Arrays.asList(new Clip("cy"), new Clip("dee")), LANE);
-        FriendLanePicks.forgetSeen();
-        assertEquals(Arrays.asList("cy", "dee"), FriendLanePicks.roster());
-
-        View tab = tab();
-        tab.setSelected(true);
-        assertTrue(tab.performLongClick());
-        ShadowLooper.idleMainLooper();
-        AlertDialog dialog = ShadowAlertDialog.getLatestAlertDialog();
-        assertTrue("the kept friends open the list", dialog != null && dialog.isShowing());
-
-        added(Collections.singletonList(new Clip("eve")), LANE, 1);
-        FriendLanePicks.forgetSeen();
-        assertEquals(Arrays.asList("cy", "dee", "eve"), FriendLanePicks.roster());
     }
 
     @Test

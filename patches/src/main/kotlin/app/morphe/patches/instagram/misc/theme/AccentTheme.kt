@@ -21,7 +21,6 @@ import app.morphe.patches.instagram.misc.settings.MERGED_LOGO_BAR
 import app.morphe.patches.instagram.reels.tab.MAIN_FEED_ACTION_BAR
 import app.morphe.util.ControlFlow
 import app.morphe.util.addInstructionsAtControlFlowLabel
-import app.morphe.util.readOnly
 import app.morphe.util.returnEarly
 import com.android.tools.smali.dexlib2.AccessFlags
 import com.android.tools.smali.dexlib2.Opcode
@@ -85,7 +84,6 @@ internal val ACCENT_BLUES: Map<Int, AccentRole> = mapOf(
     0x232e67 to AccentRole.DIM,
     0x3143e3 to AccentRole.LINK_ON_LIGHT, 0x3849da to AccentRole.LINK_ON_LIGHT, 0x00376b to AccentRole.LINK_ON_LIGHT,
     0x85a1ff to AccentRole.LINK_ON_DARK, 0x8593ff to AccentRole.LINK_ON_DARK, 0x708dff to AccentRole.LINK_ON_DARK,
-    0x7595ff to AccentRole.LINK_ON_DARK,
     0xe0f1ff to AccentRole.PALE, 0xeff1ff to AccentRole.PALE, 0xebf1ff to AccentRole.PALE,
     0xdbdfff to AccentRole.PALE, 0xccddff to AccentRole.PALE,
 )
@@ -272,57 +270,6 @@ internal fun iconStyle(palette: String, theme: IconTheme): String =
     "HushGramAccentIcons_${palette}_${theme.name.lowercase(Locale.ROOT)}"
 
 /**
- * The text color attributes the text styles set, for Text in the accent color (#187): Instagram's
- * primary text color, which its semantic colors point the icon colors at too, and the text and icon
- * color that newer screens read. Secondary text keeps its gray.
- */
-internal val TEXT_ATTRIBUTES = listOf("igds_color_primary_text", "igds_color_text_and_icon_primary")
-
-/**
- * Each of [TEXT_ATTRIBUTES] that [attrs] declares, or none without [ICON_ATTRIBUTE], since the text
- * styles take the icon colors and go on after the icon style.
- */
-private fun textAttributes(attrs: Document): List<String> {
-    val declared = attrs.children("attr").mapTo(HashSet()) { it.getAttribute("name") }
-    return if (ICON_ATTRIBUTE in declared) TEXT_ATTRIBUTES.filter { it in declared } else emptyList()
-}
-
-internal fun textStyle(palette: String, theme: IconTheme): String =
-    "HushGramAccentText_${palette}_${theme.name.lowercase(Locale.ROOT)}"
-
-/**
- * The gray text attributes the gray text styles set, for Gray text in the accent color (#8): Instagram's
- * secondary text color, times, counts' labels and second lines, and the secondary text and icon color
- * newer screens read.
- */
-internal val SUBTEXT_ATTRIBUTES = listOf("igds_color_secondary_text", "igds_color_text_and_icon_secondary")
-
-/**
- * The alpha of a color's gray text shade: its link shade at about 70%, so gray text reads softer than
- * the main text on either theme, the way Instagram's gray sits under its black or white.
- */
-internal const val SUBTEXT_ALPHA = 0xb3
-
-/**
- * Material You's gray text steps, since a system color can't take an alpha: a step paler than the link
- * shade on a light theme and a step deeper on a dark one, with Material purple's tones as fallbacks.
- */
-internal val WALLPAPER_SUBTEXT_STEPS: Map<IconTheme, Int> = mapOf(IconTheme.LIGHT to 400, IconTheme.DARK to 300)
-internal val WALLPAPER_SUBTEXT_FALLBACK: Map<IconTheme, Int> = mapOf(IconTheme.LIGHT to 0x9a82db, IconTheme.DARK to 0xb69df8)
-
-/** Each of [SUBTEXT_ATTRIBUTES] that [attrs] declares, or none without [ICON_ATTRIBUTE], as [textAttributes]. */
-private fun subtextAttributes(attrs: Document): List<String> {
-    val declared = attrs.children("attr").mapTo(HashSet()) { it.getAttribute("name") }
-    return if (ICON_ATTRIBUTE in declared) SUBTEXT_ATTRIBUTES.filter { it in declared } else emptyList()
-}
-
-internal fun subtextColor(palette: String, theme: IconTheme): String =
-    "hushgram_accent_${palette.lowercase(Locale.ROOT)}_subtext_${theme.name.lowercase(Locale.ROOT)}"
-
-internal fun subtextStyle(palette: String, theme: IconTheme): String =
-    "HushGramAccentSubtext_${palette}_${theme.name.lowercase(Locale.ROOT)}"
-
-/**
  * The gradient attributes Instagram's story rings read through `GradientPatternStyle`, with the shade
  * each takes (#187). Light to deep, as the gradient runs. On 454 a story's default ring runs yellow,
  * orange, pink and then lavender, so lavender takes the deep end with purple; without it the ring
@@ -374,33 +321,17 @@ internal enum class BackgroundStep(val darkShare: Float, val lightShare: Float, 
 internal const val BACKGROUND_ATTRIBUTE = "igds_color_primary_background"
 
 /**
- * The fills of Instagram's secondary buttons, read by its button component and its Compose screens: the
- * plain one, and the one a button raised on a card takes. They held Prism's grays over the backgrounds
- * in the accent color (#187). The default secondary button, Edit profile's and Share profile's, reads a
- * color of its own instead, which [fillSecondaryButtons] swaps for the first of these. Declared before
- * [BACKGROUND_ATTRIBUTES], which is built from it.
- */
-internal val SECONDARY_BUTTONS = listOf(
-    "igds_color_secondary_button_panavision",
-    "igds_color_secondary_button_elevated_panavision",
-)
-
-/**
  * The attributes the background styles set, each with its step (#187). Instagram's other backgrounds
  * mostly point at these. The media, Reels and story loading backgrounds aren't here, so a story or a
  * reel still plays over black. Neither are the see-through ones (toasts, blurs), which already show
- * what's behind them. [ROW_ATTRIBUTE] is HushGram's, the one Pure black leaves a Likes row filling with.
- * [REELS_TAB_BAR] is the tab bar's own color on the Reels tab. [SECONDARY_BUTTONS] fill gray buttons
- * like a profile's Edit profile and Share profile.
+ * what's behind them.
  */
 internal val BACKGROUND_ATTRIBUTES: Map<String, BackgroundStep> = linkedMapOf(
     BACKGROUND_ATTRIBUTE to BackgroundStep.BASE,
     "status_bar_background" to BackgroundStep.BASE,
     "igds_color_cta_banner_background" to BackgroundStep.BASE,
-    REELS_TAB_BAR to BackgroundStep.BASE,
     "igds_color_elevated_background" to BackgroundStep.RAISED,
-    ROW_BACKGROUND to BackgroundStep.RAISED,
-    ROW_ATTRIBUTE to BackgroundStep.RAISED,
+    "igds_color_elevated_background_dark" to BackgroundStep.RAISED,
     "igds_color_prism_card_background" to BackgroundStep.RAISED,
     "igds_color_generic_xma_background_color" to BackgroundStep.RAISED,
     "igds_color_secondary_background" to BackgroundStep.TOP,
@@ -408,23 +339,15 @@ internal val BACKGROUND_ATTRIBUTES: Map<String, BackgroundStep> = linkedMapOf(
     "igds_color_highlight_background" to BackgroundStep.TOP,
     "igds_color_elevated_highlight_background" to BackgroundStep.TOP,
     "igds_color_pill_background" to BackgroundStep.TOP,
-) + SECONDARY_BUTTONS.associateWith { BackgroundStep.TOP }
-
-/**
- * The attribute the main screen paints its tab bar and the navigation bar with each time the Reels tab
- * opens, in place of the page's. Its Prism black stayed under the Reels tab with the backgrounds in
- * the accent color, so the bar changed color there (#187). Instagram keeps the Reels tab dark on a
- * light theme too, its icons white, so only a dark style sets it.
- */
-internal const val REELS_TAB_BAR = "igds_color_clips_tab_bar_background"
+)
 
 /**
  * The ones of [backgrounds] the background styles for [theme] set. Instagram holds a dark gray in the
  * ones named for a dark surface on a light theme too, for pills and buttons with light text on them,
- * so a light style leaves those alone (#639), and [REELS_TAB_BAR] with them.
+ * so a light style leaves those alone (#639).
  */
 internal fun backgroundsFor(theme: IconTheme, backgrounds: Map<String, BackgroundStep>): Map<String, BackgroundStep> =
-    if (theme == IconTheme.LIGHT) backgrounds.filterKeys { !it.endsWith("_dark") && it != REELS_TAB_BAR } else backgrounds
+    if (theme == IconTheme.LIGHT) backgrounds.filterKeys { !it.endsWith("_dark") } else backgrounds
 
 internal fun backgroundColor(palette: String, theme: IconTheme, step: BackgroundStep): String =
     "hushgram_accent_${palette.lowercase(Locale.ROOT)}_background_${theme.name.lowercase(Locale.ROOT)}_${step.name.lowercase(Locale.ROOT)}"
@@ -490,15 +413,9 @@ private fun <T> declaredOf(table: Map<String, T>, attrs: Document): Map<String, 
 /** The ring attributes [attrs] declares. */
 private fun ringAttributes(attrs: Document): Map<String, AccentRole> = declaredOf(RING_ATTRIBUTES, attrs)
 
-/**
- * The background attributes [attrs] declares, or none without [BACKGROUND_ATTRIBUTE]. [ROW_ATTRIBUTE]
- * counts wherever [ROW_BACKGROUND] is declared, since [declareRowAttribute] adds it then (#639).
- */
-private fun backgroundAttributes(attrs: Document): Map<String, BackgroundStep> {
-    val declared = attrs.children("attr").mapTo(HashSet()) { it.getAttribute("name") }
-    if (ROW_BACKGROUND in declared) declared += ROW_ATTRIBUTE
-    return BACKGROUND_ATTRIBUTES.filterKeys { it in declared }.takeIf { BACKGROUND_ATTRIBUTE in it }.orEmpty()
-}
+/** The background attributes [attrs] declares, or none without [BACKGROUND_ATTRIBUTE]. */
+private fun backgroundAttributes(attrs: Document): Map<String, BackgroundStep> =
+    declaredOf(BACKGROUND_ATTRIBUTES, attrs).takeIf { BACKGROUND_ATTRIBUTE in it }.orEmpty()
 
 private fun Document.children(tag: String): List<Element> {
     val list = documentElement.getElementsByTagName(tag)
@@ -580,11 +497,7 @@ internal fun accentUses(styles: List<Document>, colors: Map<String, Set<Int>>): 
  *   the attribute to it, `HushGramAccentBadge_PURPLE`, for Badges in the accent color (#315);
  * - when attrs.xml declares [ICON_ATTRIBUTE], each color's light and dark link shades as icon colors
  *   and a style setting the attribute, and each of [GLYPH_ATTRIBUTES] declared, to each,
- *   `HushGramAccentIcons_PURPLE_dark`, for Icons in the accent color (#8), and a style setting each
- *   declared one of [TEXT_ATTRIBUTES] to each, `HushGramAccentText_PURPLE_dark`, for Text in the
- *   accent color (#187), and each link shade at [SUBTEXT_ALPHA] as a gray text color and a style
- *   setting each declared one of [SUBTEXT_ATTRIBUTES] to it, `HushGramAccentSubtext_PURPLE_dark`, for
- *   Gray text in the accent color (#8);
+ *   `HushGramAccentIcons_PURPLE_dark`, for Icons in the accent color (#8);
  * - when attrs.xml declares any of [RING_ATTRIBUTES], each color's ring shades and a style setting
  *   those attributes to them, `HushGramAccentRings_PURPLE`, for Story rings in the accent color (#187),
  *   and a style setting all of them to [SOLID_RING_ROLE]'s, `HushGramAccentRingsSolid_PURPLE`, for
@@ -608,8 +521,6 @@ internal fun addAccentResources(uses: Set<AccentUse>, attrs: Document, colors: D
     val badges = attrs.children("attr").any { it.getAttribute("name") == BADGE_ATTRIBUTE }
     val iconAttributes = iconAttributes(attrs)
     val icons = iconAttributes.isNotEmpty()
-    val textAttributes = textAttributes(attrs)
-    val subtextAttributes = subtextAttributes(attrs)
     val rings = ringAttributes(attrs)
     val ringRoles = ringRoles(rings)
     val backgrounds = backgroundAttributes(attrs)
@@ -620,12 +531,6 @@ internal fun addAccentResources(uses: Set<AccentUse>, attrs: Document, colors: D
         (if (badges) ACCENT_PALETTES.flatMap { listOf(badgeColor(it), badgeStyle(it)) } else emptyList()) +
         (if (icons) ACCENT_PALETTES.flatMap { palette ->
             IconTheme.entries.flatMap { listOf(iconColor(palette.name, it), iconStyle(palette.name, it)) }
-        } else emptyList()) +
-        (if (textAttributes.isNotEmpty()) ACCENT_PALETTES.flatMap { palette ->
-            IconTheme.entries.map { textStyle(palette.name, it) }
-        } else emptyList()) +
-        (if (subtextAttributes.isNotEmpty()) ACCENT_PALETTES.flatMap { palette ->
-            IconTheme.entries.flatMap { listOf(subtextColor(palette.name, it), subtextStyle(palette.name, it)) }
         } else emptyList()) +
         (if (rings.isNotEmpty()) ACCENT_PALETTES.flatMap { palette ->
             ringRoles.map { ringColor(palette.name, it) } + ringStyle(palette.name) + solidRingStyle(palette.name) +
@@ -640,7 +545,6 @@ internal fun addAccentResources(uses: Set<AccentUse>, attrs: Document, colors: D
             backgroundSteps.map { classicColor(theme, it) } + classicStyle(theme)
         } else emptyList())
     adding.firstOrNull { it in taken }?.let { refuse("the resources already have a $it") }
-    if (ROW_ATTRIBUTE in backgrounds) declareRowAttribute(attrs)
 
     for (shade in shades) {
         attrs.documentElement.appendChild(attrs.createElement("attr").apply {
@@ -696,16 +600,6 @@ internal fun addAccentResources(uses: Set<AccentUse>, attrs: Document, colors: D
                     textContent = "#ff%06x".format(palette.shades.getValue(theme.role))
                 })
                 styles.documentElement.appendChild(styles.colorStyle(iconStyle(palette.name, theme), iconAttributes, iconColor(palette.name, theme)))
-                if (textAttributes.isNotEmpty()) {
-                    styles.documentElement.appendChild(styles.colorStyle(textStyle(palette.name, theme), textAttributes, iconColor(palette.name, theme)))
-                }
-                if (subtextAttributes.isNotEmpty()) {
-                    colors.documentElement.appendChild(colors.createElement("color").apply {
-                        setAttribute("name", subtextColor(palette.name, theme))
-                        textContent = "#%02x%06x".format(SUBTEXT_ALPHA, palette.shades.getValue(theme.role))
-                    })
-                    styles.documentElement.appendChild(styles.colorStyle(subtextStyle(palette.name, theme), subtextAttributes, subtextColor(palette.name, theme)))
-                }
             }
         }
     }
@@ -759,9 +653,7 @@ internal fun addAccentResources(uses: Set<AccentUse>, attrs: Document, colors: D
  *   attribute at it, for Badges in the accent color (#315);
  * - when attrs.xml declares [ICON_ATTRIBUTE], a light and a dark icon color at the link shades and a
  *   style pointing the attribute, and each of [GLYPH_ATTRIBUTES] declared, at each, for Icons in the
- *   accent color (#8), and one pointing each declared one of [TEXT_ATTRIBUTES] at each, for Text in
- *   the accent color (#187), and a gray text color at [WALLPAPER_SUBTEXT_STEPS] with a style pointing
- *   each declared one of [SUBTEXT_ATTRIBUTES] at it, for Gray text in the accent color (#8);
+ *   accent color (#8);
  * - when attrs.xml declares any of [RING_ATTRIBUTES], ring colors at the matching accent steps and a
  *   style pointing those attributes at them, for Story rings in the accent color (#187), and one
  *   pointing all of them at [SOLID_RING_ROLE]'s, for Solid story rings (#519);
@@ -780,8 +672,6 @@ internal fun addWallpaperResources(uses: Set<AccentUse>, attrs: Document, colors
     val badges = attrs.children("attr").any { it.getAttribute("name") == BADGE_ATTRIBUTE }
     val iconAttributes = iconAttributes(attrs)
     val icons = iconAttributes.isNotEmpty()
-    val textAttributes = textAttributes(attrs)
-    val subtextAttributes = subtextAttributes(attrs)
     val rings = ringAttributes(attrs)
     val ringRoles = ringRoles(rings)
     val backgrounds = backgroundAttributes(attrs)
@@ -789,14 +679,11 @@ internal fun addWallpaperResources(uses: Set<AccentUse>, attrs: Document, colors
     val adding = opaque.map { wallpaperColor(it.shade) } + WALLPAPER_PALETTE_STYLE +
         (if (badges) listOf(WALLPAPER_BADGE_COLOR, WALLPAPER_BADGE_STYLE) else emptyList()) +
         (if (icons) IconTheme.entries.flatMap { listOf(iconColor(WALLPAPER, it), iconStyle(WALLPAPER, it)) } else emptyList()) +
-        (if (textAttributes.isNotEmpty()) IconTheme.entries.map { textStyle(WALLPAPER, it) } else emptyList()) +
-        (if (subtextAttributes.isNotEmpty()) IconTheme.entries.flatMap { listOf(subtextColor(WALLPAPER, it), subtextStyle(WALLPAPER, it)) } else emptyList()) +
         (if (rings.isNotEmpty()) ringRoles.map { ringColor(WALLPAPER, it) } + ringStyle(WALLPAPER) + solidRingStyle(WALLPAPER) else emptyList()) +
         (if (backgrounds.isNotEmpty()) IconTheme.entries.flatMap { theme ->
             backgroundSteps.map { backgroundColor(WALLPAPER, theme, it) } + backgroundStyle(WALLPAPER, theme)
         } else emptyList())
     adding.firstOrNull { it in taken }?.let { refuse("the resources already have a $it") }
-    if (ROW_ATTRIBUTE in backgrounds) declareRowAttribute(attrs)
 
     fun color(name: String, fallback: Int, system: String) {
         colors.documentElement.appendChild(colors.createElement("color").apply {
@@ -834,17 +721,6 @@ internal fun addWallpaperResources(uses: Set<AccentUse>, attrs: Document, colors
         for (theme in IconTheme.entries) {
             color(iconColor(WALLPAPER, theme), theme.role)
             styles.documentElement.appendChild(styles.colorStyle(iconStyle(WALLPAPER, theme), iconAttributes, iconColor(WALLPAPER, theme)))
-            if (textAttributes.isNotEmpty()) {
-                styles.documentElement.appendChild(styles.colorStyle(textStyle(WALLPAPER, theme), textAttributes, iconColor(WALLPAPER, theme)))
-            }
-            if (subtextAttributes.isNotEmpty()) {
-                color(
-                    subtextColor(WALLPAPER, theme),
-                    WALLPAPER_SUBTEXT_FALLBACK.getValue(theme),
-                    "@android:color/system_accent1_${WALLPAPER_SUBTEXT_STEPS.getValue(theme)}",
-                )
-                styles.documentElement.appendChild(styles.colorStyle(subtextStyle(WALLPAPER, theme), subtextAttributes, subtextColor(WALLPAPER, theme)))
-            }
         }
     }
     if (rings.isNotEmpty()) {
@@ -1253,61 +1129,6 @@ internal fun BytecodePatchContext.tintTabIcons() {
     )
 }
 
-/** The extension's hook that lays the icon style onto a theme as Litho's resource resolver keeps it (#724). */
-internal const val LITHO_ICONS = "$ACCENT_THEME->lithoIcons(Landroid/content/Context;)V"
-
-private const val RESOURCES = "Landroid/content/res/Resources;"
-
-/**
- * The constructor of Litho's resource resolver (`LX/00b9` on 386214574): the one constructor taking a
- * Context first that keeps that Context's getTheme() in a Theme field of its own class, which holds the
- * Context's Resources as well. Every color a Litho tree reads from a theme attribute comes from that
- * Theme, the feed's post buttons' glyphColorPrimary among them (`LX/01LA;->A05`), and the Context a tree
- * is built on isn't always one the overrides or the theme util reached, so with Icons in the accent
- * color on those buttons stayed black (#724). Answers null with a warning when there's not exactly one.
- */
-internal fun BytecodePatchContext.findLithoThemeHolder(): MutableMethod? {
-    val found = classesCalling(CONTEXT, "getTheme").flatMap { type ->
-        if (type.fields.none { it.type == RESOURCES } || type.fields.none { it.type == CONTEXT }) return@flatMap emptyList()
-        type.methods.filter { it.keepsItsTheme(type.type) }.map { type.type to it }
-    }
-    if (found.size != 1) {
-        patchLog.warning("$PATCH: ${found.size} constructors keep a Context's theme for Litho, not one, so the feed's post buttons keep Instagram's icon color")
-        return null
-    }
-    if (extensionMethod(LITHO_ICONS) == null) refuse("the extension has no public static $LITHO_ICONS")
-    val (type, method) = found.single()
-    val returns = method.code().indices.filter { method.code()[it].opcode == Opcode.RETURN_VOID }
-    if (returns.isEmpty()) refuse("${method.where()} never returns")
-    method.requireParameterIntact(PATCH, 0, returns)
-    return mutableClassDefBy(type).methods.single { it.name == "<init>" && it.keepsItsTheme(type) }
-}
-
-/** A constructor taking a Context first that stores Context.getTheme()'s answer in a Theme field of [type]. */
-private fun Method.keepsItsTheme(type: String): Boolean {
-    if (name != "<init>" || parameterTypes.firstOrNull()?.toString() != CONTEXT) return false
-    val code = code()
-    return code.any { it.calls(CONTEXT, "getTheme") } && code.any { instruction ->
-        val field = (instruction as? ReferenceInstruction)?.reference as? FieldReference
-        instruction.opcode == Opcode.IPUT_OBJECT && field != null && field.definingClass == type && field.type == THEME
-    }
-}
-
-/**
- * Hands the Context Litho's resource resolver was built from to the extension at each of its
- * constructor's returns, once it keeps that Context's theme, so the icon style can go onto a theme the
- * accent never reached before the tree reads its icon colors (#724). Leaves Litho as it is when
- * [findLithoThemeHolder] finds no one constructor.
- */
-internal fun BytecodePatchContext.tintLithoIcons() {
-    val method = findLithoThemeHolder() ?: return
-    val context = method.parameterRegisterNumber(0)
-    val returns = method.code().indices.filter { method.code()[it].opcode == Opcode.RETURN_VOID }
-    for (at in returns.asReversed()) {
-        method.addInstructionsAtControlFlowLabel(at, "invoke-static/range { v$context .. v$context }, $LITHO_ICONS")
-    }
-}
-
 private fun BytecodePatchContext.extensionMethod(signature: String): Method? =
     classDefByOrNull(ACCENT_THEME)?.methods?.singleOrNull {
         it.signature() == signature && AccessFlags.STATIC.isSet(it.accessFlags) && AccessFlags.PUBLIC.isSet(it.accessFlags)
@@ -1320,6 +1141,6 @@ private fun Instruction.calls(definingClass: String, name: String): Boolean =
         it.definingClass == definingClass && it.name == name
     } == true
 
-private fun Method.code(): List<Instruction> = readOnly().implementation?.instructions?.toList().orEmpty()
+private fun Method.code(): List<Instruction> = implementation?.instructions?.toList().orEmpty()
 
 private fun Method.where(): String = "$definingClass->$name"

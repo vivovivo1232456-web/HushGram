@@ -91,7 +91,7 @@ class ShowLastActiveHookTest {
     private val checked = mutableListOf<String>()
     private var cached: File? = null
 
-    private fun representative(): File = cached ?: Fixtures.oneBuild().also { cached = it }
+    private fun representative(): File = cached ?: Fixtures.otherBuilds().first().also { cached = it }
 
     /** The one build's classes that load the week limit, plus the extension. */
     private fun keptFrom(bundle: File): List<ClassDef> {
@@ -159,6 +159,6 @@ class ShowLastActiveHookTest {
     private fun Instruction.reference(): String? = (this as? ReferenceInstruction)?.reference?.toString()
 
     private companion object {
-        val BUILDS = listOf(386513489)
+        val BUILDS = listOf(386014758, 386014704, 386014705, 386014712, 386014714, 386014718, 386014747, 386014757, 386014759, 386014760)
     }
 }

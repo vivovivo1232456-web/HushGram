@@ -13,15 +13,10 @@ import app.morphe.patches.instagram.misc.extension.classesLoadingString
 import app.morphe.patches.instagram.misc.extension.freeLocalsAt
 import app.morphe.patches.instagram.misc.extension.jumpTargets
 import app.morphe.patches.instagram.misc.extension.loadsString
-import app.morphe.patches.instagram.misc.extension.localRegisterCount
 import app.morphe.patches.instagram.misc.extension.patchLog
 import app.morphe.util.ControlFlow
 import app.morphe.util.addInstructionsAtControlFlowLabel
-import app.morphe.util.namedRegisters
-import app.morphe.util.readOnly
-import com.android.tools.smali.dexlib2.AccessFlags
 import com.android.tools.smali.dexlib2.Opcode
-import com.android.tools.smali.dexlib2.iface.ClassDef
 import com.android.tools.smali.dexlib2.iface.Method
 import com.android.tools.smali.dexlib2.iface.instruction.FiveRegisterInstruction
 import com.android.tools.smali.dexlib2.iface.instruction.Instruction
@@ -51,20 +46,20 @@ internal const val HOME_REPLY = "SHELL_RESPONSE_RECEIVED_FROM_NETWORK"
 /** What Home's delivery logs for a page with nothing new, just before it goes back to the request's cursor. */
 internal const val HOME_NOTHING_NEW = "No new items delivered"
 
+/** How far apart the request's flag and paging source writes may sit. */
+private const val SOURCE_REACH = 10
+
 /** How far after the cursor write the reply's "more" write may sit. */
 private const val WRITE_REACH = 8
 
 /** How far before the delivery's write of the cursor its read of the request's may sit. */
 private const val REWIND_REACH = 14
 
-/** How many moves a constructor argument may pass through on its way from the builder's field read. */
-private const val MOVE_REACH = 4
-
 /**
  * Home's fetcher's page method: where it has the cursor ([merge], [cursorRegister]) with the head
- * flag in [headRegister] and itself in [fetcherRegister]. Its request builder ([builder]) makes the
- * [requestType] at [buildAt], handing the constructor the fetcher's "carry the paging source" flag
- * in [setRegister] and the paging source, read from [feedField], in [sourceRegister].
+ * flag in [headRegister] and itself in [fetcherRegister], and where the request it built takes the
+ * flag ([setAt], [setRegister]) and the paging source ([sourceAt], [sourceRegister]) read from
+ * [feedField].
  */
 internal class MixFetch(
     val method: Method,
@@ -75,9 +70,9 @@ internal class MixFetch(
     val feedField: FieldReference,
     val stateCursor: FieldReference,
     val requestType: String,
-    val builder: Method,
-    val buildAt: Int,
+    val setAt: Int,
     val setRegister: Int,
+    val sourceAt: Int,
     val sourceRegister: Int,
 )
 
@@ -100,13 +95,12 @@ internal class MixTargets(val fetch: MixFetch, val reply: MixReply, val rewind: 
  *
  * - The fetcher's page method, a method loading [HOME_FETCH]. A load more reads the cursor from
  *   the fetcher's state when it was handed none, and a head load asks with none, both landing on
- *   one instruction. Further down it calls the fetcher's request builder, whose one call of the
- *   request's constructor takes the fetcher's "carry the paging source" flag and its paging source,
- *   each read from the fetcher's own field.
+ *   one instruction. Further down, the request it built takes the fetcher's "carry the paging
+ *   source" flag and then its paging source, each read from the fetcher and written to the request.
  * - The reply handler, a method loading [HOME_REPLY]: its one write of the state's cursor, and the
  *   state's boolean written right after it, whether there's more.
  * - The delivery, a method loading [HOME_NOTHING_NEW]: the request's String it reads, checks for
- *   null and writes back as the state's cursor, there or in a static helper of its class it calls.
+ *   null and writes back as the state's cursor.
  */
 internal fun BytecodePatchContext.findFollowingMix(): MixTargets {
     val fetch = findMixFetch()
@@ -126,35 +120,29 @@ internal fun BytecodePatchContext.mixInFollowingOrWarn(): Boolean = try {
 
 internal fun BytecodePatchContext.findMixFetch(): MixFetch {
     val methods = classesLoadingString(HOME_FETCH).flatMap { classDef ->
-        classDef.methods.filter { loadsString(it, HOME_FETCH) }.map { classDef to it }
+        classDef.methods.filter { loadsString(it, HOME_FETCH) }
     }
     if (methods.isEmpty()) refuseMix("no method loads $HOME_FETCH")
-    val found = methods.mapNotNull { (classDef, method) -> fetchIn(classDef, method) }
+    val found = methods.mapNotNull { method -> fetchIn(method) }
     return found.singleOrNull() ?: refuseMix(
         "${found.size} of ${methods.size} method(s) loading $HOME_FETCH read a cursor and mark a request the way Home's fetcher does",
     )
 }
 
-private fun fetchIn(classDef: ClassDef, method: Method): MixFetch? {
+private fun fetchIn(method: Method): MixFetch? {
     val code = method.code()
     if (code.isEmpty()) return null
     val flow = ControlFlow.of(method)
     val merges = code.indices.mapNotNull { at -> cursorMerge(method, code, flow, at) }
     val merge = merges.singleOrNull() ?: return null
-    // 459's static page method (LX/03hD;->A0D on 386513489) copies its fetcher parameter at entry
-    // and hands the builder a second copy made right before the call, so the two registers are
-    // compared by the value they hold.
-    val fetcher = origin(code, flow, merge.at, merge.fetcherRegister)
-    val builds = (merge.at + 1 until code.size).mapNotNull { at ->
-        val builder = requestBuilder(classDef, code[at]) ?: return@mapNotNull null
-        val runsOn = code[at].namedRegisters().firstOrNull() ?: return@mapNotNull null
-        if (runsOn != merge.fetcherRegister && (fetcher == null || origin(code, flow, at, runsOn) != fetcher)) return@mapNotNull null
-        requestIn(builder)?.let { builder to it }
-    }
-    val (builder, build) = builds.singleOrNull() ?: return null
+    val sources = code.indices.mapNotNull { at -> sourceWrites(method, code, at, merge.fetcherRegister) }
+    val source = sources.singleOrNull() ?: return null
+    if (source.setAt <= merge.at) return null
+    val targets = method.jumpTargets()
+    if (source.setAt in targets || source.sourceAt in targets) return null
     return MixFetch(
-        method, merge.at, merge.cursorRegister, merge.headRegister, merge.fetcherRegister, build.feedField,
-        merge.stateCursor, builder.returnType, builder, build.at, build.setRegister, build.sourceRegister,
+        method, merge.at, merge.cursorRegister, merge.headRegister, merge.fetcherRegister, source.feedField,
+        merge.stateCursor, source.requestType, source.setAt, source.setRegister, source.sourceAt, source.sourceRegister,
     )
 }
 
@@ -207,128 +195,44 @@ private fun cursorMerge(method: Method, code: List<Instruction>, flow: ControlFl
     return CursorMerge(merge, read.registerA, headRegister, fetcher, field)
 }
 
-/**
- * The fetcher's own method [call] runs, when it could be the request builder: an `invoke-direct`
- * of a method of [classDef] other than a constructor, answering an object other than a String.
- * The caller checks it runs on the fetcher.
- */
-private fun requestBuilder(classDef: ClassDef, call: Instruction): Method? {
-    if (call.opcode != Opcode.INVOKE_DIRECT && call.opcode != Opcode.INVOKE_DIRECT_RANGE) return null
-    val called = (call as ReferenceInstruction).reference as? MethodReference ?: return null
-    if (called.definingClass != classDef.type || called.name == "<init>") return null
-    if (!called.returnType.startsWith("L") || called.returnType == STRING_TYPE) return null
-    return classDef.methods.firstOrNull {
-        it.name == called.name && it.returnType == called.returnType &&
-            it.parameterTypes.map(Any::toString) == called.parameterTypes.map(Any::toString)
-    }
-}
-
-private class RequestBuild(val at: Int, val setRegister: Int, val sourceRegister: Int, val feedField: FieldReference)
-
-/**
- * The request [builder] makes: its one `invoke-direct` of its answer type's constructor, nothing
- * branching onto it, where exactly one boolean argument and exactly one String argument hold what
- * the builder read from its own fields off `this`. Those are the "carry the paging source" flag
- * and the paging source. Any moves on the way back to the read are followed.
- */
-private fun requestIn(builder: Method): RequestBuild? {
-    if (AccessFlags.STATIC.isSet(builder.accessFlags)) return null
-    val code = builder.code()
-    val calls = code.indices.filter { at ->
-        val call = code[at]
-        val called = (call as? ReferenceInstruction)?.reference as? MethodReference
-        (call.opcode == Opcode.INVOKE_DIRECT || call.opcode == Opcode.INVOKE_DIRECT_RANGE) &&
-            called?.definingClass == builder.returnType && called.name == "<init>"
-    }
-    val at = calls.singleOrNull() ?: return null
-    if (at in builder.jumpTargets()) return null
-    val flow = ControlFlow.of(builder)
-    val self = builder.localRegisterCount()
-    if (code.any { it.writes(self) }) return null
-    val constructor = (code[at] as ReferenceInstruction).reference as MethodReference
-    val arguments = code[at].namedRegisters()
-    var slot = 1
-    val flags = mutableListOf<Pair<Int, FieldReference>>()
-    val sources = mutableListOf<Pair<Int, FieldReference>>()
-    for (type in constructor.parameterTypes.map(Any::toString)) {
-        val register = arguments.getOrNull(slot) ?: return null
-        slot += if (type == "J" || type == "D") 2 else 1
-        val wanted = when (type) {
-            "Z" -> Opcode.IGET_BOOLEAN
-            STRING_TYPE -> Opcode.IGET_OBJECT
-            else -> continue
-        }
-        val readAt = origin(code, flow, at, register)?.at ?: continue
-        val read = code[readAt]
-        val field = read.field() ?: continue
-        if (read.opcode != wanted || field.definingClass != builder.definingClass || field.type != type) continue
-        if (origin(code, flow, readAt, (read as TwoRegisterInstruction).registerB) != Origin(null, self)) continue
-        if (register > 255) return null
-        (if (type == "Z") flags else sources) += register to field
-    }
-    val flag = flags.singleOrNull() ?: return null
-    val source = sources.singleOrNull() ?: return null
-    return RequestBuild(at, flag.first, source.first, source.second)
-}
-
-/** Where a register's value came from: the instruction that wrote it, or null and the register for a parameter. */
-private data class Origin(val at: Int?, val register: Int)
-
-/**
- * The one write whose value [register] holds when the instruction at [at] runs, followed back
- * through moves, or the register itself when it still holds its parameter there: nothing writes
- * it on any way from the start, though later code may reuse it (459's static page method puts
- * booleans in its fetcher's parameter register for the builder call, after copying it). Null when
- * more than one write can reach, or a write on some paths and the parameter on others.
- */
-private fun origin(code: List<Instruction>, flow: ControlFlow, at: Int, register: Int, moves: Int = MOVE_REACH): Origin? {
-    val reaching = writesReaching(code, flow, register, at) ?: return null
-    if (reaching == setOf(ENTRY)) return Origin(null, register)
-    val write = reaching.singleOrNull()?.takeIf { it != ENTRY } ?: return null
-    val instruction = code[write]
-    if (instruction.opcode in MOVES && moves > 0) {
-        return origin(code, flow, write, (instruction as TwoRegisterInstruction).registerB, moves - 1)
-    }
-    return Origin(write, register)
-}
-
-/** Stands for the method's start among [writesReaching]'s answers. */
-private const val ENTRY = -1
-
-/**
- * The writes of [register] that reach the instruction at [at] over every branch and handler, with
- * [ENTRY] for a path from the method's start that writes nothing. A wide write covers both halves,
- * and an instruction that throws never writes, so its handlers see what it saw. Null when nothing
- * reaches [at].
- */
-private fun writesReaching(code: List<Instruction>, flow: ControlFlow, register: Int, at: Int): Set<Int>? {
-    val into = arrayOfNulls<MutableSet<Int>>(code.size)
-    into[0] = mutableSetOf(ENTRY)
-    val pending = ArrayDeque(listOf(0))
-    fun hand(next: Int, values: Set<Int>) {
-        val target = into[next] ?: mutableSetOf<Int>().also { into[next] = it }
-        if (target.addAll(values)) pending.addLast(next)
-    }
-    while (pending.isNotEmpty()) {
-        val index = pending.removeFirst()
-        val state = into[index]!!
-        val out: Set<Int> = if (code[index].writes(register)) setOf(index) else state
-        flow.normal[index].forEach { hand(it, out) }
-        flow.exceptional[index].forEach { hand(it, state) }
-    }
-    return into[at]
-}
-
-private fun Instruction.writes(register: Int): Boolean {
-    if (!opcode.setsRegister()) return false
-    val written = (this as? OneRegisterInstruction)?.registerA ?: return false
-    return written == register || (opcode.setsWideRegister() && written + 1 == register)
-}
-
-private val MOVES = setOf(
-    Opcode.MOVE, Opcode.MOVE_FROM16, Opcode.MOVE_16,
-    Opcode.MOVE_OBJECT, Opcode.MOVE_OBJECT_FROM16, Opcode.MOVE_OBJECT_16,
+private class SourceWrites(
+    val setAt: Int,
+    val setRegister: Int,
+    val sourceAt: Int,
+    val sourceRegister: Int,
+    val feedField: FieldReference,
+    val requestType: String,
 )
+
+/**
+ * The request's flag write at [at] + 1, when it's the fetcher's: `iget-boolean vX, vFetcher` of
+ * the fetcher's own field, then `iput-boolean vX, vRequest`, and a few instructions on
+ * `iget-object vY, vFetcher` of the fetcher's String then `iput-object vY, vRequest` of the
+ * request's String.
+ */
+private fun sourceWrites(method: Method, code: List<Instruction>, at: Int, fetcher: Int): SourceWrites? {
+    val flag = code[at]
+    if (flag.opcode != Opcode.IGET_BOOLEAN || at + 1 >= code.size) return null
+    flag as TwoRegisterInstruction
+    if (flag.registerB != fetcher || flag.field()?.definingClass != method.definingClass) return null
+    val set = code[at + 1]
+    if (set.opcode != Opcode.IPUT_BOOLEAN || (set as TwoRegisterInstruction).registerA != flag.registerA) return null
+    val request = set.field()?.definingClass ?: return null
+    val found = (at + 3..minOf(at + 1 + SOURCE_REACH, code.size - 1)).mapNotNull { put ->
+        val write = code[put]
+        val read = code[put - 1]
+        if (write.opcode != Opcode.IPUT_OBJECT || read.opcode != Opcode.IGET_OBJECT) return@mapNotNull null
+        write as TwoRegisterInstruction
+        read as TwoRegisterInstruction
+        val written = write.field() ?: return@mapNotNull null
+        val feed = read.field() ?: return@mapNotNull null
+        if (written.definingClass != request || written.type != STRING_TYPE || write.registerB != set.registerB) return@mapNotNull null
+        if (feed.definingClass != method.definingClass || feed.type != STRING_TYPE || read.registerB != fetcher) return@mapNotNull null
+        if (read.registerA != write.registerA) return@mapNotNull null
+        SourceWrites(at + 1, set.registerA, put, write.registerA, feed, request)
+    }
+    return found.singleOrNull()
+}
 
 internal fun BytecodePatchContext.findMixReply(fetch: MixFetch): MixReply {
     val methods = classesLoadingString(HOME_REPLY).flatMap { classDef ->
@@ -355,14 +259,10 @@ internal fun BytecodePatchContext.findMixReply(fetch: MixFetch): MixReply {
 }
 
 internal fun BytecodePatchContext.findMixRewind(fetch: MixFetch, reply: MixReply): MixRewind {
-    val loading = classesLoadingString(HOME_NOTHING_NEW).flatMap { classDef ->
-        classDef.methods.filter { loadsString(it, HOME_NOTHING_NEW) && it.key() != reply.method.key() }.map { classDef to it }
+    val methods = classesLoadingString(HOME_NOTHING_NEW).flatMap { classDef ->
+        classDef.methods.filter { loadsString(it, HOME_NOTHING_NEW) && it.key() != reply.method.key() }
     }
-    if (loading.isEmpty()) refuseMix("no method loads $HOME_NOTHING_NEW")
-    // 459's 32-bit builds outline the rewind into a static helper of the delivery's own class
-    // (LX/03qM;->A02 called from 03qM.A0S on 386513438, 02tC.A02 on 386513440).
-    val methods = (loading.map { it.second } + loading.flatMap { (classDef, method) -> outlinedHelpers(classDef, method) })
-        .distinctBy { it.key() }
+    if (methods.isEmpty()) refuseMix("no method loads $HOME_NOTHING_NEW")
     val found = methods.flatMap { method ->
         val code = method.code()
         if (code.isEmpty()) return@flatMap emptyList()
@@ -391,27 +291,15 @@ internal fun BytecodePatchContext.findMixRewind(fetch: MixFetch, reply: MixReply
             }
     }
     return found.singleOrNull() ?: refuseMix(
-        "${found.size} place(s) in ${methods.size} method(s) loading $HOME_NOTHING_NEW or their helpers write the request's cursor back",
+        "${found.size} place(s) in ${methods.size} method(s) loading $HOME_NOTHING_NEW write the request's cursor back",
     )
-}
-
-/** The static methods of [classDef] other than [method] that [method] calls, the way Redex outlines a piece of a long method. */
-private fun outlinedHelpers(classDef: ClassDef, method: Method): List<Method> = method.code().mapNotNull { instruction ->
-    if (instruction.opcode != Opcode.INVOKE_STATIC && instruction.opcode != Opcode.INVOKE_STATIC_RANGE) return@mapNotNull null
-    val called = (instruction as ReferenceInstruction).reference as? MethodReference ?: return@mapNotNull null
-    if (called.definingClass != classDef.type) return@mapNotNull null
-    classDef.methods.firstOrNull {
-        AccessFlags.STATIC.isSet(it.accessFlags) && it.implementation != null && it.name == called.name &&
-            it.returnType == called.returnType && it.parameterTypes.map(Any::toString) == called.parameterTypes.map(Any::toString)
-    }?.takeIf { it.key() != method.key() }
 }
 
 /**
  * Hooks [targets]: [MIX_CURSOR] where the fetcher has its cursor, [MIX_SOURCE_SET] and
- * [MIX_SOURCE] right before the request builder hands the request's constructor its flag and
- * paging source, [MIX_NEXT_CURSOR] and [MIX_MORE] before the reply's writes, and [MIX_REWOUND]
- * before the delivery checks the cursor it goes back to. Later indexes first within each method,
- * so the earlier ones hold.
+ * [MIX_SOURCE] before the request takes its flag and paging source, [MIX_NEXT_CURSOR] and
+ * [MIX_MORE] before the reply's writes, and [MIX_REWOUND] before the delivery checks the cursor it
+ * goes back to. Later indexes first within each method, so the earlier ones hold.
  */
 internal fun BytecodePatchContext.mixInFollowing(targets: MixTargets) {
     val fetch = targets.fetch
@@ -423,16 +311,20 @@ internal fun BytecodePatchContext.mixInFollowing(targets: MixTargets) {
         1,
         except = listOf(fetch.cursorRegister, fetch.headRegister, fetch.fetcherRegister),
     ).single()
-    val builder = mutable(fetch.builder)
     val reply = mutable(targets.reply.method)
     val rewind = mutable(targets.rewind.method)
-    builder.addInstructions(
-        fetch.buildAt,
+    fetcher.addInstructions(
+        fetch.sourceAt,
+        """
+            invoke-static/range { v${fetch.sourceRegister} .. v${fetch.sourceRegister} }, $MIX_SOURCE
+            move-result-object v${fetch.sourceRegister}
+        """,
+    )
+    fetcher.addInstructions(
+        fetch.setAt,
         """
             invoke-static/range { v${fetch.setRegister} .. v${fetch.setRegister} }, $MIX_SOURCE_SET
             move-result v${fetch.setRegister}
-            invoke-static/range { v${fetch.sourceRegister} .. v${fetch.sourceRegister} }, $MIX_SOURCE
-            move-result-object v${fetch.sourceRegister}
         """,
     )
     fetcher.addInstructionsAtControlFlowLabel(
@@ -479,7 +371,7 @@ private fun FieldReference?.sameAs(other: FieldReference): Boolean =
 
 private fun FieldReference.descriptor(): String = "$definingClass->$name:$type"
 
-private fun Method.code(): List<Instruction> = readOnly().implementation?.instructions?.toList() ?: emptyList()
+private fun Method.code(): List<Instruction> = implementation?.instructions?.toList() ?: emptyList()
 
 private fun Method.key(): String = "$definingClass->$name(${parameterTypes.joinToString("")})$returnType"
 

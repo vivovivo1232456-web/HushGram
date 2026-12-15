@@ -21,7 +21,6 @@ import app.morphe.patches.instagram.misc.extension.classesLoadingString
 import app.morphe.patches.instagram.misc.extension.loadsString
 import app.morphe.patches.instagram.misc.settings.settingsPatch
 import app.morphe.patches.shared.compat.AppCompatibilities
-import app.morphe.util.readOnly
 import com.android.tools.smali.dexlib2.Opcode
 import com.android.tools.smali.dexlib2.iface.Method
 import com.android.tools.smali.dexlib2.iface.instruction.FiveRegisterInstruction
@@ -31,7 +30,6 @@ import com.android.tools.smali.dexlib2.iface.instruction.ReferenceInstruction
 import com.android.tools.smali.dexlib2.iface.instruction.RegisterRangeInstruction
 import com.android.tools.smali.dexlib2.iface.reference.MethodReference
 import com.android.tools.smali.dexlib2.iface.reference.StringReference
-import app.morphe.patches.instagram.misc.extension.modelMediaHelpers
 
 private const val PATCH = "Full resolution photos"
 internal const val FULL_RESOLUTION = "$EXTENSION_PACKAGE/feed/FullResolution;"
@@ -43,7 +41,7 @@ private const val CONTEXT = "Landroid/content/Context;"
 internal const val EXTENDED_IMAGE_URL = "Lcom/instagram/model/mediasize/ExtendedImageUrl;"
 
 /** The Kotlin file of Media's helpers. Instagram keeps the name, not the helpers' own. */
-internal val BytecodePatchContext.MEDIA_EXT: String get() = modelMediaHelpers
+internal const val MEDIA_EXT = "Lcom/instagram/feed/media/MediaExtKt;"
 
 /**
  * What the feed's image use case logs when a post's picture has no address. Only the method that
@@ -73,11 +71,10 @@ val fullResolutionPhotosPatch = bytecodePatch(
     name = "Full resolution photos",
     description = "Loads photos in the largest size Instagram sends instead of one picked for your screen. A " +
         "second switch asks for a larger size on screens under 1440 pixels wide, and a third gets reel covers and " +
-        "grid pictures at full size. Uses more data. Starts off. Turn it on in HushGram settings > Feed. " +
-        "Meta can see Ask for larger photos and Full size covers.",
+        "grid pictures at full size. Uses more data. Starts off. Turn it on in HushGram settings > Feed.",
     default = true,
 ) {
-    category("Downloads")
+    category("Feed")
     dependsOn(settingsPatch, instagramExtensionPatch)
     compatibleWith(*AppCompatibilities.instagram())
 
@@ -126,18 +123,8 @@ internal class FullResolutionSite(
  * exactly once, since that's an update this patch hasn't seen.
  */
 internal fun BytecodePatchContext.findFullResolution(): FullResolutionSite {
-    // 459's 386513438 and 386513440 move the log line into a static beside the method that picks
-    // the address (02BK.A00 beside 02BK.A01, 00f9.A00 beside 00f9.A01), so the methods of the
-    // logger's class calling it count as logging too.
     val sources = listOf(NO_IMAGE_URL, NO_IMAGE_URL_SHORT).flatMap { message ->
-        classesLoadingString(message).flatMap { holder ->
-            val loggers = holder.methods.filter { method -> loadsString(method, message) }
-            val signatures = loggers.mapTo(HashSet()) { "${it.definingClass}->${it.name}(${it.parameterTypes.joinToString("")})${it.returnType}" }
-            val callers = holder.methods.filter { method ->
-                method.implementation?.instructions?.any { "${(it as? ReferenceInstruction)?.reference}" in signatures } == true
-            }
-            loggers + callers
-        }
+        classesLoadingString(message).flatMap { it.methods }.filter { method -> loadsString(method, message) }
     }.distinctBy { "${it.definingClass}->${it.name}${it.parameterTypes}" }.filter { method ->
         method.parameterTypes.size == 3 && method.parameterTypes.first() == CONTEXT && method.parameterTypes.last() == MEDIA
     }
@@ -238,7 +225,7 @@ internal fun BytecodePatchContext.loadFullResolution(site: FullResolutionSite) {
     )
 }
 
-private fun Method.instructions(): List<Instruction> = readOnly().implementation?.instructions?.toList().orEmpty()
+private fun Method.instructions(): List<Instruction> = implementation?.instructions?.toList().orEmpty()
 
 private fun Instruction.methodReference(): MethodReference? = (this as? ReferenceInstruction)?.reference as? MethodReference
 

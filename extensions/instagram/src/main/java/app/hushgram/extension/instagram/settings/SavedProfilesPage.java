@@ -6,7 +6,6 @@ package app.hushgram.extension.instagram.settings;
 
 import android.app.Activity;
 import android.app.AlertDialog;
-import android.app.Application;
 import android.app.Dialog;
 import android.content.ActivityNotFoundException;
 import android.content.Context;
@@ -21,8 +20,6 @@ import android.graphics.drawable.GradientDrawable;
 import android.graphics.drawable.RippleDrawable;
 import android.net.Uri;
 import android.os.Build;
-import android.os.Bundle;
-import android.os.SystemClock;
 import android.preference.Preference;
 import android.text.Editable;
 import android.text.InputFilter;
@@ -52,17 +49,14 @@ import android.widget.TextView;
 
 import androidx.annotation.Nullable;
 
-import java.lang.ref.WeakReference;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
 import java.util.Objects;
 
 import app.hushgram.extension.instagram.download.SavedProfiles;
-import app.hushgram.extension.instagram.misc.GlassMenu;
 import app.hushgram.extension.shared.L10n;
 import app.hushgram.extension.shared.Utils;
-import app.hushgram.extension.shared.diagnostics.HookStatus;
 import app.hushgram.extension.shared.ui.Dim;
 
 /**
@@ -74,10 +68,6 @@ import app.hushgram.extension.shared.ui.Dim;
  * <p>Move to folder on a long press puts an account in a folder. Once there are folders, a row of
  * chips under the search box shows All or one folder, and a long press on a folder's chip renames
  * it or takes it away, its accounts staying saved.
- *
- * <p>Instagram opens the profile tapped in an activity of its own over the one the page showed
- * in. Back from it comes back to that activity, so the page opens there again ({@link #COMEBACK}),
- * on the folder, search and place in the list it was left on (#859). Before, it landed on Home.
  */
 @SuppressWarnings("deprecation") // Preference is what the settings page builds on.
 public final class SavedProfilesPage {
@@ -100,14 +90,10 @@ public final class SavedProfilesPage {
     /** What the chips were last built for. */
     @Nullable private List<String> chipsShown;
     @Nullable private String chipsPicked;
-    /** Whether the list has been read, so a folder isn't dropped as empty before its accounts are in. */
-    private boolean readIn;
-    /** The first row shown and how far from the top, to scroll back to once the list is read, or null. */
-    @Nullable private int[] scrollTo;
 
     private SavedProfilesPage(Context context, @Nullable Preference row) {
         origin = row;
-        dialog = new Dialog(context, palette.theme());
+        dialog = new Dialog(context, android.R.style.Theme_Material_NoActionBar);
         LinearLayout root = new LinearLayout(context);
         root.setOrientation(LinearLayout.VERTICAL);
         root.setBackgroundColor(palette.background);
@@ -196,7 +182,6 @@ public final class SavedProfilesPage {
         Window window = dialog.getWindow();
         if (window != null) {
             window.setBackgroundDrawable(new ColorDrawable(palette.background));
-            palette.paintBars(window);
             window.setLayout(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT);
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) window.setNavigationBarContrastEnforced(false);
             window.setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE
@@ -218,115 +203,6 @@ public final class SavedProfilesPage {
         open(activity, null);
     }
 
-    /** How long a page left for a profile still opens again when Back comes back from it. */
-    static final long COMEBACK_MS = 10 * 60 * 1000L;
-    /** How soon Instagram's activity for the profile comes up after the tap, for it to count as the profile's. */
-    static final long OPEN_MS = 10_000L;
-
-    /** The page as it was left for a profile: where it showed, its folder, search and place in the list. */
-    static final class Left {
-        final WeakReference<Activity> under;
-        @Nullable final String folder;
-        final String search;
-        final int first;
-        final int top;
-        final long at = SystemClock.uptimeMillis();
-        /** The activity went behind another, and another of the app's came to the front: the profile. */
-        boolean behind;
-        boolean opened;
-
-        Left(Activity under, @Nullable String folder, String search, int first, int top) {
-            this.under = new WeakReference<>(under);
-            this.folder = folder;
-            this.search = search;
-            this.first = first;
-            this.top = top;
-        }
-    }
-
-    /** The page left for a profile, until it opens again, or the activity it showed in comes back without one. */
-    @Nullable static Left left;
-
-    /**
-     * Opens the page again when the activity it was left in for a profile comes back to the front
-     * after another of the app's activities did, within {@link #OPEN_MS} of the tap: Instagram's for
-     * the profile (#859). The activity coming back with no other in between, another coming up
-     * later than that, or a comeback after {@link #COMEBACK_MS}, ends it unopened.
-     */
-    static final Application.ActivityLifecycleCallbacks COMEBACK = new Application.ActivityLifecycleCallbacks() {
-        @Override public void onActivityPaused(Activity activity) {
-            Left waiting = left;
-            if (waiting != null && waiting.under.get() == activity) waiting.behind = true;
-        }
-
-        @Override public void onActivityResumed(Activity activity) {
-            Left waiting = left;
-            if (waiting == null) return;
-            if (waiting.under.get() != activity) {
-                if (!waiting.behind || waiting.opened) return;
-                // Something else much later: the profile opened where the page was, and this is another trip.
-                if (SystemClock.uptimeMillis() - waiting.at > OPEN_MS) left = null;
-                else waiting.opened = true;
-                return;
-            }
-            if (!waiting.behind) return;
-            left = null;
-            if (!waiting.opened || SystemClock.uptimeMillis() - waiting.at > COMEBACK_MS) return;
-            Window window = activity.getWindow();
-            View decor = window == null ? null : window.peekDecorView();
-            if (decor == null) return;
-            decor.post(() -> comeBack(activity, waiting));
-        }
-
-        @Override public void onActivityDestroyed(Activity activity) {
-            Left waiting = left;
-            if (waiting != null && waiting.under.get() == activity) left = null;
-        }
-
-        @Override public void onActivityCreated(Activity activity, @Nullable Bundle state) {
-        }
-
-        @Override public void onActivityStarted(Activity activity) {
-        }
-
-        @Override public void onActivityStopped(Activity activity) {
-        }
-
-        @Override public void onActivitySaveInstanceState(Activity activity, Bundle state) {
-        }
-    };
-
-    /** The app {@link #COMEBACK} is registered with, so it's registered once. */
-    private static WeakReference<Application> watching = new WeakReference<>(null);
-
-    /** Opens the page left as [was] over [activity] again, while Saved profiles is still on and the activity stays. */
-    static void comeBack(Activity activity, Left was) {
-        try {
-            if (activity.isFinishing() || activity.isDestroyed() || !SavedProfiles.on()) return;
-            SavedProfilesPage page = new SavedProfilesPage(activity, null);
-            page.folder = was.folder;
-            page.scrollTo = new int[] {was.first, was.top};
-            page.search.setText(was.search);
-            page.show();
-            page.read();
-            page.dialog.show();
-        } catch (Throwable failure) {
-            HookStatus.threw(FamilyNames.PROFILE_PICTURE, "saved profiles back from a profile", failure);
-        }
-    }
-
-    /** Keeps the page as it is now to open again over [activity] when Back comes back from the profile opened. */
-    private void leaveFor(@Nullable Activity activity) {
-        if (activity == null) return;
-        View firstRow = list.getChildAt(0);
-        left = new Left(activity, folder, String.valueOf(search.getText()), list.getFirstVisiblePosition(),
-                firstRow == null ? 0 : firstRow.getTop() - list.getPaddingTop());
-        Application app = activity.getApplication();
-        if (app == null || watching.get() == app) return;
-        app.registerActivityLifecycleCallbacks(COMEBACK);
-        watching = new WeakReference<>(app);
-    }
-
     /** Reads the list off the main thread, since the first read comes from a file. */
     private void read() {
         Context application = dialog.getContext().getApplicationContext();
@@ -334,25 +210,19 @@ public final class SavedProfilesPage {
             List<SavedProfiles.Profile> read = SavedProfiles.all(application);
             Utils.runOnMainThread(() -> {
                 all = read;
-                readIn = true;
                 show();
             });
         })) {
             all = SavedProfiles.all(application);
-            readIn = true;
             show();
         }
     }
 
     private void show() {
         // A folder its last account left is gone, and the page shows them all again.
-        if (readIn && folder != null && SavedProfiles.inFolder(all, folder).isEmpty()) folder = null;
+        if (folder != null && SavedProfiles.inFolder(all, folder).isEmpty()) folder = null;
         showChips(SavedProfiles.folders(all));
         rows.set(SavedProfiles.matching(SavedProfiles.inFolder(all, folder), String.valueOf(search.getText())));
-        if (readIn && scrollTo != null) {
-            list.setSelectionFromTop(Math.min(scrollTo[0], Math.max(0, rows.getCount() - 1)), scrollTo[1]);
-            scrollTo = null;
-        }
         empty.setText(all.isEmpty() ? HushgramPreferenceFragment.savedProfilesSummary(all)
                 : L10n.t(dialog.getContext(), "Nothing matches."));
         empty.setCompoundDrawablesRelative(null, all.isEmpty() ? nothingYet : nothingMatches, null, null);
@@ -410,12 +280,12 @@ public final class SavedProfilesPage {
 
     static final int COPY_USERNAME = 1;
     static final int REMOVE = 2;
-    static final int FOLDERS = 3;
+    static final int MOVE = 3;
 
-    /** What a long press on a row offers: copying the username, its folders, and taking the account off the list. */
+    /** What a long press on a row offers: copying the username, a folder for it, and taking the account off the list. */
     static void fill(Menu menu) {
         menu.add(Menu.NONE, COPY_USERNAME, Menu.NONE, L10n.t("Copy username"));
-        menu.add(Menu.NONE, FOLDERS, Menu.NONE, L10n.t("Choose folders"));
+        menu.add(Menu.NONE, MOVE, Menu.NONE, L10n.t("Move to folder"));
         menu.add(Menu.NONE, REMOVE, Menu.NONE, L10n.t("Remove from saved"));
     }
 
@@ -423,7 +293,7 @@ public final class SavedProfilesPage {
         PopupMenu menu = new PopupMenu(anchor.getContext(), anchor);
         fill(menu.getMenu());
         menu.setOnMenuItemClickListener(item -> pick(item.getItemId(), profile));
-        GlassMenu.pop(menu, anchor);
+        menu.show();
         return true;
     }
 
@@ -434,9 +304,9 @@ public final class SavedProfilesPage {
                 Utils.setClipboard(dialog.getContext(), "Instagram", profile.username);
                 Utils.showToastShort(L10n.t("Copied"));
                 return true;
-            case FOLDERS:
-                chooseFolders(dialog.getContext(), L10n.t("Choose folders"), SavedProfiles.folders(all), profile.folders,
-                        L10n.t("Save"), chosen -> putIn(profile, chosen));
+            case MOVE:
+                chooseFolder(dialog.getContext(), L10n.t("Move to folder"), SavedProfiles.folders(all), profile.folder,
+                        chosen -> move(profile, chosen));
                 return true;
             case REMOVE:
                 remove(profile);
@@ -446,35 +316,18 @@ public final class SavedProfilesPage {
         }
     }
 
-    /** Puts [profile] in folders [chosen] and no others, on the page at once, and says where it is now. */
-    void putIn(SavedProfiles.Profile profile, List<String> chosen) {
+    /** Puts [profile] in folder [chosen], or in none when it's empty, on the page at once, and says where. */
+    void move(SavedProfiles.Profile profile, String chosen) {
         if (origin != null && !HushgramPreferenceFragment.savedProfilesChangeAllowed(origin)) return;
-        SavedProfiles.Profile moved = SavedProfiles.putIn(dialog.getContext(), profile.id, profile.username, chosen);
+        SavedProfiles.Profile moved = SavedProfiles.move(dialog.getContext(), profile.id, profile.username, chosen);
         if (moved == null) return;
         List<SavedProfiles.Profile> changed = new ArrayList<>(all);
         int at = changed.indexOf(profile);
         if (at >= 0) changed.set(at, moved);
         all = changed;
         show();
-        sayWhere(moved);
-    }
-
-    /** Says in a toast which folders [moved] is in now, after they were chosen. */
-    public static void sayWhere(SavedProfiles.Profile moved) {
-        if (moved.folders.isEmpty()) {
-            Utils.showToastShort(L10n.f("@%s is in no folder now", moved.username));
-        } else if (moved.folders.size() == 1) {
-            Utils.showToastShort(L10n.f("@%1$s is in %2$s now", moved.username, moved.folders.get(0)));
-        } else {
-            Utils.showToastShort(L10n.f("@%1$s is in %2$d folders now", moved.username, moved.folders.size()));
-        }
-    }
-
-    /** What a row shows under the username: the account's name and the folders it's in, either one alone, or empty. */
-    static String details(SavedProfiles.Profile profile) {
-        String folders = String.join(", ", profile.folders);
-        if (profile.name.isEmpty()) return folders;
-        return folders.isEmpty() ? profile.name : profile.name + " · " + folders;
+        Utils.showToastShort(moved.folder.isEmpty() ? L10n.f("Moved @%s out of its folder", moved.username)
+                : L10n.f("Moved @%1$s to %2$s", moved.username, moved.folder));
     }
 
     static final int RENAME_FOLDER = 1;
@@ -490,7 +343,7 @@ public final class SavedProfilesPage {
         PopupMenu menu = new PopupMenu(anchor.getContext(), anchor);
         fillFolder(menu.getMenu());
         menu.setOnMenuItemClickListener(item -> pickForFolder(item.getItemId(), name));
-        GlassMenu.pop(menu, anchor);
+        menu.show();
         return true;
     }
 
@@ -509,72 +362,53 @@ public final class SavedProfilesPage {
     }
 
     /**
-     * Puts the accounts in folder [from] in [to], or takes them out of it when [to] is empty, and
-     * shows the folder they're in now. They stay saved, in their other folders too, either way.
+     * Puts the accounts in folder [from] in [to], or in none when it's empty, and shows the folder
+     * they're in now. They stay saved either way.
      */
     void renameFolder(String from, String to) {
         if (origin != null && !HushgramPreferenceFragment.savedProfilesChangeAllowed(origin)) return;
         String now = SavedProfiles.renameFolder(dialog.getContext(), from, to);
         List<SavedProfiles.Profile> changed = new ArrayList<>(all.size());
-        for (SavedProfiles.Profile profile : all) changed.add(profile.renamed(from, now));
+        for (SavedProfiles.Profile profile : all) {
+            changed.add(!profile.folder.isEmpty() && profile.folder.equalsIgnoreCase(from) ? profile.in(now) : profile);
+        }
         all = changed;
         folder = now.isEmpty() ? null : now;
         show();
         Utils.showToastShort(now.isEmpty() ? L10n.f("Removed the folder %s", from) : L10n.f("Renamed the folder to %s", now));
     }
 
-    /** What a folder name question does with the answer: a folder's name, or empty for none. */
+    /** What a folder question does with the answer: a folder's name, or empty for none. */
     public interface FolderPick {
         void picked(String folder);
     }
 
-    /** What a folders question does with the answer: the folders ticked, none for none. */
-    public interface FoldersPick {
-        void picked(List<String> folders);
-    }
-
     /**
-     * Asks which folders under [title] (#687): each of [folders] with a tick box, those [current]
-     * names ticked, [button] to take them, and New folder, which asks for a name and takes the ticked
-     * ones with it. With no folders yet, it asks for the new one's name straight away. The answer goes
-     * to [pick].
+     * Asks which folder under [title]: No folder, each of [folders], then New folder, which asks for
+     * a name. The one [current] names is marked, none for null. The answer goes to [pick].
      */
-    public static AlertDialog chooseFolders(Context context, String title, List<String> folders, List<String> current,
-                                            String button, FoldersPick pick) {
-        if (folders.isEmpty()) {
-            return askName(context, L10n.t(context, "New folder"), "", L10n.t(context, "Create"),
-                    typed -> pick.picked(Collections.singletonList(typed)));
-        }
-        boolean[] ticked = new boolean[folders.size()];
-        for (int at = 0; at < folders.size(); at++) {
-            for (String own : current) {
-                if (own.equalsIgnoreCase(folders.get(at))) ticked[at] = true;
-            }
+    public static AlertDialog chooseFolder(Context context, String title, List<String> folders, @Nullable String current,
+                                           FolderPick pick) {
+        List<String> names = new ArrayList<>();
+        names.add(L10n.t(context, "No folder"));
+        names.addAll(folders);
+        names.add(L10n.t(context, "New folder"));
+        int marked = current != null && current.isEmpty() ? 0 : -1;
+        for (int at = 0; at < folders.size() && current != null; at++) {
+            if (folders.get(at).equalsIgnoreCase(current)) marked = at + 1;
         }
         AlertDialog question = new AlertDialog.Builder(HushgramPreferenceFragment.themed(context))
                 .setTitle(title)
-                .setMultiChoiceItems(folders.toArray(new CharSequence[0]), ticked, (shown, which, on) -> ticked[which] = on)
-                .setPositiveButton(button, (shown, which) -> pick.picked(tickedOf(folders, ticked)))
-                .setNeutralButton(L10n.t(context, "New folder"), (shown, which) ->
-                        askName(context, L10n.t(context, "New folder"), "", L10n.t(context, "Create"), typed -> {
-                            List<String> chosen = new ArrayList<>(tickedOf(folders, ticked));
-                            chosen.add(typed);
-                            pick.picked(chosen);
-                        }))
+                .setSingleChoiceItems(names.toArray(new CharSequence[0]), marked, (shown, which) -> {
+                    shown.dismiss();
+                    if (which == 0) pick.picked("");
+                    else if (which <= folders.size()) pick.picked(folders.get(which - 1));
+                    else askName(context, L10n.t(context, "New folder"), "", L10n.t(context, "Create"), pick);
+                })
                 .setNegativeButton(L10n.t(context, "Cancel"), null)
                 .create();
         question.show();
-        // The list marks a ticked row only once it draws it, and a tap before that would read it as unticked.
-        for (int at = 0; at < ticked.length; at++) question.getListView().setItemChecked(at, ticked[at]);
         return question;
-    }
-
-    private static List<String> tickedOf(List<String> folders, boolean[] ticked) {
-        List<String> chosen = new ArrayList<>();
-        for (int at = 0; at < folders.size(); at++) {
-            if (ticked[at]) chosen.add(folders.get(at));
-        }
-        return chosen;
     }
 
     /**
@@ -651,7 +485,6 @@ public final class SavedProfilesPage {
             context.startActivity(new Intent(Intent.ACTION_VIEW, link).setPackage(context.getPackageName()));
             // The profile opens on the screen under this page, and the settings make way for it.
             Activity activity = SettingsScreenRow.activityOf(context);
-            leaveFor(activity);
             if (activity != null) SettingsEntry.closeForLink(activity);
             dialog.dismiss();
         } catch (ActivityNotFoundException | SecurityException failure) {
@@ -742,9 +575,8 @@ public final class SavedProfilesPage {
             LinearLayout words = (LinearLayout) row.getChildAt(1);
             ((TextView) words.getChildAt(0)).setText("@" + profile.username);
             TextView name = (TextView) words.getChildAt(1);
-            String details = details(profile);
-            name.setText(details);
-            name.setVisibility(details.isEmpty() ? View.GONE : View.VISIBLE);
+            name.setText(profile.name);
+            name.setVisibility(profile.name.isEmpty() ? View.GONE : View.VISIBLE);
             ImageButton cross = (ImageButton) row.getChildAt(2);
             cross.setContentDescription(L10n.f(context, "Remove @%s from saved", profile.username));
             cross.setOnClickListener(v -> remover.remove(profile));

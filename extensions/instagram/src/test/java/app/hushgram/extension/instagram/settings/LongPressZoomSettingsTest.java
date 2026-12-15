@@ -42,7 +42,7 @@ public class LongPressZoomSettingsTest {
         BaseSettings.PAUSED.save(false);
         PauseForTests.resume();
         BaseSettings.SAFE_MODE.save(false);
-        HushgramPreferenceFragment.riskNoticeOffForTests = true;
+        Settings.SIGN_IN_NOTICE_HIDDEN.save(true);
     }
     @After public void close() throws Exception {
         if (controller != null) controller.close();
@@ -53,7 +53,7 @@ public class LongPressZoomSettingsTest {
         Settings.LONG_PRESS_FULL_SCREEN.resetToDefault();
         BaseSettings.PAUSED.save(false);
         PauseForTests.resume();
-        HushgramPreferenceFragment.riskNoticeOffForTests = false;
+        Settings.SIGN_IN_NOTICE_HIDDEN.resetToDefault();
     }
     private void open(EnumSet<PatchFamily> build) throws Exception {
         PatchFamily.inBuildForTests = build;
@@ -73,7 +73,7 @@ public class LongPressZoomSettingsTest {
         PreferenceGroup feed = row.getParent();
         String[] keys = new String[feed.getPreferenceCount()];
         for (int i = 0; i < keys.length; i++) keys[i] = feed.getPreference(i).getKey();
-        assertEquals(Arrays.toString(keys), Settings.START_FEED_VIDEOS_MUTED.key,
+        assertEquals(Arrays.toString(keys), Settings.START_FEED_VIDEOS_WITH_SOUND.key,
                 keys[Arrays.asList(keys).indexOf(Settings.LONG_PRESS_TO_ZOOM.key) - 1]);
         assertEquals("Long press to zoom", PatchFamily.LONG_PRESS_ZOOM.patchName);
         assertTrue(ConfigurationBackup.eligible().containsKey(Settings.LONG_PRESS_TO_ZOOM.key));

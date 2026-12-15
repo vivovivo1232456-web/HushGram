@@ -37,7 +37,6 @@ import org.robolectric.annotation.GraphicsMode;
 import org.robolectric.shadows.ShadowLooper;
 
 import app.hushgram.extension.instagram.download.SavesForTests;
-import app.hushgram.extension.shared.L10n;
 import app.hushgram.extension.shared.SettingsContextRule;
 import app.hushgram.extension.shared.Utils;
 
@@ -60,7 +59,7 @@ public class SettingsTextAlignmentTest {
     @Before public void host() {
         RuntimeEnvironment.getApplication().getApplicationInfo().targetSdkVersion = 37;
         RuntimeEnvironment.getApplication().getApplicationInfo().flags |= ApplicationInfo.FLAG_SUPPORTS_RTL;
-        HushgramPreferenceFragment.riskNoticeOffForTests = true;
+        Settings.SIGN_IN_NOTICE_HIDDEN.save(true);
         RuntimeEnvironment.setFontScale(1f);
     }
 
@@ -71,7 +70,7 @@ public class SettingsTextAlignmentTest {
         Utils.awaitBackgroundTasksForTests();
         RuntimeEnvironment.setFontScale(1f);
         PatchFamily.inBuildForTests = null;
-        HushgramPreferenceFragment.riskNoticeOffForTests = false;
+        Settings.SIGN_IN_NOTICE_HIDDEN.resetToDefault();
     }
 
     @Test @Config(qualifiers = "ar-rEG-ldrtl-w320dp-h640dp-xhdpi")
@@ -228,10 +227,7 @@ public class SettingsTextAlignmentTest {
         ShadowLooper.idleMainLooper();
     }
 
-    /**
-     * Version, Hide ads, the last carousel save and the running save, in that order. Version is
-     * titled in the page's language, Arabic in the right-to-left cases.
-     */
+    /** Version, Hide ads, the last carousel save and the running save, in that order. */
     private List<Preference> rows() {
         List<Preference> found = new ArrayList<>();
         found.add(page.about.getPreference(0));
@@ -239,7 +235,7 @@ public class SettingsTextAlignmentTest {
         found.add(page.findPreference("hushgram_last_carousel_save"));
         found.add(page.findPreference("running_save_" + save));
         for (Preference row : found) assertNotNull(found.toString(), row);
-        assertEquals(L10n.t(page.getActivity(), "Version"), String.valueOf(found.get(0).getTitle()));
+        assertEquals("Version", String.valueOf(found.get(0).getTitle()));
         return found;
     }
 

@@ -13,7 +13,6 @@ import app.morphe.patches.instagram.misc.extension.enableStatus
 import app.morphe.patches.instagram.misc.extension.instagramExtensionPatch
 import app.morphe.patches.instagram.misc.extension.jumpTargets
 import app.morphe.patches.instagram.misc.extension.loadsString
-import app.morphe.patches.instagram.misc.extension.patchLog
 import app.morphe.patches.instagram.misc.extension.requireStatusMethod
 import app.morphe.patches.instagram.misc.settings.settingsPatch
 import app.morphe.patches.shared.compat.AppCompatibilities
@@ -43,11 +42,6 @@ private const val MATH_MIN = "Ljava/lang/Math;->min(II)I"
  * when something was cut. The patch hands that count to the extension right after Instagram works it
  * out, and the extension answers with no limit while the switch is on. The list isn't fetched in
  * pages, so nothing is faked. See all and the x on each row are Instagram's and stay as they are.
- *
- * Its second switch, Hide Recent stories in Search (#1014), takes the Recent group off that screen
- * when Instagram draws it as a row of story circles (RecentStoriesRow.kt): the group's header, the
- * circles and Show more are never added, so no gap is left. A list of recent searches stays. When
- * the group moved, the patch goes in without that switch.
  */
 @Suppress("unused")
 val showAllRecentSearchesPatch = bytecodePatch(
@@ -62,14 +56,7 @@ val showAllRecentSearchesPatch = bytecodePatch(
 
     execute {
         requireStatusMethod("allRecentSearches")
-        requireStatusMethod(RECENT_STORIES_STATUS)
         showAllRecents(findRecentLimits())
-        try {
-            hideRecentStoriesRows(findRecentStoriesRows())
-            enableStatus(RECENT_STORIES_STATUS)
-        } catch (moved: PatchException) {
-            patchLog.warning("${moved.message}. Show all recent searches goes in without Hide Recent stories in Search.")
-        }
         enableStatus("allRecentSearches")
     }
 }
@@ -83,8 +70,7 @@ internal class RecentLimitSite(val type: String, val name: String, val parameter
  * Finds each method building the empty search screen's Recent group: those loading
  * [NULL_STATE_RECENT] that also load [SHOW_MORE] or make the Show more row (a class whose
  * constructor loads [SHOW_MORE]). Instagram 453 has two: one names the row's string itself, the
- * other, behind the newer null state service, only calls the row's constructor (#375). 455 trims
- * them in the first only (0TNm.A00 on 386113969); the other no longer counts them. In each, the
+ * other, behind the newer null state service, only calls the row's constructor (#375). In each, the
  * count is the last call to [MATH_MIN] before the group is named, and the hook goes right after its
  * move-result. One or two are expected. Fails before anything changes when there are none, when one
  * has no such call, or when something jumps to where the hook would go (a jump keeps its target on

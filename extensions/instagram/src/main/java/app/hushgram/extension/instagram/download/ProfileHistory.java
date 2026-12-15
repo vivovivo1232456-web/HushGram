@@ -14,23 +14,19 @@ import org.json.JSONException;
 import org.json.JSONObject;
 
 import java.io.File;
+import java.io.FileOutputStream;
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.StandardCopyOption;
 import java.util.ArrayList;
 import java.util.Collections;
-import java.util.HashMap;
-import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
-import java.util.Locale;
 import java.util.Map;
-import java.util.Set;
 
 import app.hushgram.extension.instagram.settings.FamilyNames;
 import app.hushgram.extension.instagram.settings.Settings;
-import app.hushgram.extension.instagram.stories.StoryPriority;
 import app.hushgram.extension.shared.L10n;
 import app.hushgram.extension.shared.Logger;
 import app.hushgram.extension.shared.Utils;
@@ -43,14 +39,10 @@ import app.hushgram.extension.shared.diagnostics.HookStatus;
  *
  * <p>It reads only what Instagram loaded to show the profile, so a private account shows up only
  * when you can see it. Nothing is fetched in the background and nothing is sent anywhere. Each
- * picture is copied when it's first seen, since Instagram's address for an old picture stops
- * working once it's replaced: the largest size the profile loaded, its full size one when Instagram
- * has it, kept byte for byte as it came. A copy kept smaller is replaced on a later visit that
- * comes with the full size. The list holds at most {@link #MAX_ACCOUNTS}
+ * picture is copied at {@link #PICTURE_PX} across when it's first seen, since Instagram's address
+ * for an old picture stops working once it's replaced. The list holds at most {@link #MAX_ACCOUNTS}
  * accounts and {@link #MAX_PER_FIELD} of each kind per account, in one small file in the app's own
- * storage, and it's left out of the settings backup. With its Save changed pictures switch on, a
- * picture that changed puts the old copy and the new one in the gallery, each once (#715). With
- * usernames in its Only these profiles list, only the profiles on it are kept (#966).
+ * storage, and it's left out of the settings backup.
  */
 public final class ProfileHistory {
     /** What an entry keeps. */
@@ -64,8 +56,6 @@ public final class ProfileHistory {
         public final String value;
         /** The picture's address when it was seen, empty for the other fields. */
         public final String url;
-        /** Whether this picture went to the gallery by itself once (#715). Read and set under the lock. */
-        boolean inGallery;
 
         Entry(long time, Field field, String value, String url) {
             this.time = time;
@@ -127,14 +117,7 @@ public final class ProfileHistory {
         /** Null when this build can't read bios, so a bio is never taken for an empty one. */
         @Nullable String bio(Object user);
 
-        /** The picture the profile shows. Its file name is what tells one picture from the next. */
         @Nullable String picture(Object user);
-
-        /** The same picture's full size address, or null when Instagram didn't load one. */
-        @Nullable String fullPicture(Object user);
-
-        /** The full size picture's width in pixels, or 0 when it isn't known. */
-        int fullPictureWidth(Object user);
     }
 
     static final Reads PATCHED = new Reads() {
@@ -154,33 +137,16 @@ public final class ProfileHistory {
             Object shown = InstagramMedia.profilePicture(user);
             return shown == null ? null : InstagramMedia.candidateUrl(shown);
         }
-
-        @Override public String fullPicture(Object user) {
-            Object full = InstagramMedia.fullSizeProfilePicture(user);
-            return full == null ? null : InstagramMedia.profilePictureUrl(full);
-        }
-
-        @Override public int fullPictureWidth(Object user) {
-            Object full = InstagramMedia.fullSizeProfilePicture(user);
-            return full == null ? 0 : InstagramMedia.profilePictureWidth(full);
-        }
     };
 
     static Reads reads = PATCHED;
 
-    /** Fetches a picture into a file as it came. {@link PictureFetch#fetchInto}; tests swap it. */
+    /** Fetches a picture. {@link PictureFetch}; tests swap it. */
     interface Fetch {
-        boolean fetch(Context context, String url, File into);
+        @Nullable Bitmap fetch(Context context, String url, int size);
     }
 
-    static Fetch fetch = PictureFetch::fetchInto;
-
-    /** Starts a save to the gallery. {@link MediaSave#startPicture}; tests swap it. */
-    interface Gallery {
-        void save(Context application, PostDetails details, MediaSave.Job job);
-    }
-
-    static Gallery gallery = MediaSave::startPicture;
+    static Fetch fetch = PictureFetch::fetch;
 
     /** Shows a toast. {@link Utils#showToastLong}; tests swap it. */
     interface Say {
@@ -191,6 +157,7 @@ public final class ProfileHistory {
 
     static final int MAX_ACCOUNTS = 1000;
     static final int MAX_PER_FIELD = 20;
+    static final int PICTURE_PX = 320;
 
     private static final String DIRECTORY = "hushgram-profiles";
     private static final String FILE = "history.json";
@@ -200,16 +167,6 @@ public final class ProfileHistory {
     /** By id, the account changed or seen last at the end. */
     private static final LinkedHashMap<String, Account> ACCOUNTS = new LinkedHashMap<>(16, 0.75f, true);
     private static File loadedFrom;
-    /** Whether this process has looked for pictures no entry keeps any more (#683). */
-    private static boolean swept;
-    /** Whether the last {@link #load} read the list without a failure, so the sweep can trust it. */
-    private static boolean readCleanly;
-    /** How old a fetch's work file is before the sweep takes it for one a crash left behind. */
-    static final long STALE_PART_MS = 60 * 60 * 1000L;
-    /** How much the kept pictures may take up before the copies of profiles seen longest ago go (#683). */
-    static final long MAX_PICTURE_BYTES = 100L * 1024 * 1024;
-    /** {@link #MAX_PICTURE_BYTES}; tests lower it. */
-    static long pictureCap = MAX_PICTURE_BYTES;
 
     private ProfileHistory() {
     }
@@ -224,9 +181,8 @@ public final class ProfileHistory {
     }
 
     /**
-     * A profile's bar bound, with its User. Reads it here, on Instagram's thread, and notes what it
-     * shows once its binds stop coming for {@link #SETTLE_MS}, off that thread, since the first note
-     * reads a file. Does nothing while the switch is off. Never throws.
+     * A profile opened, with its User. Reads it here, on Instagram's thread, and notes it off that
+     * thread, since the first note reads a file. Does nothing while the switch is off. Never throws.
      */
     public static void seen(@Nullable Object user) {
         try {
@@ -238,75 +194,20 @@ public final class ProfileHistory {
             // an empty one isn't taken for a change.
             String bio = trimmed(reads.bio(user));
             String url = trimmed(reads.picture(user));
-            String full = url.isEmpty() ? "" : trimmed(reads.fullPicture(user));
-            int fullWidth = full.isEmpty() ? 0 : reads.fullPictureWidth(user);
             Context context = Utils.getContext();
             if (context == null) return;
             long now = System.currentTimeMillis();
             Runnable note = () -> {
-                if (!listed(context, id, username)) {
-                    Logger.printDebug(() -> "Profile history: @" + username + " isn't on the list, not noted");
-                    return;
-                }
-                String told = record(context, id, username, bio.isEmpty() ? null : bio, url, full, fullWidth, now);
-                Logger.printDebug(() -> "Profile history: @" + username + " settled, " + (told == null ? "no change" : told));
+                String told = record(context, id, username, bio.isEmpty() ? null : bio, url, now);
                 if (told != null) say.say(told);
             };
-            synchronized (SETTLING) {
-                SETTLING.put(id, note);
-            }
-            Utils.runOnMainThreadDelayed(() -> settled(id, note), SETTLE_MS);
+            if (!Utils.runOnBackgroundThread(note)) HookStatus.counted(FAMILY, NOT_NOTED);
         } catch (Throwable failure) {
             HookStatus.threw(FAMILY, "profile history", failure);
         }
     }
 
-    /**
-     * How long a profile's bar has to go without binding again before what it shows is noted (#966).
-     * The bar binds more than once while a profile opens: first with what another screen last wrote
-     * into the one copy of the account Instagram keeps for every screen (a post, the inbox, a
-     * notification, which can still hold a picture or bio the account has since replaced), then
-     * again once the profile itself has loaded. Noting each bind took that first sight for a change
-     * and the profile's own load for another, on every visit.
-     */
-    static final long SETTLE_MS = 2000;
-
-    /** The note waiting for each account's bar to settle, by id: the one from its last bind. */
-    private static final Map<String, Runnable> SETTLING = new HashMap<>();
-
-    /** Notes [note] when it's still the last bind of [id]'s bar, so only what the profile settled on counts. */
-    private static void settled(String id, Runnable note) {
-        synchronized (SETTLING) {
-            if (SETTLING.get(id) != note) return;
-            SETTLING.remove(id);
-        }
-        if (!Utils.runOnBackgroundThread(note)) HookStatus.counted(FAMILY, NOT_NOTED);
-    }
-
     static final String NOT_NOTED = "profile history not noted, no worker free";
-
-    /**
-     * Whether a profile opened as [id], @[username], is one to keep (#966): every profile while
-     * the Only these profiles list is empty, otherwise one whose username now, or one it was kept
-     * with, is on the list, so a listed account that renames is still noted. Reads the file: call it
-     * on a worker thread.
-     */
-    static boolean listed(Context context, String id, String username) {
-        List<String> names = StoryPriority.accounts(Settings.PROFILE_HISTORY_ACCOUNTS.get());
-        if (names.isEmpty() || names.contains(username.toLowerCase(Locale.ROOT))) return true;
-        Context application = context.getApplicationContext() != null ? context.getApplicationContext() : context;
-        synchronized (LOCK) {
-            load(application);
-            // Not ACCOUNTS.get(id): a read moves the account to the end, as if it were seen now.
-            for (Account account : ACCOUNTS.values()) {
-                if (!account.id.equals(id)) continue;
-                for (Entry entry : account.entries) {
-                    if (entry.field == Field.USERNAME && names.contains(entry.value.toLowerCase(Locale.ROOT))) return true;
-                }
-            }
-        }
-        return false;
-    }
 
     /**
      * Adds what changed since [id] was last seen, or everything on its first sighting, writes the file
@@ -316,32 +217,14 @@ public final class ProfileHistory {
      */
     @Nullable
     static String record(Context context, String id, String username, @Nullable String bio, String url, long now) {
-        return record(context, id, username, bio, url, "", 0, now);
-    }
-
-    /**
-     * As above, with the shown picture's full size address [full], [fullWidth] pixels across, empty
-     * when Instagram didn't load one. That's the copy kept when there is one.
-     */
-    @Nullable
-    static String record(Context context, String id, String username, @Nullable String bio, String url,
-            String full, int fullWidth, long now) {
         Context application = context.getApplicationContext() != null ? context.getApplicationContext() : context;
         String picture = pictureName(url);
         List<Field> changed = new ArrayList<>();
-        boolean added = false;
         String before;
         Entry shown = null;
-        Entry replaced = null;
         boolean first;
-        List<Entry> dropped = new ArrayList<>();
         synchronized (LOCK) {
             load(application);
-            if (!swept) {
-                swept = true;
-                // A list that didn't read says nothing about which copies are still kept.
-                if (readCleanly) sweepPictures(application);
-            }
             Account account = ACCOUNTS.get(id);
             first = account == null;
             if (first) {
@@ -349,30 +232,13 @@ public final class ProfileHistory {
                 ACCOUNTS.put(id, account);
             }
             before = account.username();
-            // A bio or a picture seen for the first time on a later visit, say after one reached from a
-            // post that came with neither, is kept but never told as a change: there's nothing older.
-            boolean hadBio = account.latest(Field.BIO) != null, hadPicture = account.latest(Field.PICTURE) != null;
-            if (add(account, Field.USERNAME, username, "", now, dropped)) {
-                added = true;
-                changed.add(Field.USERNAME);
-            }
-            if (bio != null && add(account, Field.BIO, bio, "", now, dropped)) {
-                added = true;
-                if (hadBio) changed.add(Field.BIO);
-            }
+            if (add(account, Field.USERNAME, username, "", now)) changed.add(Field.USERNAME);
+            if (bio != null && add(account, Field.BIO, bio, "", now)) changed.add(Field.BIO);
             if (!picture.isEmpty()) {
-                Entry had = account.latest(Field.PICTURE);
-                if (add(account, Field.PICTURE, picture, url, now, dropped)) {
-                    added = true;
-                    if (hadPicture) {
-                        changed.add(Field.PICTURE);
-                        if (account.entries.contains(had)) replaced = had;
-                    }
-                }
+                if (add(account, Field.PICTURE, picture, url, now)) changed.add(Field.PICTURE);
                 shown = account.latest(Field.PICTURE);
             }
-            if (added) {
-                forgetDropped(application, account, dropped);
+            if (!changed.isEmpty()) {
                 while (ACCOUNTS.size() > MAX_ACCOUNTS) {
                     String oldest = ACCOUNTS.keySet().iterator().next();
                     forgetPictures(application, ACCOUNTS.remove(oldest));
@@ -380,201 +246,22 @@ public final class ProfileHistory {
                 save(application);
             }
         }
-        if (shown != null) keepPicture(application, id, shown, url, full, fullWidth);
-        if (shown != null && changed.contains(Field.PICTURE) && savesPictures()) {
-            toGallery(application, id, username, replaced, shown);
-        }
+        // The copy is made the first time the picture is seen, and again on a later visit when that
+        // fetch failed, while its address still works.
+        if (shown != null && !pictureFile(application, id, shown).isFile()) picture(application, id, shown, PICTURE_PX);
         return first || changed.isEmpty() ? null : told(changed, before);
     }
 
-    /** Whether a changed picture goes to the gallery by itself (#715). Off until the settings are ready. Never throws. */
-    static boolean savesPictures() {
-        try {
-            return Utils.settingsReady() && Settings.PROFILE_HISTORY_SAVE_PICTURES.get();
-        } catch (Throwable failure) {
-            return false;
-        }
-    }
-
-    /**
-     * Puts the kept copies of [pictures] in the gallery, the picture a profile had and the one it has
-     * now, each one once (#715): one already saved this way is left out, so the next change saves only
-     * its new picture. A copy that isn't kept yet is fetched first. Blocks on the network. Never throws.
-     */
-    private static void toGallery(Context application, String id, String username, Entry... pictures) {
-        for (Entry entry : pictures) {
-            if (entry == null) continue;
-            try {
-                synchronized (LOCK) {
-                    if (inGallery(id, entry)) continue;
-                }
-                File kept = keptPicture(application, id, entry);
-                String mime = kept == null ? null : PictureFetch.mime(kept);
-                if (mime == null) {
-                    Logger.printDebug(() -> "A changed profile picture has no copy for the gallery: " + entry.value);
-                    continue;
-                }
-                synchronized (LOCK) {
-                    Account account = ACCOUNTS.get(id);
-                    if (account == null || !account.entries.contains(entry) || inGallery(id, entry)) continue;
-                    entry.inGallery = true;
-                    save(application);
-                }
-                gallery.save(application, PostDetails.profilePicture(username),
-                        (writer, progress) -> Downloader.publish(kept, mime, writer, progress));
-            } catch (Throwable failure) {
-                Logger.printDebug(() -> "A changed profile picture wasn't saved to the gallery: " + failure);
-            }
-        }
-    }
-
-    /**
-     * Whether [entry]'s picture already went to the gallery, as itself or as an older entry for the
-     * same picture, one the account had before and went back to. Call it under the lock.
-     */
-    private static boolean inGallery(String id, Entry entry) {
-        if (entry.inGallery) return true;
-        Account account = ACCOUNTS.get(id);
-        if (account == null) return false;
-        for (Entry other : account.entries) {
-            if (other.inGallery && other.field == Field.PICTURE && other.value.equals(entry.value)) return true;
-        }
-        return false;
-    }
-
-    /**
-     * Copies [entry]'s picture, the one the profile shows now, from [full] when Instagram loaded its
-     * full size, else from [url]: the first time it's seen, again on a later visit when that fetch
-     * failed while its address still works, and once a process when the copy kept is narrower than
-     * [fullWidth], as one first seen from a post at the shown size is. Blocks on the network.
-     */
-    private static void keepPicture(Context application, String id, Entry entry, String url, String full, int fullWidth) {
-        File kept = pictureFile(application, id, entry);
-        int have = kept.isFile() ? PictureFetch.width(kept) : 0;
-        if (have > 0) {
-            if (full.isEmpty() || fullWidth <= have || !UPGRADES.add(kept.getName() + "@" + fullWidth)) return;
-            fetchInto(application, id, entry, full, kept, have);
-            return;
-        }
-        if (!full.isEmpty() && fetchInto(application, id, entry, full, kept, 0)) return;
-        if (!url.isEmpty() && !url.equals(full)) fetchInto(application, id, entry, url, kept, 0);
-    }
-
-    /** The kept copies tried at a larger size in this process, by file and width, so each is tried once. */
-    private static final Set<String> UPGRADES = Collections.synchronizedSet(new HashSet<>());
-
-    /**
-     * Fetches [source] and keeps it as [entry]'s copy [kept] when it's a picture wider than [have]
-     * pixels and the entry is still in the list. Answers whether it was kept.
-     */
-    private static boolean fetchInto(Context application, String id, Entry entry, String source, File kept, int have) {
-        File folder = kept.getParentFile();
-        if (folder == null || (!folder.mkdirs() && !folder.isDirectory())) return false;
-        File part = null;
-        try {
-            part = File.createTempFile(kept.getName(), ".part", folder);
-            if (!fetch.fetch(application, source, part) || PictureFetch.width(part) <= have) return false;
-            synchronized (LOCK) {
-                Account account = ACCOUNTS.get(id);
-                if (account == null || !account.entries.contains(entry)) return false;
-                Files.move(part.toPath(), kept.toPath(), StandardCopyOption.REPLACE_EXISTING);
-                capPictures(application, id);
-                return true;
-            }
-        } catch (IOException | RuntimeException failure) {
-            Logger.printDebug(() -> "A profile history picture wasn't kept: " + failure);
-            return false;
-        } finally {
-            if (part != null && part.exists() && !part.delete()) Logger.printDebug(() -> "A profile history work file stayed");
-        }
-    }
-
-    /**
-     * Adds [value] as [account]'s newest [field] unless it's already that, putting the oldest past
-     * {@link #MAX_PER_FIELD} in [dropped]. Answers whether it was added.
-     */
-    private static boolean add(Account account, Field field, String value, String url, long now, List<Entry> dropped) {
+    /** Adds [value] as [account]'s newest [field] unless it's already that. Answers whether it was added. */
+    private static boolean add(Account account, Field field, String value, String url, long now) {
         Entry latest = account.latest(field);
         if (latest != null && latest.value.equals(value)) return false;
         account.entries.add(new Entry(now, field, value, url));
         int kept = 0;
         for (int at = account.entries.size() - 1; at >= 0; at--) {
-            if (account.entries.get(at).field == field && ++kept > MAX_PER_FIELD) dropped.add(account.entries.remove(at));
+            if (account.entries.get(at).field == field && ++kept > MAX_PER_FIELD) account.entries.remove(at);
         }
         return true;
-    }
-
-    /**
-     * Deletes the kept copies of the pictures in [dropped], the entries [account] no longer lists,
-     * unless an entry it still lists is the same picture, which shares the file (#683).
-     */
-    private static void forgetDropped(Context application, Account account, List<Entry> dropped) {
-        for (Entry entry : dropped) {
-            if (entry.field != Field.PICTURE) continue;
-            boolean shared = false;
-            for (Entry still : account.entries) {
-                if (still.field == Field.PICTURE && still.value.equals(entry.value)) shared = true;
-            }
-            File kept = pictureFile(application, account.id, entry);
-            if (!shared && kept.exists() && !kept.delete()) Logger.printDebug(() -> "A profile history picture stayed: " + kept);
-        }
-    }
-
-    /**
-     * Deletes kept copies, the profile seen longest ago first and its oldest picture first, until the
-     * pictures folder is within {@link #pictureCap} (#683). Every entry stays listed, and a profile
-     * opened again has the picture it shows now copied anew. [keep]'s copies stay. Call it under the
-     * lock; it reads the accounts in order without touching that order.
-     */
-    private static void capPictures(Context application, String keep) {
-        File[] files = pictures(application).listFiles();
-        if (files == null) return;
-        long total = 0;
-        for (File file : files) total += file.length();
-        if (total <= pictureCap) return;
-        int deleted = 0;
-        for (Account account : ACCOUNTS.values()) {
-            if (total <= pictureCap) break;
-            if (account.id.equals(keep)) continue;
-            for (Entry entry : account.entries) {
-                if (total <= pictureCap) break;
-                if (entry.field != Field.PICTURE) continue;
-                File kept = pictureFile(application, account.id, entry);
-                long size = kept.length();
-                if (size > 0 && kept.delete()) {
-                    total -= size;
-                    deleted++;
-                }
-            }
-        }
-        int count = deleted;
-        Logger.printDebug(() -> "Profile history: deleted " + count + " pictures to stay within the size cap");
-    }
-
-    /**
-     * Deletes the copies in the pictures folder that no listed entry keeps, which earlier builds left
-     * behind as entries fell past {@link #MAX_PER_FIELD} (#683), and fetch work files older than
-     * {@link #STALE_PART_MS} that a crash left. Holds {@link #LOCK}, so no copy is moved in meanwhile.
-     */
-    private static void sweepPictures(Context application) {
-        File[] files = pictures(application).listFiles();
-        if (files == null || files.length == 0) return;
-        Set<String> keep = new HashSet<>();
-        for (Account account : ACCOUNTS.values()) {
-            for (Entry entry : account.entries) {
-                if (entry.field == Field.PICTURE) keep.add(pictureFile(application, account.id, entry).getName());
-            }
-        }
-        long now = System.currentTimeMillis();
-        int deleted = 0;
-        for (File file : files) {
-            String name = file.getName();
-            boolean orphan = name.endsWith(".jpg") ? !keep.contains(name)
-                    : name.endsWith(".part") && now - file.lastModified() > STALE_PART_MS;
-            if (orphan && file.isFile() && file.delete()) deleted++;
-        }
-        int count = deleted;
-        if (count > 0) Logger.printDebug(() -> "Profile history: deleted " + count + " pictures no entry keeps");
     }
 
     /** The toast for what changed: the old username first, since that's what's no longer shown. */
@@ -653,7 +340,6 @@ public final class ProfileHistory {
             try {
                 File file = file(application);
                 ACCOUNTS.clear();
-                UPGRADES.clear();
                 loadedFrom = file;
                 File work = new File(file.getParentFile(), FILE + ".tmp");
                 if (work.exists() && !work.delete()) return false;
@@ -693,99 +379,33 @@ public final class ProfileHistory {
     public static Bitmap picture(Context context, String id, Entry entry, int size) {
         try {
             Context application = context.getApplicationContext() != null ? context.getApplicationContext() : context;
-            File kept = keptPicture(application, id, entry);
-            return kept == null ? null : PictureFetch.decode(kept, size);
+            File kept = pictureFile(application, id, entry);
+            if (kept.isFile()) {
+                Bitmap bitmap = PictureFetch.decode(kept, size);
+                if (bitmap != null) return bitmap;
+            }
+            if (entry.url.isEmpty()) return null;
+            Bitmap fetched = fetch.fetch(application, entry.url, Math.max(size, PICTURE_PX));
+            if (fetched == null) return null;
+            synchronized (LOCK) {
+                Account account = ACCOUNTS.get(id);
+                if (account != null && account.entries.contains(entry)) keep(kept, fetched);
+            }
+            return fetched;
         } catch (Throwable failure) {
             Logger.printDebug(() -> "A profile history picture wasn't shown: " + failure);
             return null;
         }
     }
 
-    /**
-     * The picture the account with [id] showed the last time its profile was seen, from the copy kept
-     * on this phone, [size] pixels across or a little more, for Online history's rows (D#966). Null
-     * when profile history keeps none. Never fetches. Reads the file: call it on a worker thread.
-     * Never throws.
-     */
-    @Nullable
-    public static Bitmap keptPicture(Context context, String id, int size) {
-        try {
-            Context application = context.getApplicationContext() != null ? context.getApplicationContext() : context;
-            File kept;
-            synchronized (LOCK) {
-                load(application);
-                Account account = ACCOUNTS.get(id);
-                Entry entry = account == null ? null : account.latest(Field.PICTURE);
-                if (entry == null) return null;
-                kept = pictureFile(application, id, entry);
-            }
-            return kept.isFile() && PictureFetch.width(kept) > 0 ? PictureFetch.decode(kept, size) : null;
-        } catch (Throwable failure) {
-            Logger.printDebug(() -> "A kept profile picture wasn't read: " + failure);
-            return null;
+    private static void keep(File file, Bitmap bitmap) throws IOException {
+        File folder = file.getParentFile();
+        if (!folder.mkdirs() && !folder.isDirectory()) return;
+        File work = new File(folder, file.getName() + ".tmp");
+        try (FileOutputStream out = new FileOutputStream(work)) {
+            if (!bitmap.compress(Bitmap.CompressFormat.JPEG, 85, out)) return;
         }
-    }
-
-    /**
-     * The file holding [entry]'s copy, fetched from its address first when there's none yet. Null
-     * when there's none. Blocks on the network.
-     */
-    @Nullable
-    private static File keptPicture(Context application, String id, Entry entry) {
-        File kept = pictureFile(application, id, entry);
-        if (kept.isFile() && PictureFetch.width(kept) > 0) return kept;
-        if (entry.url.isEmpty()) return null;
-        return fetchInto(application, id, entry, entry.url, kept, 0) ? kept : null;
-    }
-
-    /**
-     * Opens [change]'s old picture full screen from the copy kept on this phone, over the screen
-     * [context] belongs to, with a Save that puts that copy in the gallery as it is. Says so when it
-     * can't open. Answers whether it opened. Never throws.
-     */
-    public static boolean viewPicture(Context context, Past change) {
-        try {
-            if (context == null || change.entry.field != Field.PICTURE) return false;
-            Context application = context.getApplicationContext() != null ? context.getApplicationContext() : context;
-            if (ProfilePictureViewer.openKept(context, () -> keptPicture(application, change.id, change.entry), activity -> {
-                // The save says for itself when it fails.
-                savePicture(activity, change);
-                return true;
-            })) {
-                return true;
-            }
-            ProfilePictureViewer.notOpened(context);
-            return false;
-        } catch (Throwable failure) {
-            HookStatus.threw(FAMILY, "view profile history picture", failure);
-            ProfilePictureViewer.notOpened(context);
-            return false;
-        }
-    }
-
-    /**
-     * Saves [change]'s old picture to the gallery from the copy kept on this phone, byte for byte,
-     * the way a profile picture save names and files it. Says Download failed when there's no copy.
-     * Answers whether the save started. Never throws.
-     */
-    public static boolean savePicture(Context context, Past change) {
-        try {
-            if (context == null || change.entry.field != Field.PICTURE) return false;
-            Context application = context.getApplicationContext() != null ? context.getApplicationContext() : context;
-            File kept = pictureFile(application, change.id, change.entry);
-            String mime = kept.isFile() ? PictureFetch.mime(kept) : null;
-            if (mime == null) {
-                ProfilePicture.failed(application);
-                return false;
-            }
-            gallery.save(application, PostDetails.profilePicture(change.username),
-                    (writer, progress) -> Downloader.publish(kept, mime, writer, progress));
-            return true;
-        } catch (Throwable failure) {
-            HookStatus.threw(FAMILY, "save profile history picture", failure);
-            ProfilePicture.failed(context);
-            return false;
-        }
+        Files.move(work.toPath(), file.toPath(), StandardCopyOption.REPLACE_EXISTING);
     }
 
     private static void forgetPictures(Context application, @Nullable Account account) {
@@ -802,7 +422,6 @@ public final class ProfileHistory {
         if (file.equals(loadedFrom)) return;
         loadedFrom = file;
         ACCOUNTS.clear();
-        readCleanly = true;
         try {
             if (!file.isFile()) return;
             JSONArray accounts = new JSONArray(new String(Files.readAllBytes(file.toPath()), StandardCharsets.UTF_8));
@@ -819,9 +438,7 @@ public final class ProfileHistory {
                         Field field = Field.valueOf(entry.optString("field"));
                         String value = entry.optString("value");
                         if (field != Field.BIO && value.isEmpty()) continue;
-                        Entry kept = new Entry(entry.optLong("time"), field, value, entry.optString("url"));
-                        kept.inGallery = entry.optBoolean("gallery");
-                        read.add(kept);
+                        read.add(new Entry(entry.optLong("time"), field, value, entry.optString("url")));
                     } catch (IllegalArgumentException skip) {
                         // An entry that isn't one of ours is left out.
                     }
@@ -829,7 +446,6 @@ public final class ProfileHistory {
                 if (!read.isEmpty()) ACCOUNTS.put(id, new Account(id, read));
             }
         } catch (IOException | JSONException | RuntimeException failure) {
-            readCleanly = false;
             HookStatus.threw(FAMILY, "profile history read", failure);
         }
     }
@@ -844,10 +460,8 @@ public final class ProfileHistory {
                 for (Map.Entry<String, Account> kept : ACCOUNTS.entrySet()) {
                     JSONArray entries = new JSONArray();
                     for (Entry entry : kept.getValue().entries) {
-                        JSONObject row = new JSONObject().put("time", entry.time).put("field", entry.field.name())
-                                .put("value", entry.value).put("url", entry.url);
-                        if (entry.inGallery) row.put("gallery", true);
-                        entries.put(row);
+                        entries.put(new JSONObject().put("time", entry.time).put("field", entry.field.name())
+                                .put("value", entry.value).put("url", entry.url));
                     }
                     accounts.put(new JSONObject().put("id", kept.getKey()).put("entries", entries));
                 }
@@ -869,16 +483,9 @@ public final class ProfileHistory {
         synchronized (LOCK) {
             ACCOUNTS.clear();
             loadedFrom = null;
-            swept = false;
-            pictureCap = MAX_PICTURE_BYTES;
         }
-        synchronized (SETTLING) {
-            SETTLING.clear();
-        }
-        UPGRADES.clear();
         reads = PATCHED;
-        fetch = PictureFetch::fetchInto;
-        gallery = MediaSave::startPicture;
+        fetch = PictureFetch::fetch;
         say = Utils::showToastLong;
     }
 }

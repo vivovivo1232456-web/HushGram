@@ -10,16 +10,13 @@ import static app.hushgram.extension.instagram.settings.HushgramPreferenceFragme
 import static app.hushgram.extension.instagram.settings.HushgramPreferenceFragment.accentHueRow;
 import static app.hushgram.extension.instagram.settings.HushgramPreferenceFragment.appIconRow;
 import static app.hushgram.extension.instagram.settings.HushgramPreferenceFragment.category;
-import static app.hushgram.extension.instagram.settings.HushgramPreferenceFragment.headerFontRow;
 import static app.hushgram.extension.instagram.settings.HushgramPreferenceFragment.headerTextRow;
 import static app.hushgram.extension.instagram.settings.HushgramPreferenceFragment.info;
 import static app.hushgram.extension.instagram.settings.HushgramPreferenceFragment.mark;
 import static app.hushgram.extension.instagram.settings.HushgramPreferenceFragment.onFlip;
-import static app.hushgram.extension.instagram.settings.HushgramPreferenceFragment.textSizeRow;
 import static app.hushgram.extension.instagram.settings.HushgramPreferenceFragment.toggle;
 
 import android.content.Context;
-import android.os.Build;
 import android.preference.PreferenceCategory;
 import android.preference.PreferenceScreen;
 
@@ -39,8 +36,7 @@ final class LayoutCategory {
         if (build.contains(PatchFamily.BOTTOM_SPACE) || build.contains(PatchFamily.PHONE_LAYOUT) || build.contains(PatchFamily.EMOJI_STYLE)
                 || build.contains(PatchFamily.ACCENT_COLOR) || build.contains(PatchFamily.LAUNCH_SCREEN)
                 || build.contains(PatchFamily.HEADER_TEXT) || build.contains(PatchFamily.FONT) || build.contains(PatchFamily.APP_ICON)
-                || build.contains(PatchFamily.SETTINGS_ROWS) || build.contains(PatchFamily.REFRESH_RATE)
-                || build.contains(PatchFamily.FULL_SCREEN_BARS)) {
+                || build.contains(PatchFamily.SETTINGS_ROWS) || build.contains(PatchFamily.REFRESH_RATE)) {
             PreferenceCategory layout = category(screen, L10n.t("Layout"), SettingsIcons.LAYOUT,
                     L10n.t("Change how Instagram looks, from its colors to its emoji."));
             if (build.contains(PatchFamily.BOTTOM_SPACE)) {
@@ -55,17 +51,9 @@ final class LayoutCategory {
                                 + "with the tab bar at the bottom instead of down the side. Restart Instagram to see "
                                 + "the change.")));
             }
-            if (build.contains(PatchFamily.FULL_SCREEN_BARS)) {
-                layout.addPreference(toggle(context, Settings.SEE_THROUGH_STATUS_BAR, L10n.t("See-through status bar"),
-                        L10n.t("Home's posts scroll up behind the clock instead of stopping under a strip. Home's top "
-                                + "bar stays below the clock, and other pages look as they always do.")));
-            }
             // Rows whose key words name no icon get one that says what they change, not the
             // category's grid on every other row.
-            if (build.contains(PatchFamily.FONT)) {
-                layout.addPreference(mark(page.fontRow(context), SettingsIcons.WRITING));
-                layout.addPreference(mark(textSizeRow(context), SettingsIcons.WRITING));
-            }
+            if (build.contains(PatchFamily.FONT)) layout.addPreference(mark(page.fontRow(context), SettingsIcons.WRITING));
             if (build.contains(PatchFamily.EMOJI_STYLE)) {
                 layout.addPreference(toggle(context, Settings.NOTO_EMOJI, L10n.t("Google's emoji everywhere"),
                         L10n.t("Shows every emoji in Google's style instead of your phone's own. Restart Instagram "
@@ -84,21 +72,6 @@ final class LayoutCategory {
                 layout.addPreference(toggle(context, Settings.ACCENT_ICONS, L10n.t("Icons in the accent color"),
                         L10n.t("Instagram's icons on the top bar, the tab bar and under posts take the color you "
                                 + "picked. Text stays as it is. Restart Instagram to see the change.")));
-                layout.addPreference(toggle(context, Settings.ACCENT_TEXT, L10n.t("Text in the accent color"),
-                        L10n.t("Names, captions and other main text take the same color as the icons. Gray text "
-                                + "stays gray. Restart Instagram to see the change.")));
-                layout.addPreference(toggle(context, Settings.ACCENT_SUBTEXT, L10n.t("Gray text in the accent color"),
-                        L10n.t("Gray text, like times and labels, takes a softer shade of the same color. Restart "
-                                + "Instagram to see the change.")));
-                layout.addPreference(toggle(context, Settings.ACCENT_REELS, L10n.t("Reel buttons in the accent color"),
-                        L10n.t("The buttons beside a reel and their counts take the color you picked instead of "
-                                + "white. Restart Instagram to see the change.")));
-                layout.addPreference(toggle(context, Settings.ACCENT_REEL_TEXT, L10n.t("Reel names and captions in the accent color"),
-                        L10n.t("The author's name and the caption on a reel take the color you picked instead of "
-                                + "white. Pick Custom above for any color. Restart Instagram to see the change.")));
-                layout.addPreference(toggle(context, Settings.ACCENT_PILLS, L10n.t("Filters in the accent color"),
-                        L10n.t("The filters along the top of Saved and under a search take the color you picked, and "
-                                + "the one you're on is filled with it. Restart Instagram to see the change.")));
                 layout.addPreference(toggle(context, Settings.ACCENT_RINGS, L10n.t("Story rings in the accent color"),
                         L10n.t("Story rings take the color you picked instead of Instagram's gradient. A few other "
                                 + "gradients share those colors and change with them. Restart Instagram to see the change.")));
@@ -136,32 +109,12 @@ final class LayoutCategory {
                 layout.addPreference(mark(headerTextRow(context), SettingsIcons.WRITING));
                 layout.addPreference(mark(page.headerPictureRow(context), SettingsIcons.STORIES));
                 layout.addPreference(mark(page.removeHeaderPictureRow(context), SettingsIcons.DELETE));
-                layout.addPreference(mark(headerFontRow(context, build.contains(PatchFamily.FONT)), SettingsIcons.WRITING));
-                layout.addPreference(toggle(context, Settings.HEADER_TEXT_CENTER, L10n.t("Center the header text"),
-                        L10n.t("Puts your words or picture in the middle of the top of Home instead of where "
-                                + "Instagram puts its logo.")));
             }
             if (build.contains(PatchFamily.REFRESH_RATE)) {
                 layout.addPreference(mark(onFlip(toggle(context, Settings.HIGHEST_REFRESH_RATE, L10n.t("Use the highest refresh rate"),
                         L10n.t("Asks Android to run Instagram at your screen's fastest refresh rate, at the same "
                                 + "resolution. Some phones keep their own limit for apps, and battery saver can "
                                 + "still lower it.")), RefreshRate::switchChanged), SettingsIcons.PHONE));
-                // Only Android 15 and up let a view ask for a frame rate.
-                if (Build.VERSION.SDK_INT >= 35) {
-                    layout.addPreference(mark(toggle(context, Settings.MATCH_VIDEO_FRAME_RATE, L10n.t("Match the video's frame rate"),
-                            L10n.t("While a video plays, tells Android its frame rate and asks for a refresh rate that "
-                                    + "frame rate divides into, like 60 Hz for a 30 fps reel. With Use the highest refresh "
-                                    + "rate on, it asks for the fastest one that fits.")), SettingsIcons.PHONE));
-                }
-                // Instagram plays video on a SurfaceView only from Android 11 on.
-                if (Build.VERSION.SDK_INT >= 30) {
-                    layout.addPreference(mark(toggle(context, Settings.SMOOTH_VIDEO_PLAYBACK, L10n.t("Smoother video playback"),
-                            L10n.t("Plays reels and feed videos on a layer the screen times itself, so fewer frames are "
-                                    + "dropped or shown twice. HDR videos may look brighter. Switches that change how the "
-                                    + "video looks, like glass, blur, ambient light, Rounded corners on posts and Turn off "
-                                    + "HDR brightness boosts, need the usual view, so while one is on, videos stay on it.")),
-                            SettingsIcons.PHONE));
-                }
             }
             if (build.contains(PatchFamily.APP_ICON)) {
                 layout.addPreference(mark(appIconRow(context), SettingsIcons.PHONE));

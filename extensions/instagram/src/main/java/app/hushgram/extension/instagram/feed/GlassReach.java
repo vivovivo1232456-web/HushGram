@@ -4,7 +4,6 @@
  */
 package app.hushgram.extension.instagram.feed;
 
-import android.os.Build;
 import android.view.View;
 import android.view.ViewGroup;
 import android.view.ViewParent;
@@ -13,13 +12,8 @@ import android.view.WindowInsets;
 import androidx.annotation.Nullable;
 
 import java.util.HashMap;
-import java.util.HashSet;
 import java.util.Map;
-import java.util.Set;
-import java.util.WeakHashMap;
 import java.util.function.ToIntFunction;
-
-import app.hushgram.extension.instagram.misc.HomeTopReport;
 
 /**
  * Takes the See-through top bar behind the status bar (#462). Instagram lays Home out one of two ways.
@@ -40,8 +34,6 @@ import app.hushgram.extension.instagram.misc.HomeTopReport;
 final class GlassReach {
     /** How many parents up from the header's the one at the window's top is looked for. */
     private static final int DEPTH = 16;
-    /** Who the [HOME TOP] report says moved Home's feed. */
-    static final String WHO = "See-through top bar";
     /** How deep into a feed view Home's list is looked for: through a tab pager, its page and the page's wrappers. */
     private static final int LIST_DEPTH = 8;
     /** Home's list, by the name it keeps in Instagram. */
@@ -50,15 +42,8 @@ final class GlassReach {
     /** The status bar's height over [view]'s window. Swapped in tests. */
     static ToIntFunction<View> insets = GlassReach::statusBar;
 
-    /**
-     * Every parent a reach told not to clip, Home's or a chat's, with how many reaches hold it and whether it
-     * clipped its children and its padding before the first. Both reaches share parents near the window's
-     * top, so the one letting go first mustn't clip them again under the other.
-     */
-    private static final Map<ViewGroup, int[]> HELD = new WeakHashMap<>();
-
-    /** The parents this reach told not to clip. */
-    private final Set<ViewGroup> unclipped = new HashSet<>();
+    /** The parents told not to clip, with whether they clipped their children and their padding. */
+    private final Map<ViewGroup, boolean[]> unclipped = new HashMap<>();
     /** The feed views pulled up, with their own top margin. */
     private final Map<View, Integer> pulled = new HashMap<>();
     /** The lists padded, with their own top padding and whether they clipped to it. */
@@ -74,18 +59,7 @@ final class GlassReach {
 
     static int statusBar(View view) {
         WindowInsets insets = view.getRootWindowInsets();
-        return insets == null ? 0 : statusBarTop(insets);
-    }
-
-    /**
-     * The status bar's own height in [insets]. Instagram lays a header out just below the status bar, while the
-     * system window top it gets from Android 15 on counts a camera cutout too, and a cutout reaching lower than
-     * the status bar made that top deeper than any header ever sat: a chat's messages never ran on under its
-     * glass top bar there, which showed solid (#900).
-     */
-    static int statusBarTop(WindowInsets insets) {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) return insets.getInsets(WindowInsets.Type.statusBars()).top;
-        return insets.getSystemWindowInsetTop();
+        return insets == null ? 0 : insets.getSystemWindowInsetTop();
     }
 
     /**
@@ -99,7 +73,7 @@ final class GlassReach {
         if (gap > 0) {
             if (holds(header, source)) {
                 // A parent can get its clip back, from Instagram or a layout it sets again.
-                for (ViewGroup group : unclipped) {
+                for (ViewGroup group : unclipped.keySet()) {
                     if (group.getClipChildren()) group.setClipChildren(false);
                 }
                 return gap;
@@ -139,8 +113,6 @@ final class GlassReach {
             pulled.put(feed, params.topMargin);
             params.topMargin -= status;
             feed.setLayoutParams(params);
-            HomeTopReport.note(WHO, feed, "pulled up by " + status + ", top margin " + (params.topMargin + status)
-                    + " to " + params.topMargin);
             pad(list, status);
             hold(top, source, status);
             home = list;
@@ -175,7 +147,6 @@ final class GlassReach {
             view.getLocationInWindow(at);
             if (at[1] <= 0) {
                 home = list;
-                HomeTopReport.note(WHO, list, "runs behind the clock already, header at " + headerTop + ", nothing moved");
                 return view;
             }
         }
@@ -275,35 +246,15 @@ final class GlassReach {
     }
 
     private void unclip(ViewGroup group) {
-        if (unclipped.add(group)) stopClipping(group);
-    }
-
-    /** Tells [group] not to clip its children, nor its padding when it has some, for one more reach. */
-    static void stopClipping(ViewGroup group) {
-        int[] held = HELD.get(group);
-        if (held == null) {
-            HELD.put(group, new int[] {1, group.getClipChildren() ? 1 : 0, group.getClipToPadding() ? 1 : 0});
-        } else {
-            held[0]++;
-        }
+        if (unclipped.containsKey(group)) return;
+        unclipped.put(group, new boolean[] {group.getClipChildren(), group.getClipToPadding()});
         group.setClipChildren(false);
         if (group.getPaddingTop() > 0) group.setClipToPadding(false);
-    }
-
-    /** One reach lets go of [group], which clips as it did once no reach holds it. */
-    static void clipAgain(ViewGroup group) {
-        int[] held = HELD.get(group);
-        if (held == null || --held[0] > 0) return;
-        HELD.remove(group);
-        group.setClipChildren(held[1] == 1);
-        group.setClipToPadding(held[2] == 1);
     }
 
     private void pad(View list, int status) {
         boolean clips = !(list instanceof ViewGroup) || ((ViewGroup) list).getClipToPadding();
         padded.put(list, new Object[] {list.getPaddingTop(), clips});
-        HomeTopReport.note(WHO, list, "padded by " + status + ", top padding " + list.getPaddingTop() + " to "
-                + (list.getPaddingTop() + status));
         list.setPadding(list.getPaddingLeft(), list.getPaddingTop() + status, list.getPaddingRight(), list.getPaddingBottom());
         if (list instanceof ViewGroup) ((ViewGroup) list).setClipToPadding(false);
     }
@@ -345,16 +296,16 @@ final class GlassReach {
             ViewGroup.MarginLayoutParams params = (ViewGroup.MarginLayoutParams) feed.getLayoutParams();
             params.topMargin = entry.getValue();
             feed.setLayoutParams(params);
-            HomeTopReport.note(WHO, feed, "put back, top margin " + params.topMargin);
         }
         for (Map.Entry<View, Object[]> entry : padded.entrySet()) {
             View list = entry.getKey();
             list.setPadding(list.getPaddingLeft(), (Integer) entry.getValue()[0], list.getPaddingRight(), list.getPaddingBottom());
             if (list instanceof ViewGroup) ((ViewGroup) list).setClipToPadding((Boolean) entry.getValue()[1]);
-            HomeTopReport.note(WHO, list, "put back, top padding " + list.getPaddingTop());
         }
-        if (home != null && !padded.containsKey(home)) HomeTopReport.note(WHO, home, "let go, nothing to put back");
-        for (ViewGroup group : unclipped) clipAgain(group);
+        for (Map.Entry<ViewGroup, boolean[]> entry : unclipped.entrySet()) {
+            entry.getKey().setClipChildren(entry.getValue()[0]);
+            entry.getKey().setClipToPadding(entry.getValue()[1]);
+        }
         pulled.clear();
         padded.clear();
         unclipped.clear();
@@ -362,12 +313,6 @@ final class GlassReach {
         home = null;
         panel = null;
         gap = 0;
-    }
-
-    /** Home's list while the glass reaches up over it, null otherwise. */
-    @Nullable
-    View home() {
-        return home;
     }
 
     /** Whether the glass reaches up by moving Home's feed, not over Instagram's own, for the debug log. */

@@ -127,7 +127,6 @@ class FeedDoubleTapHookTest {
         assertEquals("every build of the version", Fixtures.BUILDS, bundles.size)
         for (apk in bundles) {
             val name = if (apk.extension == "apk") apk.parentFile.name else apk.name
-            val media = FixtureDex.models(apk).media
             val keeping = mutableMapOf<String, List<String>>()
             FixtureDex.forEach(apk) { dex ->
                 for (c in dex.classes) {

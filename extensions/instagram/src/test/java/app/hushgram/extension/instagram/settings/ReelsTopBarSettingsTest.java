@@ -46,7 +46,7 @@ public class ReelsTopBarSettingsTest {
         BaseSettings.PAUSED.save(false);
         PauseForTests.resume();
         BaseSettings.SAFE_MODE.save(false);
-        HushgramPreferenceFragment.riskNoticeOffForTests = true;
+        Settings.SIGN_IN_NOTICE_HIDDEN.save(true);
     }
     @After public void close() throws Exception {
         if (controller != null) controller.close();
@@ -60,7 +60,7 @@ public class ReelsTopBarSettingsTest {
         Settings.SHOW_REELS_FRIENDS_TAB.resetToDefault();
         BaseSettings.PAUSED.save(false);
         PauseForTests.resume();
-        HushgramPreferenceFragment.riskNoticeOffForTests = false;
+        Settings.SIGN_IN_NOTICE_HIDDEN.resetToDefault();
     }
     private void open(EnumSet<PatchFamily> build) throws Exception {
         PatchFamily.inBuildForTests = build;
@@ -84,19 +84,6 @@ public class ReelsTopBarSettingsTest {
         assertFalse(Settings.HIDE_REELS_TOP_BAR.get());
         assertTrue(ConfigurationBackup.eligible().containsKey(Settings.HIDE_REELS_TOP_BAR.key));
     }
-    /** #680: the switch for every other viewer's bar, the one with Explore's back arrow, starts off. */
-    @Test public void theOtherReelsBarSwitchIsThereAndStartsOff() throws Exception {
-        open(EnumSet.of(PatchFamily.REEL_DECLUTTER));
-        Preference row = page.getPreferenceScreen().findPreference(Settings.HIDE_OTHER_REELS_TOP_BAR.key);
-        assertNotNull(row);
-        assertEquals("Hide the top bar on other reels", row.getTitle().toString());
-        assertTrue(row.getSummary().toString(), row.getSummary().toString().contains("from Explore"));
-        assertEquals(Boolean.FALSE, Settings.HIDE_OTHER_REELS_TOP_BAR.defaultValue);
-        assertFalse("checked each search, no restart", Settings.HIDE_OTHER_REELS_TOP_BAR.rebootApp);
-        assertFalse(Settings.HIDE_OTHER_REELS_TOP_BAR.get());
-        assertTrue(ConfigurationBackup.eligible().containsKey(Settings.HIDE_OTHER_REELS_TOP_BAR.key));
-        assertTrue(PatchFamily.REEL_DECLUTTER.switches.contains(Settings.HIDE_OTHER_REELS_TOP_BAR));
-    }
     private static int indexIn(PreferenceGroup group, Preference wanted) {
         for (int i = 0; i < group.getPreferenceCount(); i++) if (group.getPreference(i) == wanted) return i;
         return -1;
@@ -113,7 +100,6 @@ public class ReelsTopBarSettingsTest {
     @Test public void withoutCleanUpReelsThereIsNoSwitch() throws Exception {
         open(EnumSet.noneOf(PatchFamily.class));
         assertNull(page.getPreferenceScreen().findPreference(Settings.HIDE_REELS_TOP_BAR.key));
-        assertNull(page.getPreferenceScreen().findPreference(Settings.HIDE_OTHER_REELS_TOP_BAR.key));
         assertNull(page.getPreferenceScreen().findPreference(Settings.HIDE_REELS_CREATE_BUTTON.key));
         assertNull(page.getPreferenceScreen().findPreference(Settings.HIDE_SAVED_REELS_CREATE_BUTTON.key));
         assertNull(page.getPreferenceScreen().findPreference(Settings.HIDE_REELS_YOUR_ALGORITHM.key));
@@ -139,9 +125,7 @@ public class ReelsTopBarSettingsTest {
                 + "up the gap. The Reels tab and other reels keep theirs.", saved.getSummary().toString());
         assertEquals("Hide Your algorithm on reels", algorithm.getTitle().toString());
         PreferenceGroup reels = (PreferenceGroup) bar.getParent();
-        Preference other = page.getPreferenceScreen().findPreference(Settings.HIDE_OTHER_REELS_TOP_BAR.key);
-        assertEquals("the other reels' bar switch sits right under the Reels tab's", indexIn(reels, bar) + 1, indexIn(reels, other));
-        assertEquals(indexIn(reels, other) + 1, indexIn(reels, create));
+        assertEquals(indexIn(reels, bar) + 1, indexIn(reels, create));
         assertEquals(indexIn(reels, create) + 1, indexIn(reels, saved));
         assertEquals(indexIn(reels, saved) + 1, indexIn(reels, algorithm));
         assertEquals(Boolean.FALSE, Settings.HIDE_SAVED_REELS_CREATE_BUTTON.defaultValue);
@@ -205,26 +189,5 @@ public class ReelsTopBarSettingsTest {
         assertTrue(PatchFamily.REEL_DECLUTTER.switches.contains(Settings.PICK_FRIENDS_TAB));
         assertTrue(ConfigurationBackup.eligible().containsKey(Settings.PICK_FRIENDS_TAB.key));
         assertTrue(ConfigurationBackup.eligible().containsKey(Settings.FRIENDS_TAB_PICKS.key));
-    }
-
-    /** Start Reels on Following (#1055) follows the Friends tab rows, off, takes a restart, is marked and goes with the patch. */
-    @Test public void startOnFollowingFollowsTheFriendsRowsAndStartsOff() throws Exception {
-        open(EnumSet.of(PatchFamily.REEL_DECLUTTER));
-        Preference pick = page.getPreferenceScreen().findPreference(Settings.PICK_FRIENDS_TAB.key);
-        Preference start = page.getPreferenceScreen().findPreference(Settings.REELS_START_ON_FOLLOWING.key);
-        assertNotNull(start);
-        assertEquals("Start Reels on Following", start.getTitle().toString());
-        assertTrue(start.getSummary().toString(), start.getSummary().toString().contains("Pick Following there once first"));
-        PreferenceGroup reels = (PreferenceGroup) pick.getParent();
-        assertEquals(indexIn(reels, pick) + 1, indexIn(reels, start));
-        assertEquals(Boolean.FALSE, Settings.REELS_START_ON_FOLLOWING.defaultValue);
-        assertTrue("decided as the tab is built", Settings.REELS_START_ON_FOLLOWING.rebootApp);
-        assertTrue(PatchFamily.REEL_DECLUTTER.switches.contains(Settings.REELS_START_ON_FOLLOWING));
-        assertTrue(ConfigurationBackup.eligible().containsKey(Settings.REELS_START_ON_FOLLOWING.key));
-        assertTrue("its answer is a server test's", MetaSees.KEYS.contains(Settings.REELS_START_ON_FOLLOWING.key));
-        controller.close();
-        controller = null;
-        open(EnumSet.noneOf(PatchFamily.class));
-        assertNull(page.getPreferenceScreen().findPreference(Settings.REELS_START_ON_FOLLOWING.key));
     }
 }

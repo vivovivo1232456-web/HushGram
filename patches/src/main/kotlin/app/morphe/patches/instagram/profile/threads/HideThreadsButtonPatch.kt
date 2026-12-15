@@ -20,13 +20,11 @@ import app.morphe.patches.instagram.misc.extension.classesLoadingString
 import app.morphe.patches.instagram.misc.extension.enableStatus
 import app.morphe.patches.instagram.misc.extension.instagramExtensionPatch
 import app.morphe.patches.instagram.misc.extension.loadsString
-import app.morphe.patches.instagram.misc.extension.localRegisterCount
 import app.morphe.patches.instagram.misc.extension.requireStatusMethod
 import app.morphe.patches.instagram.misc.settings.settingsPatch
 import app.morphe.patches.shared.compat.AppCompatibilities
 import app.morphe.util.ControlFlow
 import app.morphe.util.addInstructionsAtControlFlowLabel
-import app.morphe.util.readOnly
 import com.android.tools.smali.dexlib2.AccessFlags
 import com.android.tools.smali.dexlib2.Opcode
 import com.android.tools.smali.dexlib2.iface.Method
@@ -61,10 +59,10 @@ internal const val HIDE_CREATE = "$THREADS_BUTTON->hideCreateInBar()Z"
 internal const val USER_DETAIL = "Lcom/instagram/profile/fragment/UserDetailFragment;"
 
 /**
- * Instagram 459's id/profile_header_create_button, the same in all three of its builds (0x7f0b3097 on 458, 0x7f0b3076
- * on 457, 0x7f0b3092 on 456, 0x7f0b308b on 455, 0x7f0b3054 on 454), the view id of the plus on your own profile (aapt2).
+ * Instagram 454's id/profile_header_create_button (0x7f0b3077 on 453), the view id of the plus on your own profile,
+ * the same in all ten 454 builds (aapt2).
  */
-internal const val CREATE_BUTTON_ID = 0x7f0b308f
+internal const val CREATE_BUTTON_ID = 0x7f0b3054
 
 /** The events only the Threads chip under a profile's bio logs, loaded by its constructor. */
 internal const val BANNER_TAP = "tap_threads_banner"
@@ -111,16 +109,14 @@ private const val ITERATOR = "Ljava/util/List;->iterator()Ljava/util/Iterator;"
  * the profile screen's action bar instead, so the action bar asks the extension before adding it.
  * And the methods building the row of action buttons under the bio, as text, as icons and as the
  * arrow at its end, hand each button and its model to the extension, which hides Share profile's
- * (#253), Subscribe's and the arrow's (#248), and lets the others take their space. The grid's
- * empty-state controller's answer to whether it shows "Create your first post" goes through the
- * extension too, which says no on your own profile (#762).
+ * (#253), Subscribe's and the arrow's (#248), and lets the others take their space.
  */
 @Suppress("unused")
 val hideThreadsButtonPatch = bytecodePatch(
     name = "Hide the Threads button",
-    description = "Takes the Threads button off the top of profiles, with switches for the Create button, Share " +
-        "profile and the empty profile prompt on your own, and Subscribe and the arrow after the buttons on creators' " +
-        "profiles. The menu and the other buttons stay. Each starts off. Turn them on in HushGram settings > Profiles.",
+    description = "Takes the Threads button off the top of profiles, with switches for the Create button and Share " +
+        "profile on your own, and Subscribe and the arrow after the buttons on creators' profiles. The menu and " +
+        "the other buttons stay. Each starts off. Turn them on in HushGram settings > Profiles.",
     default = true,
 ) {
     category("Profiles")
@@ -133,12 +129,10 @@ val hideThreadsButtonPatch = bytecodePatch(
         val banner = findThreadsBanner()
         val create = findCreateInBar()
         val share = findShareButton()
-        val prompt = findEmptyProfilePrompt()
         hideThreadsButton(button)
         hideThreadsBanner(banner)
         hideCreateInBar(create)
         hideShareButton(share)
-        hideEmptyProfilePrompt(prompt)
         enableStatus("threadsButton")
     }
 }
@@ -268,11 +262,9 @@ internal class ThreadsBannerSite(val type: String, val name: String, val paramet
  * Finds the one place a profile's header adds its Threads chip, failing before anything changes
  * when any of it isn't there exactly once. Instagram 451 moved the Threads link from the top bar to
  * a chip in the header's row of banners, under the bio. The chip is the class whose constructor
- * loads both [BANNER_TAP] and [BANNER_IMPRESSION], and it's added to the row's list by one method
- * taking the session first and the list last, which creates the chip and adds it. Up to 457 that
- * method was static with the row's builder as one of its four parameters; 458 made it a private
- * method of the builder taking the other three (`0CjA.A0C(UserSession, 0Cjb, List)` on 386421780).
- * Both the View and the Compose headers build from that list.
+ * loads both [BANNER_TAP] and [BANNER_IMPRESSION], and it's added to the row's list by one static
+ * method taking the session first and the list last, which creates the chip and adds it. Both the
+ * View and the Compose headers build from that list.
  */
 internal fun BytecodePatchContext.findThreadsBanner(): ThreadsBannerSite {
     val banners = classesLoadingString(BANNER_TAP).filter { candidate ->
@@ -284,14 +276,14 @@ internal fun BytecodePatchContext.findThreadsBanner(): ThreadsBannerSite {
         val takes = method.parameters()
         val code = method.code()
         val created = code.indexOfFirst { it.opcode == Opcode.NEW_INSTANCE && (it.reference() as? TypeReference)?.type == banner }
-        method.returnType == "V" && takes.size == (if (AccessFlags.STATIC.isSet(method.accessFlags)) 4 else 3) &&
+        AccessFlags.STATIC.isSet(method.accessFlags) && method.returnType == "V" && takes.size == 4 &&
             takes.first() == USER_SESSION && takes.last() == LIST &&
             created >= 0 && code.drop(created).any { it.call()?.toString() == ADD }
     }
     val (owner, adder) = adders.singleOrNull()
         ?: refuse("expected one method adding the Threads chip $banner to a profile's banners, found ${adders.size}")
-    if (adder.implementation == null) refuse("${owner.type}->${adder.name} has no code")
-    if (adder.localRegisterCount() < 1) refuse("${owner.type}->${adder.name} has no local for the hook")
+    val registers = adder.implementation?.registerCount ?: refuse("${owner.type}->${adder.name} has no code")
+    if (registers - adder.parameters().size < 1) refuse("${owner.type}->${adder.name} has no local for the hook")
     return ThreadsBannerSite(owner.type, adder.name, adder.parameters(), banner)
 }
 
@@ -612,7 +604,7 @@ private fun Method.publicStatic() = AccessFlags.PUBLIC.isSet(accessFlags) && Acc
 
 private fun Method.signature() = "$definingClass->$name(${parameters().joinToString("")})$returnType"
 
-private fun Method.code(): List<Instruction> = readOnly().implementation?.instructions?.toList().orEmpty()
+private fun Method.code(): List<Instruction> = implementation?.instructions?.toList().orEmpty()
 
 private fun Method.parameters(): List<String> = parameterTypes.map { it.toString() }
 

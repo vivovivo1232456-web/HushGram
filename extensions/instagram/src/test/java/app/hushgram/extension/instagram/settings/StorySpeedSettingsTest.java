@@ -46,7 +46,7 @@ public class StorySpeedSettingsTest {
         BaseSettings.PAUSED.save(false);
         PauseForTests.resume();
         BaseSettings.SAFE_MODE.save(false);
-        HushgramPreferenceFragment.riskNoticeOffForTests = true;
+        Settings.SIGN_IN_NOTICE_HIDDEN.save(true);
     }
     @After public void close() throws Exception {
         if (controller != null) controller.close();
@@ -56,7 +56,7 @@ public class StorySpeedSettingsTest {
         Settings.STORY_SPEED_IN_MENU.resetToDefault();
         BaseSettings.PAUSED.save(false);
         PauseForTests.resume();
-        HushgramPreferenceFragment.riskNoticeOffForTests = false;
+        Settings.SIGN_IN_NOTICE_HIDDEN.resetToDefault();
     }
     private void open(EnumSet<PatchFamily> build) throws Exception {
         PatchFamily.inBuildForTests = build;
@@ -80,15 +80,10 @@ public class StorySpeedSettingsTest {
         String[] keys = new String[stories.getPreferenceCount()];
         for (int i = 0; i < keys.length; i++) keys[i] = stories.getPreference(i).getKey();
         int at = Arrays.asList(keys).indexOf(Settings.STORY_SPEED_BUTTON.key);
-        assertEquals("Scrub through stories (#1000)", Settings.STORY_SCRUBBER.key, keys[at - 1]);
-        assertEquals(Arrays.toString(keys), Settings.STORY_SEEK_TIME_LEFT.key, keys[at - 2]);
-        assertEquals(Arrays.toString(keys), Settings.STORY_SEEK_TIME.key, keys[at - 3]);
-        assertEquals(Arrays.toString(keys), Settings.STORY_SEEK_BAR_POSITION.key, keys[at - 4]);
-        assertEquals(Arrays.toString(keys), Settings.STORY_SEEK_BAR_LOOK.key, keys[at - 5]);
-        assertEquals(Arrays.toString(keys), Settings.STORY_SEEK_BAR.key, keys[at - 6]);
-        assertEquals(Arrays.toString(keys), Settings.HOLD_STORY_FAST.key, keys[at + 1]);
-        assertEquals(Arrays.toString(keys), Settings.HOLD_STORY_FAST_SIDES.key, keys[at + 2]);
-        assertEquals(Arrays.toString(keys), Settings.BLOCK_STORY_AUTO_ADVANCE.key, keys[at + 3]);
+        assertEquals(Arrays.toString(keys), Settings.STORY_SEEK_BAR_POSITION.key, keys[at - 1]);
+        assertEquals(Arrays.toString(keys), Settings.STORY_SEEK_BAR_LOOK.key, keys[at - 2]);
+        assertEquals(Arrays.toString(keys), Settings.STORY_SEEK_BAR.key, keys[at - 3]);
+        assertEquals(Arrays.toString(keys), Settings.BLOCK_STORY_AUTO_ADVANCE.key, keys[at + 1]);
 
         ((SwitchPreference) row).setChecked(true);
         assertTrue(Settings.STORY_SPEED_BUTTON.get());
@@ -117,8 +112,8 @@ public class StorySpeedSettingsTest {
         assertNotNull(row);
         assertEquals("Speed in the story menu", row.getTitle().toString());
         assertEquals("Adds Playback speed to the menu a video story's three dots open, with the same 1x, 1.5x "
-                + "and 2x. Later video stories keep the speed you pick until you change it or restart Instagram.",
-                row.getSummary().toString());
+                + "and 2x, and keeps the speed button off the story. Later video stories keep the speed you pick "
+                + "until you change it or restart Instagram.", row.getSummary().toString());
         assertEquals("Stories", ((PreferenceGroup) row.getParent()).getTitle().toString());
         assertFalse(((SwitchPreference) row).isChecked());
         assertEquals(Boolean.FALSE, Settings.STORY_SPEED_IN_MENU.defaultValue);
@@ -127,9 +122,7 @@ public class StorySpeedSettingsTest {
         for (int i = 0; i < keys.length; i++) keys[i] = stories.getPreference(i).getKey();
         int at = Arrays.asList(keys).indexOf(Settings.STORY_SPEED_IN_MENU.key);
         assertEquals(Arrays.toString(keys), Settings.STORY_SPEED_BUTTON.key, keys[at - 1]);
-        assertEquals(Arrays.toString(keys), Settings.HOLD_STORY_FAST.key, keys[at + 1]);
-        assertEquals(Arrays.toString(keys), Settings.HOLD_STORY_FAST_SIDES.key, keys[at + 2]);
-        assertEquals(Arrays.toString(keys), Settings.BLOCK_STORY_AUTO_ADVANCE.key, keys[at + 3]);
+        assertEquals(Arrays.toString(keys), Settings.BLOCK_STORY_AUTO_ADVANCE.key, keys[at + 1]);
 
         ((SwitchPreference) row).setChecked(true);
         assertTrue(Settings.STORY_SPEED_IN_MENU.get());

@@ -453,39 +453,20 @@ public class StorySpeedTest {
     }
 
     @Test
-    public void withTheMenuOnTheButtonStillShowsAndBothShareTheSpeed() {
-        // #976: both switches on, the button stayed off the story while the menu row worked.
-        Locale.setDefault(Locale.US);
+    public void inTheMenuTheButtonComesOffTheStory() {
         on();
-        HeldList list = menuOn();
         Page page = new Page();
         StorySpeed.playing(viewer, new Object(), page);
-        StorySpeed.SpeedButton button = page.button();
-        assertNotNull("Speed button on stories puts its button by the three dots", button);
-        assertEquals(View.VISIBLE, button.getVisibility());
-        assertTrue(StorySpeed.offersRow());
+        assertEquals(View.VISIBLE, page.button().getVisibility());
 
-        button.performClick();
-        assertEquals("1.5x", button.getText().toString());
-        assertEquals(Arrays.asList(1.5f), set);
-
-        assertTrue(StorySpeed.fromMenu());
-        assertEquals("the menu's list opens on the button's speed", 1.5f, list.checked, 0f);
-        list.chosen.chose(2f);
-        list.closed.run();
+        menuOn();
+        StorySpeed.playing(viewer, new Object(), page);
+        assertEquals(View.GONE, page.button().getVisibility());
         Page next = new Page();
         StorySpeed.playing(viewer, new Object(), next);
-        assertEquals(View.VISIBLE, next.button().getVisibility());
-        assertEquals("the next story's button shows the menu's pick", "2x", next.button().getText().toString());
-    }
-
-    @Test
-    public void theMenuAloneStillPutsNoButtonOnTheStory() {
-        menuOn();
-        Page page = new Page();
-        StorySpeed.playing(viewer, new Object(), page);
-        assertNull(page.button());
-        assertTrue(StorySpeed.offersRow());
+        assertNull("no button goes on another story", next.button());
+        page.button().performClick();
+        assertTrue("a hidden button sets nothing", set.isEmpty());
     }
 
     @Test

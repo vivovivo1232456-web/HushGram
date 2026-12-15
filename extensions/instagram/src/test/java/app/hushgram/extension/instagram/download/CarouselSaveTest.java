@@ -72,9 +72,7 @@ import java.util.Calendar;
 import java.util.Collections;
 import java.util.GregorianCalendar;
 import java.util.HashSet;
-import java.util.IdentityHashMap;
 import java.util.List;
-import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CountDownLatch;
@@ -147,7 +145,6 @@ public class CarouselSaveTest {
         MediaBridge.story = null;
         MediaBridge.cover = null;
         MediaBridge.frames = null;
-        MediaBridge.captions.clear();
         CoverFrame.firstFrameForTests = null;
         Settings.DOWNLOAD_FEED_COVER.resetToDefault();
         Settings.DOWNLOAD_CHOOSE_PAGES.resetToDefault();
@@ -155,7 +152,6 @@ public class CarouselSaveTest {
         DownloadHistory.accounts = accounts;
         Settings.SAVE_NAME_BY_POST.resetToDefault();
         Settings.SAVE_PHOTO_METADATA.resetToDefault();
-        Settings.SAVE_POST_DATE.resetToDefault();
         Settings.FILENAME_TEMPLATE.resetToDefault();
         MetadataExif.files.clear();
         MetadataExif.failures.clear();
@@ -206,45 +202,6 @@ public class CarouselSaveTest {
         assertEquals("ybyPRoQWzX", handed.get(1).shortcode);
         assertNull(handed.get(2).shortcode);
         assertNull(handed.get(3).shortcode);
-        for (ContentValues row : gallery.rows.values()) {
-            assertEquals(Integer.valueOf(0), row.getAsInteger(MediaStore.MediaColumns.IS_PENDING));
-        }
-        assertClean();
-    }
-
-    /**
-     * #961: a single post's caption, and a carousel's own caption for each of its pages (a page
-     * has none), reach the file name through the feed's Download and Save all.
-     */
-    @Test public void captionTemplatesNameSinglePostsAndEveryCarouselPageFromThePostsCaption() throws Exception {
-        Settings.FILENAME_TEMPLATE.save("{shortcode} {caption_no_hashtags}");
-        List<PostDetails> handed = Collections.synchronizedList(new ArrayList<>());
-        MediaSave.detailsForTests = handed::add;
-        MediaSave.Item photo = page(false, "/post.jpg", "3549837394260045367");
-        MediaSave.Item video = page(true, "/post.mp4", "908540701891980503");
-        MediaBridge.captions.put(photo, "Pier at dusk\n#travel");
-        assertTrue(VideoDownload.save(photo, null, null));
-        waitForSaves();
-        assertTrue(VideoDownload.save(video, null, null));
-        waitForSaves();
-
-        MediaBridge.postId = "409960495_123";
-        MediaBridge.post = Arrays.asList(page(false, "/first.jpg", "101"), page(true, "/second.mp4", "102"));
-        MediaBridge.captions.put(MediaBridge.post, "Two pages #travel");
-        VideoDownload.saveAll(MediaBridge.post, null);
-        waitForSaves();
-
-        assertEquals("DFDjk1fRK43 Pier at dusk.jpg", gallery.rows.get(1L).getAsString(MediaStore.MediaColumns.DISPLAY_NAME));
-        assertEquals("ybyPRoQWzX.mp4", gallery.rows.get(2L).getAsString(MediaStore.MediaColumns.DISPLAY_NAME));
-        assertEquals(new HashSet<>(Arrays.asList("Yb4Av Two pages.jpg", "Yb4Av Two pages.mp4")), new HashSet<>(Arrays.asList(
-                gallery.rows.get(3L).getAsString(MediaStore.MediaColumns.DISPLAY_NAME),
-                gallery.rows.get(4L).getAsString(MediaStore.MediaColumns.DISPLAY_NAME))));
-        assertEquals(4, handed.size());
-        assertEquals("Pier at dusk #travel", handed.get(0).caption);
-        assertNull(handed.get(1).caption);
-        assertEquals("Two pages #travel", handed.get(2).caption);
-        assertEquals("Two pages #travel", handed.get(3).caption);
-        assertEquals(2, handed.get(3).page);
         for (ContentValues row : gallery.rows.values()) {
             assertEquals(Integer.valueOf(0), row.getAsInteger(MediaStore.MediaColumns.IS_PENDING));
         }
@@ -448,8 +405,7 @@ public class CarouselSaveTest {
 
     /**
      * A batch uses one slot. A second Download all while it saves waits its turn instead of being
-     * refused, and starts once the first ends (#115). A single save past the limit waits its turn
-     * too, where it used to be refused (#792).
+     * refused, and starts once the first ends (#115). A single save past the limit is still refused.
      */
     @Test public void aBatchUsesOneSlotAndASecondWaitsItsTurn() throws Exception {
         CountDownLatch singles = new CountDownLatch(2);
@@ -469,16 +425,13 @@ public class CarouselSaveTest {
         assertEquals(1, MediaSave.batchesWaiting());
         Shadows.shadowOf(Looper.getMainLooper()).idle();
         assertEquals("Queued. It starts once the post before it is saved.", ShadowToast.getTextOfLatestToast());
-        assertTrue("a single save past the limit waits its turn",
-                MediaSave.saveVideo(context, SavesForTests.renditions(server.origin() + "/held.mp4"), null, null));
-        assertEquals(1, MediaSave.savesQueued());
-        assertEquals("two singles and a batch saving, a single waiting", 4, MediaSave.savesInFlight() - MediaSave.batchesWaiting());
+        assertFalse(MediaSave.saveVideo(context, SavesForTests.renditions(server.origin() + "/held.mp4"), null, null));
         release.countDown();
         ended.get(20, TimeUnit.SECONDS);
         second.get(20, TimeUnit.SECONDS);
         for (Thread worker : workers) worker.join(10_000);
         waitForSaves();
-        assertEquals("each batch fetched both its pages once, and the waiting save its file", 5, server.hits("/held.mp4"));
+        assertEquals("each batch fetched both its pages once", 4, server.hits("/held.mp4"));
         assertEquals(0, MediaSave.batchesWaiting());
         assertClean();
     }
@@ -497,8 +450,6 @@ public class CarouselSaveTest {
         assertTrue(entered.await(10, TimeUnit.SECONDS));
         assertTrue(MediaSave.saveBatch(context, Arrays.asList(page(false, "/b1.jpg", "b1"), page(false, "/b2.jpg", "b2")), second::complete));
         assertEquals(1, MediaSave.batchesWaiting());
-        Utils.awaitBackgroundTasksForTests();
-        assertEquals("the waiting Download all isn't listed (#792)", 2, active().size());
         assertEquals("one saving, one waiting", 2, MediaSave.savesInFlight());
         assertEquals("only the first has a Cancel", 1, SaveControl.running().size());
         release.countDown();
@@ -510,51 +461,26 @@ public class CarouselSaveTest {
         assertClean();
     }
 
-    /**
-     * With the line full, one more Download all says so and saves nothing, and the ones waiting
-     * still run, in the order they were asked for. The line was ten long, and a person saving many
-     * posts in a row filled it (#792): now the sixtieth waits and the sixty first is refused, with
-     * its toast and log line. A waiting post is on the list, with no Cancel or worker until its turn.
-     */
+    /** With the line full, one more Download all says so and saves nothing, and the ones waiting still run. */
     @Test public void aFullLineSaysSoAndTheWaitingOnesStillRun() throws Exception {
-        assertEquals(60, MediaSave.MAX_WAITING);
         CountDownLatch entered = new CountDownLatch(1);
         MediaSave.detailsForTests = details -> { entered.countDown(); await(release); };
         assertTrue(MediaSave.saveBatch(context, Collections.singletonList(page(false, "/first.jpg", "1")), null));
         assertTrue(entered.await(10, TimeUnit.SECONDS));
         List<CompletableFuture<MediaSave.BatchResult>> waiting = new ArrayList<>();
-        List<Integer> order = Collections.synchronizedList(new ArrayList<>());
-        for (int i = 0; i < 60; i++) {
+        for (int i = 0; i < MediaSave.MAX_WAITING; i++) {
             CompletableFuture<MediaSave.BatchResult> ended = new CompletableFuture<>();
             waiting.add(ended);
-            final int number = i;
-            assertTrue(MediaSave.saveBatch(context, Collections.singletonList((MediaSave.Item) null), result -> {
-                order.add(number);
-                ended.complete(result);
-            }));
-            // Taps come one at a time: each waiting post's place goes on the list before the next.
-            Utils.awaitBackgroundTasksForTests();
+            assertTrue(MediaSave.saveBatch(context, Collections.singletonList((MediaSave.Item) null), ended::complete));
         }
-        Shadows.shadowOf(Looper.getMainLooper()).idle();
-        assertEquals("the sixtieth waits", "Queued. It starts once the post before it is saved.",
-                ShadowToast.getTextOfLatestToast());
-        assertEquals(60, MediaSave.batchesWaiting());
-        assertEquals("a waiting post isn't on the list", 61, active().size());
-        assertEquals("only the post saving has a Cancel", 1, SaveControl.running().size());
-        assertEquals("a waiting post holds a slot", 0, MediaSave.savesQueued());
-        LogBufferManager.clearLogBuffer();
+        assertEquals(MediaSave.MAX_WAITING, MediaSave.batchesWaiting());
         assertTrue("refused with its own message", MediaSave.saveBatch(context, Collections.singletonList(page(false, "/late.jpg", "2")), null));
         Shadows.shadowOf(Looper.getMainLooper()).idle();
-        assertEquals("Not saved: 60 posts are already waiting", ShadowToast.getTextOfLatestToast());
-        String report = LogBufferManager.buildExportText();
-        assertTrue(report, report.contains("carousel not queued: 60 already waiting"));
-        assertEquals(60, MediaSave.batchesWaiting());
+        assertEquals("Not saved: 10 posts are already waiting", ShadowToast.getTextOfLatestToast());
+        assertEquals(MediaSave.MAX_WAITING, MediaSave.batchesWaiting());
         release.countDown();
         for (CompletableFuture<MediaSave.BatchResult> ended : waiting) assertEquals(1, ended.get(20, TimeUnit.SECONDS).skipped);
         waitForSaves();
-        List<Integer> asked = new ArrayList<>();
-        for (int i = 0; i < 60; i++) asked.add(i);
-        assertEquals("the waiting posts ran out of order", asked, order);
         assertEquals(1, server.hits("/first.jpg"));
         assertEquals(0, server.hits("/late.jpg"));
         assertClean();
@@ -1596,10 +1522,6 @@ public class CarouselSaveTest {
         @Implementation protected static String mediaId(Object media) {
             return media == post ? postId : media instanceof MediaSave.Item ? ((MediaSave.Item) media).details.videoId : null;
         }
-        /** Each media's caption, by identity; the caption stands for its own comment object. */
-        static final Map<Object, String> captions = new IdentityHashMap<>();
-        @Implementation protected static Object caption(Object media) { return captions.get(media); }
-        @Implementation protected static String captionText(Object caption) { return (String) caption; }
     }
     @Test
     @Config(shadows = {LocalCandidates.class, MediaBridge.class, MetadataExif.class})
@@ -1716,48 +1638,6 @@ public class CarouselSaveTest {
         assertClean();
     }
 
-    /**
-     * With Date saves by when they were posted on and Add the source off, a batch's JPEG gets its
-     * post time as its EXIF date, marked UTC, and nothing of the source, and its MP4 gets it as its
-     * movie, track and media times with every other byte where it was (#792).
-     */
-    @Test
-    @Config(shadows = {LocalCandidates.class, MediaBridge.class, MetadataExif.class})
-    public void aBatchDatedByItsPostsGetsThePostTimeInsideAndNoSource() throws Exception {
-        Settings.SAVE_POST_DATE.save(true);
-        Settings.SAVE_PHOTO_METADATA.save(false);
-        assertTrue("the date switch did not become active", PostDate.on());
-        MetadataGallery output = metadataGallery();
-        server.serve("/dated.jpg", "image/jpeg", metadataJpeg());
-        byte[] mp4 = VideoMetadataTest.sample(VideoMetadataTest.MOOV_LAST);
-        server.serve("/dated.mp4", "video/mp4", mp4);
-        PostDetails photo = metadataDetails("409960495", "source_one");
-        PostDetails clip = metadataDetails("908540701891980503", "source_video");
-
-        MediaSave.BatchResult result = metadataBatch(Arrays.asList(
-                new MediaSave.Item(false, SavesForTests.renditions(server.origin() + "/dated.jpg"), null, photo),
-                new MediaSave.Item(true, SavesForTests.renditions(server.origin() + "/dated.mp4"), null, clip)));
-
-        assertEquals(2, result.saved);
-        assertEquals(metadataDiagnostics(), Arrays.asList(1L, 2L), output.metadataOpens);
-        ExifInterface exif = new ExifInterface(output.files.get(1L).getPath());
-        java.text.SimpleDateFormat stamp = new java.text.SimpleDateFormat("yyyy:MM:dd HH:mm:ss", java.util.Locale.US);
-        stamp.setTimeZone(java.util.TimeZone.getTimeZone("UTC"));
-        assertEquals(metadataDiagnostics(), stamp.format(photo.posted), exif.getAttribute(ExifInterface.TAG_DATETIME_ORIGINAL));
-        assertEquals("+00:00", exif.getAttribute("OffsetTimeOriginal"));
-        assertNull("the source went in with Add the source off", exif.getAttribute(ExifInterface.TAG_ARTIST));
-        assertNull(exif.getAttribute(ExifInterface.TAG_IMAGE_DESCRIPTION));
-
-        byte[] saved = Files.readAllBytes(output.files.get(2L).toPath());
-        long want = clip.posted.getTime() / 1000 + VideoMetadata.FROM_1904;
-        List<long[]> times = VideoMetadataTest.headerTimes(saved);
-        assertTrue(times.size() >= 3);
-        for (long[] pair : times) assertEquals(metadataDiagnostics(), want, pair[0]);
-        VideoMetadataTest.assertOnlyHeaderTimesMoved(mp4, saved);
-        assertTrue("the source went in with Add the source off", VideoMetadataTest.items(saved).isEmpty());
-        assertClean();
-    }
-
     private MediaSave.BatchResult metadataBatch(List<MediaSave.Item> pages) throws Exception {
         CompletableFuture<MediaSave.BatchResult> ended = new CompletableFuture<>();
         assertTrue(MediaSave.saveBatch(context, pages, ended::complete));
@@ -1787,7 +1667,6 @@ public class CarouselSaveTest {
         java.text.SimpleDateFormat stamp = new java.text.SimpleDateFormat("yyyy:MM:dd HH:mm:ss", java.util.Locale.US);
         stamp.setTimeZone(java.util.TimeZone.getTimeZone("UTC"));
         assertEquals(stamp.format(details.posted), exif.getAttribute(ExifInterface.TAG_DATETIME_ORIGINAL));
-        assertEquals("the post time isn't marked as UTC", "+00:00", exif.getAttribute("OffsetTimeOriginal"));
         assertEquals(link, exif.getAttribute(ExifInterface.TAG_IMAGE_DESCRIPTION));
     }
 
@@ -1805,8 +1684,7 @@ public class CarouselSaveTest {
 
     private static String metadataDiagnostics() {
         String logged = LogBufferManager.buildExportText().lines()
-                .filter(line -> line.contains("tagged") || line.contains("could not tag") || line.contains("Exception:")
-                        || line.contains("dated") || line.contains("post time"))
+                .filter(line -> line.contains("tagged") || line.contains("could not tag") || line.contains("Exception:"))
                 .collect(java.util.stream.Collectors.joining("\n"));
         java.io.StringWriter trace = new java.io.StringWriter();
         synchronized (MetadataExif.failures) {

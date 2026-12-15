@@ -8,11 +8,9 @@ import app.morphe.patcher.extensions.InstructionExtensions.addInstructions
 import app.morphe.patcher.patch.BytecodePatchContext
 import app.morphe.patcher.patch.PatchException
 import app.morphe.patcher.patch.bytecodePatch
-import app.morphe.patches.instagram.feed.emptiedPageHeaderPatch
 import app.morphe.patches.instagram.feed.filterParsedFeedItems
 import app.morphe.patches.instagram.misc.extension.EXTENSION_PACKAGE
 import app.morphe.patches.instagram.misc.extension.classesCalling
-import app.morphe.patches.instagram.misc.extension.classesLoadingString
 import app.morphe.patches.instagram.misc.extension.classesHolding
 import app.morphe.patches.instagram.misc.extension.enableStatus
 import app.morphe.patches.instagram.misc.extension.instagramExtensionPatch
@@ -25,7 +23,6 @@ import app.morphe.patches.instagram.misc.flags.findFlagReads
 import app.morphe.patches.instagram.misc.settings.settingsPatch
 import app.morphe.patches.shared.compat.AppCompatibilities
 import app.morphe.util.ControlFlow
-import app.morphe.util.readOnly
 import com.android.tools.smali.dexlib2.AccessFlags
 import com.android.tools.smali.dexlib2.Opcode
 import com.android.tools.smali.dexlib2.iface.ClassDef
@@ -54,8 +51,6 @@ internal const val HOME_BUTTON = "$META_AI->homeButton(Ljava/lang/String;)Ljava/
 internal val HOME_BAR_SETUP = listOf("MainFeedActionBarDelegate:configureActionBar")
 internal val HOME_BUTTON_NAMES = listOf("meta_ai", "hatch")
 private const val ITERATOR_NEXT = "Ljava/util/Iterator;->next()Ljava/lang/Object;"
-private const val ITERATOR = "Ljava/util/Iterator;"
-private val STATIC_CALLS = setOf(Opcode.INVOKE_STATIC, Opcode.INVOKE_STATIC_RANGE)
 private const val STRING_LENGTH = "Ljava/lang/String;->length()I"
 private const val STRING_EQUALS = "Ljava/lang/String;->equals(Ljava/lang/Object;)Z"
 private const val STRING_HASH = "Ljava/lang/String;->hashCode()I"
@@ -82,22 +77,16 @@ private const val VIEW = "Landroid/view/View;"
  * offers Meta AI: the Search tab's, which also covers its results and Meta AI's answers there, the
  * messages inbox's "ask Meta AI" bar, and the Meta AI ring at the end of the inbox's bar. The fourth
  * puts a Meta AI chats ("hatch") button in Home's top bar when the server's list has no messages
- * button, and the same item in the bar's settings list. 456 renumbered all four (455 had
- * 0x81062e00111dfb, 0x8103db00061011, 0x8103d9001b1007 and 0x8115fa00017601, 454
- * 0x81063c00111e3b, 0x8103e60006103b, 0x8103e4001b1031 and 0x811616000174d6, 453
+ * button, and the same item in the bar's settings list. 454 renumbered all four (453 had
  * 0x81066200111e66, 0x81040000061068, 0x8103fe001b105e and 0x81166400017394).
  */
-// 459 moved them from 458's 0x81061700111d52, 0x8103cf00060fbb, 0x8103cd001b0fb1 and 0x81156c000177f3.
-internal val SEARCH_FLAGS = listOf(0x81061000111d2aL, 0x8103cc00060fb0L, 0x8103ca001b0fa6L, 0x8115340001781bL)
+internal val SEARCH_FLAGS = listOf(0x81063c00111e3bL, 0x8103e60006103bL, 0x8103e4001b1031L, 0x811616000174d6L)
 
 /** The Search tab's flag, which the search results page reads too (#152). */
 internal val RESULTS_FLAG = SEARCH_FLAGS[0]
 
 /** The search results page's two fragments, by the names Instagram's build keeps for them. */
 internal val RESULTS_PAGES = listOf("BaseSerpGridFragment", "CompositeSerpTabbedFragment")
-
-/** The name of the search results' own feed, which the results' content holds and the rest of the app doesn't. */
-internal const val RESULTS_CONTENT = "top_serp"
 
 /** What the results page's row builder keys Meta AI's summary rows with. It names neither fragment. */
 internal const val SUMMARY_ROWS = "hcm_sources_"
@@ -108,13 +97,12 @@ internal val META_AI_UNITS = listOf("VIBES_IN_FEED_UNIT", "HATCH_IMMERSIVE_IN_FE
 @Suppress("unused")
 val hideMetaAiPatch = bytecodePatch(
     name = "Hide Meta AI",
-    description = "Removes Meta AI from Instagram's search bars, messages, home top bar, reels menus, share sheet, " +
-        "stories and feed, and its restyle credits from stories and reels. Each part has its own switch. " +
-        "The search one and the Meta AI posts one start on, the rest start off. Change them in HushGram " +
-        "settings > Meta AI.",
+    description = "Removes Meta AI from Instagram's search bars, messages, home top bar, reels menus, share sheet " +
+        "and feed. Each part has its own switch. The search one and the Meta AI posts one start on, the rest " +
+        "start off. Change them in HushGram settings > Meta AI.",
 ) {
     category("Interface")
-    dependsOn(settingsPatch, instagramExtensionPatch, emptiedPageHeaderPatch)
+    dependsOn(settingsPatch, instagramExtensionPatch)
     compatibleWith(*AppCompatibilities.instagram())
 
     execute {
@@ -131,14 +119,10 @@ val hideMetaAiPatch = bytecodePatch(
         val about = findAboutSummaryCalls()
         val askBox = findAskMetaAiBox()
         val shareTarget = findShareTargetCheck()
-        val museRecipient = findMuseRecipientSetter()
         val museBanner = findMuseBannerBuilder()
         val museCard = findQuickPromotionBuilder()
         val museButton = findMuseButtonTest()
         val blend = findBlendVisibilityCheck()
-        val storyCredit = findStoryCreditCheck()
-        val restyleByline = findRestyleBylineGate()
-        val restylePill = findRestylePillCheck()
         filterParsedFeedItems(PATCH, META_AI_FILTER, META_AI_UNITS)
         answerSearchFlagReads(reads)
         // 453's 64-bit builds check the bar's own stub, so the check is the stub and gets one hook.
@@ -152,14 +136,10 @@ val hideMetaAiPatch = bytecodePatch(
         dropAboutSummary(about)
         holdAskMetaAiBox(askBox)
         holdShareTarget(shareTarget)
-        holdMuseRecipient(museRecipient)
         holdMuseBanner(museBanner)
         holdQuickPromotion(museCard)
         holdMuseButton(museButton)
         holdBlendButton(blend)
-        holdStoryCredit(storyCredit)
-        holdRestyleByline(restyleByline)
-        holdRestylePill(restylePill)
         enableStatus("metaAi")
     }
 }
@@ -183,12 +163,6 @@ internal fun BytecodePatchContext.findSearchFlagReads(): List<FlagRead> = findFl
  * one's type anywhere, or its method loads [SUMMARY_ROWS] (the row builder), held or pooled. The other flags'
  * reads are answered where they are. Fails when either fragment doesn't read the flag, the row
  * builder doesn't, or nothing off the page does.
- *
- * The results' content keeps Instagram's answer too ([resultsContent]), #1068: on 457 the results'
- * view model and the settings the results request is built with read the flag as well, and with
- * those answered off while the page kept its answer, the page laid out Meta AI's summary while its
- * sections were built without it, so a topic search showed only the Accounts row and the summary
- * card.
  */
 internal fun BytecodePatchContext.searchFlagSites(reads: List<FlagRead>): List<FlagRead> {
     val (results, others) = reads.partition { it.flag == RESULTS_FLAG }
@@ -203,36 +177,10 @@ internal fun BytecodePatchContext.searchFlagSites(reads: List<FlagRead>): List<F
         val code = methodOf(site).implementation?.instructions?.toList().orEmpty()
         return code.indices.any { stringLoadedAt(code, it) == SUMMARY_ROWS }
     }
-    val content = resultsContent(sites)
-    val (kept, answered) = sites.partition { it.type in onPage || buildsRows(it) || it in content }
+    val (kept, answered) = sites.partition { it.type in onPage || buildsRows(it) }
     if (kept.none(::buildsRows)) refuse("the search results page's row builder doesn't read ${RESULTS_FLAG.toString(16)}")
     if (answered.isEmpty()) refuse("only the search results page reads ${RESULTS_FLAG.toString(16)}")
     return others + answered
-}
-
-/**
- * The [sites] that are the search results' content: in a class that loads [RESULTS_CONTENT], held or
- * pooled, or a method such a class calls, and so on from each class found, until no more turn up.
- * The results request's settings are read through a call from the request's own class, which
- * holds the feed's name, rather than in a class holding it.
- */
-private fun BytecodePatchContext.resultsContent(sites: List<FlagRead>): Set<FlagRead> {
-    val content = classesLoadingString(RESULTS_CONTENT).mapTo(HashSet()) { it.type }
-    val found = HashSet<FlagRead>()
-    var grew = true
-    while (grew) {
-        grew = false
-        for (site in sites) {
-            if (site in found) continue
-            val inContent = site.type in content ||
-                classesCalling(site.type, site.name, site.parameters, site.returnType).any { it.type in content }
-            if (!inContent) continue
-            found += site
-            content += site.type
-            grew = true
-        }
-    }
-    return found
 }
 
 /** Passes each site's answer through MetaAi.searchFlag, right after its move-result. */
@@ -258,7 +206,7 @@ private fun BytecodePatchContext.wrapperCalls(read: FlagRead): List<FlagRead> {
     val calls = mutableListOf<FlagRead>()
     classesCalling(read.type, read.name).forEach { classDef ->
         classDef.methods.forEach { method ->
-            val code = method.readOnly().implementation?.instructions?.toList() ?: return@forEach
+            val code = method.implementation?.instructions?.toList() ?: return@forEach
             code.forEachIndexed { index, instruction ->
                 val call = instruction.methodReference() ?: return@forEachIndexed
                 if (instruction.opcode != Opcode.INVOKE_STATIC && instruction.opcode != Opcode.INVOKE_STATIC_RANGE) return@forEachIndexed
@@ -569,9 +517,7 @@ internal fun BytecodePatchContext.dropFollowUpBarStub(stub: HookSite) {
  * the name the "meta_ai" or "hatch" case compares (453 switches on the name's hash first, and its
  * "meta_ai" case still builds the button). A null there is skipped like an empty name, so the bar is
  * built without that button. Another loop in the method, over the names the bar ended up with, casts
- * them without the null test. 459 outlines the next() and the cast into a static (Iterator)String
- * (000H.A0g on 386513489, 0005.A0p on 386513438), so there the name is what that call answers.
- * Null when the setup compares neither name nor switches on its hash.
+ * them without the null test. Null when the setup compares neither name nor switches on its hash.
  */
 internal fun BytecodePatchContext.findHomeButtonNames(): HookSite? {
     val setups = mutableListOf<Pair<ClassDef, Method>>()
@@ -585,21 +531,14 @@ internal fun BytecodePatchContext.findHomeButtonNames(): HookSite? {
     val where = "${classDef.type}->${method.name}"
     val code = method.implementation!!.instructions.toList()
     val casts = code.indices.filter { index ->
-        if (index < 1) return@filter false
-        val register = (code[index] as? OneRegisterInstruction)?.registerA ?: return@filter false
-        val read = when (code[index].opcode) {
-            Opcode.CHECK_CAST -> index >= 2 && code[index - 2].methodReference()?.toString() == ITERATOR_NEXT &&
-                code[index - 1].opcode == Opcode.MOVE_RESULT_OBJECT &&
-                (code[index - 1] as OneRegisterInstruction).registerA == register &&
-                (code[index] as ReferenceInstruction).reference.toString() == "Ljava/lang/String;"
-            Opcode.MOVE_RESULT_OBJECT -> code[index - 1].opcode in STATIC_CALLS &&
-                code[index - 1].methodReference()?.let { call ->
-                    call.parameterTypes.map(CharSequence::toString) == listOf(ITERATOR) && call.returnType == "Ljava/lang/String;"
-                } == true
-            else -> false
-        }
+        if (code[index].opcode != Opcode.CHECK_CAST || index < 2) return@filter false
+        val register = (code[index] as OneRegisterInstruction).registerA
         val test = code.getOrNull(index + 1)
-        read && test?.opcode == Opcode.IF_EQZ && (test as OneRegisterInstruction).registerA == register &&
+        code[index - 2].methodReference()?.toString() == ITERATOR_NEXT &&
+            code[index - 1].opcode == Opcode.MOVE_RESULT_OBJECT &&
+            (code[index - 1] as OneRegisterInstruction).registerA == register &&
+            ((code[index] as ReferenceInstruction).reference.toString() == "Ljava/lang/String;") &&
+            test?.opcode == Opcode.IF_EQZ && (test as OneRegisterInstruction).registerA == register &&
             code.getOrNull(index + 2)?.methodReference()?.toString() == STRING_LENGTH &&
             code[index + 2].arguments() == listOf(register)
     }
@@ -650,7 +589,7 @@ internal fun BytecodePatchContext.passThrough(site: HookSite, hook: String) {
     )
 }
 
-private fun Method.strings(): Set<String> = readOnly().implementation?.instructions
+private fun Method.strings(): Set<String> = implementation?.instructions
     ?.mapNotNull { ((it as? ReferenceInstruction)?.reference as? StringReference)?.string }?.toSet() ?: emptySet()
 
 private fun Instruction.methodReference(): MethodReference? = (this as? ReferenceInstruction)?.reference as? MethodReference

@@ -21,9 +21,6 @@ import app.morphe.patches.shared.compat.AppCompatibilities
  * watching. This patch switches the status method on, so the settings screen offers the switches and the
  * extension acts. Video stays on a TextureView while either switch is on, through [videoSurfacePatch], so
  * a video under the glass comes through the blur. Included in the default selection with its switches off.
- *
- * The bottom padding Instagram gives a chat's messages goes through the extension, so the room the glass
- * gives them under the message bar stays as the bar changes height (see [keepChatPadding]).
  */
 @Suppress("unused")
 val glassChatPatch = bytecodePatch(
@@ -31,9 +28,7 @@ val glassChatPatch = bytecodePatch(
     description = "Gives a chat's top bar and message bar frosted glass that blurs the messages under them " +
         "(Android 12 and newer) and puts the back, call and video buttons on round glass circles. " +
         "`Glass top bar in chats` under it leaves the top bar plain while the buttons and message bar keep " +
-        "their glass. Another switch gives the reply box on other people's stories the same glass, and " +
-        "`Chat background` shows a picture, GIF or short muted video of your own behind a chat's messages. " +
-        "Starts off. " +
+        "their glass. Another switch gives the reply box on other people's stories the same glass. Starts off. " +
         "Turn them on in HushGram settings > Messages and Stories.",
 ) {
     category("Messages")
@@ -43,6 +38,5 @@ val glassChatPatch = bytecodePatch(
     execute {
         requireStatusMethod("glassChat")
         enableStatus("glassChat")
-        keepChatPadding()
     }
 }

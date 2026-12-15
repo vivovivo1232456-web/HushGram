@@ -6,10 +6,7 @@ package app.morphe.patches.instagram.reels.cleanup
 
 import app.morphe.patches.instagram.misc.extension.EXTENSION_PACKAGE
 
-internal const val DECLUTTER = "$EXTENSION_PACKAGE/reels/ReelDeclutter;"
-
-/** The bridge reading the viewer's config off the reply bar's controller, a static (Object)Object of [DECLUTTER]. */
-internal const val REPLY_BAR_CONFIG = "replyBarConfig"
+private const val DECLUTTER = "$EXTENSION_PACKAGE/reels/ReelDeclutter;"
 internal const val HIDE_FOLLOW_BUTTON = "$DECLUTTER->hideFollowButton()Z"
 internal const val HIDE_CHIPS = "$DECLUTTER->hideChips()Z"
 internal const val HIDE_SEARCH_PILL = "$DECLUTTER->hideSearchPill()Z"
@@ -23,15 +20,9 @@ internal const val HIDE_LIKE_BUTTON = "$DECLUTTER->hideLikeButton()Z"
 internal const val HIDE_LIKE_COUNT = "$DECLUTTER->hideLikeCount()Z"
 internal const val HIDE_COMMENT_BUTTON = "$DECLUTTER->hideCommentButton()Z"
 internal const val HIDE_COMMENT_COUNT = "$DECLUTTER->hideCommentCount()Z"
-internal const val HIDE_REPOST_COUNT = "$DECLUTTER->hideRepostCount()Z"
-internal const val HIDE_MORE_BUTTON = "$DECLUTTER->hideMoreButton()Z"
-internal const val SHARE_COUNT = "$DECLUTTER->shareCount(Ljava/lang/Object;)Ljava/lang/Object;"
 internal const val HIDE_COMMENT_BAR = "$DECLUTTER->hideCommentBar(Ljava/lang/Object;)Z"
 internal const val KEEP_COMMENT_BAR_SPACE = "$DECLUTTER->keepCommentBarSpace(Landroid/view/View;Ljava/lang/Object;)V"
-internal const val HIDE_DIRECT_REPLY_BAR = "$DECLUTTER->hideDirectReplyBar(Ljava/lang/Object;Ljava/lang/Object;)Z"
-internal const val HIDE_PAUSE_ICON = "$DECLUTTER->hidePauseIcon()Z"
-internal const val HIDE_PAUSE_SOUND_BUTTON = "$DECLUTTER->hidePauseSoundButton()Z"
-internal const val LEAVE_OUT_AUTHOR_PHOTO = "$DECLUTTER->leaveOutAuthorPhoto(Ljava/lang/Object;Ljava/lang/Object;)V"
+internal const val HIDE_DIRECT_REPLY_BAR = "$DECLUTTER->hideDirectReplyBar(Ljava/lang/Object;)Z"
 
 /**
  * A part of the Reels viewer the patch hides: the method whose marker ends in [marker], and the
@@ -55,8 +46,7 @@ internal val FOLLOW_PARTS = listOf(
  * The pills that prompt you to make something or promote something. On Instagram 449 the first
  * four and the glasses pills sit above the author, built by the component that also draws a live
  * badge and a state-controlled media label, which have renders of their own and stay. The Meta AI
- * pill sits in the reel's media info. Instagram 459 dropped the blue glasses pill and the three shop
- * glasses pills (Ray-Ban Meta black and semi-transparent, AI glasses), leaving three glasses pills.
+ * pill sits in the reel's media info.
  */
 internal val CHIP_PARTS = listOf(
     "ClipsBaselAttributionPillComponent_render",
@@ -66,8 +56,12 @@ internal val CHIP_PARTS = listOf(
     "ClipsMetaAiPillComponent_render",
     "MetaAffiliateCTAComponent_render",
     "ClipsWearablesAttributionBlackToGradientPillComponent_render",
+    "ClipsWearablesAttributionBluePillComponent_render",
     "ClipsWearablesAttributionRimLightInnerPillComponent_render",
     "ClipsWearablesAttributionSemiTransparentPillComponent_render",
+    "ClipsWearablesAttributionShopAIGlassesSemiTransparentPillComponent_render",
+    "ClipsWearablesAttributionShopRBMGlassesBlackPillComponent_render",
+    "ClipsWearablesAttributionShopRBMGlassesSemiTransparentPillComponent_render",
 ).map { ReelPart(it, HIDE_CHIPS) }
 
 /**
@@ -111,19 +105,6 @@ internal val LIKE_PARTS = listOf(
 )
 
 /**
- * The big pause icon a paused reel shows, and the sound button beside it (#686). On Instagram 454
- * the pause-and-mute component builds each in a private method of its own, marked like the clips UFI
- * builders, and its render adds what they answer to a list that skips an empty answer, so a paused
- * reel then shows just its frame. The render also hides the reel's buttons while paused, which stays.
- * The sound button's builder is called from two places, before or after the icon, and both answer
- * through it. Each takes the component scope, the sound one a flag too, and is an instance method.
- */
-internal val PAUSE_PARTS = listOf(
-    ReelPart("PauseAndMuteComponent_createPauseIcon", HIDE_PAUSE_ICON),
-    ReelPart("PauseAndMuteComponent_createMuteButton", HIDE_PAUSE_SOUND_BUTTON),
-)
-
-/**
  * The Comment button's component, by its render's marker. Its builder in the clips UFI carries no
  * marker of its own on 454: it's the one method of the UFI answering this component. The comment
  * count's builder is the one other method of the UFI taking the same parameters and loading
@@ -133,31 +114,6 @@ internal const val COMMENT_BUTTON_RENDER = "ClipsCommentButtonComponent_render"
 internal const val UFI_COUNT = "ufi_count"
 internal val COMMENT_BUTTON = ReelPart(COMMENT_BUTTON_RENDER, HIDE_COMMENT_BUTTON)
 internal val COMMENT_COUNT = ReelPart(UFI_COUNT, HIDE_COMMENT_COUNT)
-
-/**
- * The repost count under the Repost button (#719). Its builder in the clips UFI holds no marker on
- * 454 either: it's the one unmarked method of the UFI taking the Save builders' parameters (the
- * scope and two colors) and loading [UFI_COUNT]. The save count's loads its own text name.
- */
-internal val REPOST_COUNT = ReelPart(UFI_COUNT, HIDE_REPOST_COUNT)
-
-/**
- * The More (three dots) button at the bottom of the same column (#647). The clips UFI builds it in a
- * static method of its own, the one of the UFI loading [MORE_BUTTON_NAME], the button's view name, which
- * the column's render and a paged card's More builder (the one instance method loading [PAGED_MORE])
- * both call and add the way the other builders' answers are added. Both answer nothing when hidden.
- */
-internal const val MORE_BUTTON_NAME = "more_button"
-internal const val PAGED_MORE = "clips_paged_card_ufi_more_button_component"
-internal val MORE_PARTS = listOf(ReelPart(MORE_BUTTON_NAME, HIDE_MORE_BUTTON), ReelPart(PAGED_MORE, HIDE_MORE_BUTTON))
-
-/**
- * The share count under the Share button (#719) has no builder of its own on 454: the clips UFI's
- * render builds it inline after this marker, through the UFI's text builder, and adds what that
- * answers to the column. Every way through it, a share count or none, meets at that add, where
- * [SHARE_COUNT] is handed the count and can answer nothing in its place.
- */
-internal const val SHARE_COUNT_MARKER = "ClipsUfiComponent_createShareCountComponent"
 
 /**
  * The overlays near the username that aren't a creation pill (#332): the suggested search terms
@@ -196,13 +152,11 @@ internal const val HIDE_SOCIAL_CONTEXT = "$DECLUTTER->hideSocialContext(Ljava/la
 internal const val FLOATING_BUBBLES = "FloatingBubblesUseCase_getUiState"
 
 /**
- * Where Instagram decides on a reel's social context line, the faces with Liked by or Followed by
- * beside them: the line under the author and the one at a reel's end are only shown once this
- * answers yes. On 456 the check that used to leave the line out, shouldHideSocialContextForClips,
- * is merged into the method holding this marker, which makes the line, reads its type, an enum
- * naming what it says, and answers whether to show it.
+ * Instagram's check for leaving out a reel's social context line, the faces with Liked by or
+ * Followed by beside them. The line under the author and the one at a reel's end are only shown
+ * once this answers no. It's handed the line, whose type is an enum naming what it says.
  */
-internal const val SOCIAL_CONTEXT_CHECK = "MediaSocialContextViewUtil_isCoexistenceWithBubblesEnabled"
+internal const val SOCIAL_CONTEXT_CHECK = "MediaSocialContextViewUtil_shouldHideSocialContextForClips"
 
 /** Types the social context's enum has to name, so the check is known to be handed that line. */
 internal val SOCIAL_CONTEXT_TYPES = listOf("FOLLOWED_BY", "LIKED_BY")
@@ -241,6 +195,6 @@ internal const val CHAT_SOURCE = "DIRECT"
 internal const val CLIPS_VIEWER_SOURCE = "Lcom/instagram/clips/intf/ClipsViewerSource;"
 
 internal val CLEANUP_MARKERS = REEL_PARTS.map { it.marker } + SAVE_PARTS.map { it.marker } + LIKE_PARTS.map { it.marker } +
-    PAUSE_PARTS.map { it.marker } + COMMENT_BUTTON_RENDER + SHARE_COUNT_MARKER + PRODUCT_CTA.marker + FLOATING_BUBBLES + SOCIAL_CONTEXT_CHECK +
+    COMMENT_BUTTON_RENDER + PRODUCT_CTA.marker + FLOATING_BUBBLES + SOCIAL_CONTEXT_CHECK +
     COMMENT_BAR_SHOW + COMMENT_BAR_HIDE + COMMENT_BAR_CREATED + COMMENT_BAR_UNVANISH +
-    DIRECT_REPLY_BAR_SHOW + DIRECT_REPLY_BAR_HIDE + DIRECT_REPLY_BAR_CREATED + SPOTLIGHT_REPLY_BAR_SHOW + SPOTLIGHT_REPLY_BAR_HIDE
+    DIRECT_REPLY_BAR_SHOW + DIRECT_REPLY_BAR_HIDE + DIRECT_REPLY_BAR_CREATED

@@ -24,7 +24,6 @@ import app.morphe.patches.instagram.misc.extension.uniqueMethod
 import app.morphe.patches.instagram.misc.settings.settingsPatch
 import app.morphe.patches.shared.compat.AppCompatibilities
 import app.morphe.util.ControlFlow
-import app.morphe.util.readOnly
 import app.morphe.util.readsAfter
 import com.android.tools.smali.dexlib2.Opcode
 import com.android.tools.smali.dexlib2.iface.Method
@@ -75,7 +74,7 @@ private const val INTEGER = "Ljava/lang/Integer;"
  * suggestions are one of Instagram's features, so leaving them out is the user's pick. Asked for in
  * #15 and #20, its follow list switch in #139 (the Suggested tab and the mutual list's section in #302, Suggested subscriptions and the Discover people button in #539), its Complete your profile switch in #159 and its
  * People you don't follow back switch in #161, its suggestions in notifications switch in #181 and its
- * Featured in notifications switch in #259, and its heart's badge switch in #908.
+ * Featured in notifications switch in #259.
  */
 @Suppress("unused")
 val hideProfileSuggestionsPatch = bytecodePatch(
@@ -84,8 +83,7 @@ val hideProfileSuggestionsPatch = bytecodePatch(
         "More switches take Suggested for you off the follow lists, their Suggested tab and the Follow requests screen, " +
         "Suggested subscriptions and the Discover people button off your own follow lists, the Complete your profile " +
         "cards off your own profile, and People you don't follow back, suggested threads and people, and the " +
-        "Featured section off your notifications. One more hides the heart's badge. Starts off. Turn it on in " +
-        "HushGram settings > Profiles.",
+        "Featured section off your notifications. Starts off. Turn it on in HushGram settings > Profiles.",
 ) {
     category("Profiles")
     dependsOn(settingsPatch, instagramExtensionPatch)
@@ -97,8 +95,6 @@ val hideProfileSuggestionsPatch = bytecodePatch(
         val followList = findFollowListSuggestions()
         val suggestedTab = findSuggestedTabOrWarn()
         val requestSuggestions = findRequestSuggestionsOrWarn()
-        val requestSection = findRequestSectionOrWarn()
-        val friendingRequests = findFriendingRequestsOrWarn()
         val mutualSuggestions = findMutualSuggestionsOrWarn()
         val subscriptions = findSuggestedSubscriptionsOrWarn()
         val friendingButton = findFriendingButtonOrWarn()
@@ -113,8 +109,6 @@ val hideProfileSuggestionsPatch = bytecodePatch(
         hideFollowListSuggestions(followList)
         suggestedTab?.let { hideSuggestedTab(it) }
         requestSuggestions?.let { hideRequestSuggestions(it) }
-        requestSection?.let { hideRequestSection(it) }
-        friendingRequests?.let { hideFriendingRequests(it) }
         mutualSuggestions?.let { hideMutualSuggestions(it) }
         subscriptions.forEach { hideSuggestedSubscriptions(it) }
         friendingButton?.let { hideFriendingButton(it) }
@@ -176,8 +170,6 @@ internal class ProfileSuggestionSites(
     val standalone: Int,
     val standaloneRegister: Int,
     val standaloneField: String,
-    /** The instruction after the add of the standalone row, where the list goes on without it. */
-    val past: Int,
 )
 
 /**
@@ -189,8 +181,7 @@ internal class ProfileSuggestionSites(
  *   boolean, which sets the button up. Nothing may jump to the instruction after either of them.
  * - In the header binder's class, the one [BUILD_ROWS] reading the field its row type enum's setup
  *   stores [STANDALONE_CHAINING] in, read once and handed straight to the call that adds a row by
- *   its int type, or sent there by a goto when the list's last rows share that call (458). Nothing
- *   after that call may read the register the type was read into.
+ *   its int type. Nothing after that call may read the register the type was read into.
  */
 internal fun BytecodePatchContext.findProfileSuggestions(): ProfileSuggestionSites {
     val actions = uniqueMethod(PATCH, "profile action row holding \"$NO_SUGGESTED_BINDER\"", ProfileActionsFingerprint)
@@ -249,11 +240,7 @@ internal fun BytecodePatchContext.findProfileSuggestions(): ProfileSuggestionSit
         ?: refuse("expected one read of $standaloneField in ${header.type}->$BUILD_ROWS, found ${readers.size}")
     val rowCode = rows.instructions()
     val register = (rowCode[standalone] as OneRegisterInstruction).registerA
-    // Up to 457 the type's int was read and the row added right after the read. 458 keeps one read
-    // and add for the rows that can close the list, and the standalone row's read goes there with
-    // a goto, its register as it was.
-    val join = if (rowCode.getOrNull(standalone + 1)?.opcode in ROW_GOTOS) ControlFlow.of(rows).normal[standalone + 1].single() else standalone + 1
-    val typeRead = rowCode.getOrNull(join)
+    val typeRead = rowCode.getOrNull(standalone + 1)
     val typeField = typeRead?.fieldReference()
     if (typeRead?.opcode != Opcode.IGET || typeField?.definingClass != setup.definingClass || typeField.type != "I" ||
         (typeRead as TwoRegisterInstruction).registerB != register
@@ -261,21 +248,21 @@ internal fun BytecodePatchContext.findProfileSuggestions(): ProfileSuggestionSit
         refuse("${header.type}->$BUILD_ROWS doesn't read the row type's int right after reading $standaloneField")
     }
     val typeRegister = typeRead.registerA
-    val add = rowCode.getOrNull(join + 1)
+    val add = rowCode.getOrNull(standalone + 2)
     val added = add?.methodReference()
     if (add == null || add.opcode !in INVOKES || added?.returnType != "V" ||
         added.parameterTypes.map(CharSequence::toString) != listOf("I") || add.argumentRegisters().lastOrNull() != typeRegister
     ) {
         refuse("${header.type}->$BUILD_ROWS doesn't add a row by the standalone row's type right after reading it")
     }
-    if (join + 2 !in rowCode.indices) refuse("${header.type}->$BUILD_ROWS ends at the standalone row")
-    if (rows.readsAfter(join + 1, register).isNotEmpty()) {
+    if (standalone + 3 !in rowCode.indices) refuse("${header.type}->$BUILD_ROWS ends at the standalone row")
+    if (rows.readsAfter(standalone + 2, register).isNotEmpty()) {
         refuse("${header.type}->$BUILD_ROWS reads v$register after adding the standalone row")
     }
 
     return ProfileSuggestionSites(
         actions.key(), showFlag, showRegister, buttonSetup, buttonRegister,
-        rows.key(), standalone, register, standaloneField, join + 2,
+        rows.key(), standalone, register, standaloneField,
     )
 }
 
@@ -312,7 +299,7 @@ internal fun BytecodePatchContext.hideProfileSuggestions(sites: ProfileSuggestio
     val rows = mutable(sites.rows)
     val register = sites.standaloneRegister
     rows.replaceInstruction(sites.standalone, "invoke-static { }, $KEEP_STANDALONE_ROW")
-    val past = rows.getInstruction(sites.past)
+    val past = rows.getInstruction(sites.standalone + 3)
     rows.addInstructionsWithLabels(
         sites.standalone + 1,
         """
@@ -332,14 +319,12 @@ private fun BytecodePatchContext.mutable(key: MethodKey): MutableMethod =
 
 private val LITERALS = setOf(Opcode.CONST_4, Opcode.CONST_16, Opcode.CONST)
 
-private val ROW_GOTOS = setOf(Opcode.GOTO, Opcode.GOTO_16, Opcode.GOTO_32)
-
 private val INVOKES = setOf(
     Opcode.INVOKE_VIRTUAL, Opcode.INVOKE_VIRTUAL_RANGE, Opcode.INVOKE_INTERFACE, Opcode.INVOKE_INTERFACE_RANGE,
     Opcode.INVOKE_DIRECT, Opcode.INVOKE_DIRECT_RANGE, Opcode.INVOKE_STATIC, Opcode.INVOKE_STATIC_RANGE,
 )
 
-private fun Method.instructions(): List<Instruction> = readOnly().implementation?.instructions?.toList().orEmpty()
+private fun Method.instructions(): List<Instruction> = implementation?.instructions?.toList().orEmpty()
 
 private fun Method.holdsString(value: String) = instructions().any { it.stringLoaded() == value }
 

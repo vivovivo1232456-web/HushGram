@@ -24,7 +24,6 @@ import app.morphe.patches.instagram.misc.extension.requireStatusMethod
 import app.morphe.patches.instagram.misc.settings.settingsPatch
 import app.morphe.patches.shared.compat.AppCompatibilities
 import app.morphe.util.addInstructionsAtControlFlowLabel
-import app.morphe.util.readOnly
 import com.android.tools.smali.dexlib2.AccessFlags
 import com.android.tools.smali.dexlib2.Opcode
 import com.android.tools.smali.dexlib2.iface.ClassDef
@@ -37,8 +36,6 @@ import com.android.tools.smali.dexlib2.iface.instruction.ReferenceInstruction
 import com.android.tools.smali.dexlib2.iface.instruction.RegisterRangeInstruction
 import com.android.tools.smali.dexlib2.iface.reference.FieldReference
 import com.android.tools.smali.dexlib2.iface.reference.MethodReference
-import com.android.tools.smali.dexlib2.iface.reference.TypeReference
-import com.android.tools.smali.dexlib2.immutable.reference.ImmutableMethodReference
 
 private const val PATCH = "Upload stories at full quality"
 internal const val STORY_UPLOAD_QUALITY = "$EXTENSION_PACKAGE/stories/StoryUploadQuality;"
@@ -134,7 +131,7 @@ val uploadStoriesAtFullQualityPatch = bytecodePatch(
         "viewers see a small difference. Starts off. Turn it on in HushGram settings > Stories.",
     default = true,
 ) {
-    category("Downloads")
+    category("Stories")
     dependsOn(settingsPatch, instagramExtensionPatch)
     compatibleWith(*AppCompatibilities.instagram())
 
@@ -342,55 +339,30 @@ internal class WidthStep(val method: MethodReference, val shareType: MethodRefer
 internal class WidthCap(val at: Int, val width: Int, val source: Int)
 
 /**
- * The width step: the one method [VIDEO_INGESTION_STEP] calls that takes the context, the session,
+ * The width step: the one static method [VIDEO_INGESTION_STEP] calls that takes the context, the session,
  * an upload, an int and four booleans, loads both widths it knows ([WIDTH_1080] and [WIDTH_1440]), caps
  * the width after that ([widthCap]), and whose upload class has one instance getter for its [SHARE_TYPE].
- * It was static up to 457. 458 made it a method of an object with no fields (0XEQ.A00), so a call
- * on an instance counts too, and [raiseWidth] names the parameters from where they arrive.
  */
 internal fun BytecodePatchContext.findWidthStep(): WidthStep {
     val step = classDefByOrNull(VIDEO_INGESTION_STEP) ?: refuse("$VIDEO_INGESTION_STEP isn't in this build")
     val calls = step.methods.flatMap { method ->
         method.implementation?.instructions?.toList().orEmpty()
-            .filter { it.opcode in WIDTH_STEP_CALLS }
+            .filter { it.opcode == Opcode.INVOKE_STATIC || it.opcode == Opcode.INVOKE_STATIC_RANGE }
             .mapNotNull { (it as ReferenceInstruction).reference as? MethodReference }
     }.filter { it.isWidthStepShape() }.distinctBy { "${it.definingClass}->${it.name}" }
     val call = calls.singleOrNull() ?: refuse("expected one width step called from $VIDEO_INGESTION_STEP, found ${calls.size}")
     val where = "${call.definingClass}->${call.name}"
-    val method = classDefByOrNull(call.definingClass)?.methods?.singleOrNull { it.sameAs(call) && it.implementation != null }
-        ?: refuse("$where, the width step $VIDEO_INGESTION_STEP calls, has no code of its own in this build")
+    val method = classDefBy(call.definingClass).methods.single { it.sameAs(call) }
     val literals = method.implementation?.instructions?.toList().orEmpty().mapNotNull { (it as? NarrowLiteralInstruction)?.narrowLiteral }
     if (WIDTH_1080 !in literals || WIDTH_1440 !in literals) refuse("$where doesn't load both $WIDTH_1080 and $WIDTH_1440")
     method.widthCap(where)
     val upload = call.parameterTypes[2].toString()
     val uploadClass = classDefByOrNull(upload) ?: refuse("$upload isn't in this build")
-    val getters = shareTypeGetters(uploadClass)
+    val getters = uploadClass.methods
+        .filter { !AccessFlags.STATIC.isSet(it.accessFlags) && it.returnType == SHARE_TYPE && it.parameterTypes.isEmpty() }
     val getter = getters.singleOrNull() ?: refuse("$upload has ${getters.size} share type getters, expected one")
     return WidthStep(call, getter, AccessFlags.INTERFACE.isSet(uploadClass.accessFlags))
 }
-
-/**
- * The upload's instance share type getters: its own, or, when it is an interface declaring none,
- * those the interfaces it extends declare, one per name and called on the upload's own type. 456
- * hands the width step an interface (0Oqq on 386214574) that gets its getter from two of those.
- */
-private fun BytecodePatchContext.shareTypeGetters(upload: ClassDef): List<MethodReference> {
-    fun ClassDef.declared() = methods.filter { !AccessFlags.STATIC.isSet(it.accessFlags) && it.returnType == SHARE_TYPE && it.parameterTypes.isEmpty() }
-    val own = upload.declared()
-    if (own.isNotEmpty() || !AccessFlags.INTERFACE.isSet(upload.accessFlags)) return own
-    val names = LinkedHashSet<String>()
-    val seen = HashSet<String>()
-    val queue = ArrayDeque(upload.interfaces)
-    while (queue.isNotEmpty()) {
-        val parent = classDefByOrNull(queue.removeFirst().takeIf { seen.add(it) } ?: continue) ?: continue
-        parent.declared().mapTo(names) { it.name }
-        queue.addAll(parent.interfaces)
-    }
-    return names.map { ImmutableMethodReference(upload.type, it, emptyList(), SHARE_TYPE) }
-}
-
-/** How the ingestion step can call the width step: statically up to 457, on an instance from 458. */
-private val WIDTH_STEP_CALLS = setOf(Opcode.INVOKE_STATIC, Opcode.INVOKE_STATIC_RANGE, Opcode.INVOKE_VIRTUAL, Opcode.INVOKE_VIRTUAL_RANGE)
 
 private fun MethodReference.isWidthStepShape(): Boolean {
     val types = parameterTypes.map(CharSequence::toString)
@@ -428,8 +400,6 @@ private fun MethodReference.isWidthCapShape() =
  * First thing in the width step, swaps the width it was asked for with [RESOLUTION_HOOK]'s answer, a
  * null upload asking with a null share type, so every width step starts the hook afresh. Right after
  * the width cap, hands [RENDER_WIDTH_HOOK] the cap's answer and the clip's width and takes its answer.
- * The upload and the width are the third and fourth parameters, which arrive one register further
- * on when the step is an instance method.
  */
 internal fun BytecodePatchContext.raiseWidth(step: WidthStep) {
     val method = mutableClassDefBy(step.method.definingClass).methods.single { it.sameAs(step.method) }
@@ -445,22 +415,19 @@ internal fun BytecodePatchContext.raiseWidth(step: WidthStep) {
         """,
     )
     val invoke = if (step.onInterface) "invoke-interface" else "invoke-virtual"
-    val first = if (AccessFlags.STATIC.isSet(method.accessFlags)) 0 else 1
-    val upload = "p${first + 2}"
-    val asked = "p${first + 3}"
     method.addInstructionsWithLabels(
         0,
         """
             const/4 v0, 0x0
-            move-object/from16 v1, $upload
+            move-object/from16 v1, p2
             if-eqz v1, :ask
             $invoke { v1 }, ${step.shareType.definingClass}->${step.shareType.name}()$SHARE_TYPE
             move-result-object v0
             :ask
-            move/from16 v1, $asked
+            move/from16 v1, p3
             invoke-static { v0, v1 }, $RESOLUTION_HOOK
             move-result v0
-            move/from16 $asked, v0
+            move/from16 p3, v0
         """,
     )
 }
@@ -469,13 +436,8 @@ internal fun BytecodePatchContext.raiseWidth(step: WidthStep) {
  * Where a photo's JPEG is set up: the one static factory called from the method that names both
  * [IMAGE_WEBP] and [IMAGE_JPEG], building its own class from a bitmap, an object and two ints (the
  * quality first), in a class that compresses the bitmap itself or through a helper.
- *
- * 456's factory names the picture types itself and takes one int (0Lp0.A01 on 386214574), so with no
- * call of the shape the setup is the photo class those methods build: its one instance `()Z` method that hands
- * Bitmap.compress the quality read straight from an int field of its own class ([qualityField]).
- * The hook then goes first in that method, on the field.
  */
-internal fun BytecodePatchContext.findPhotoSetup(): PhotoSetup {
+internal fun BytecodePatchContext.findPhotoSetup(): MethodReference {
     val naming = classesLoadingString(IMAGE_WEBP).flatMap { classDef ->
         classDef.methods.filter { loadsString(it, IMAGE_WEBP) && loadsString(it, IMAGE_JPEG) }
     }
@@ -487,67 +449,12 @@ internal fun BytecodePatchContext.findPhotoSetup(): PhotoSetup {
     val found = shaped.filter { candidate ->
         classDefByOrNull(candidate.definingClass)?.methods?.any { it.compressesBitmap() } == true
     }
-    if (shaped.isEmpty()) {
-        val built = naming.flatMap { method ->
-            method.implementation?.instructions?.toList().orEmpty()
-                .filter { it.opcode == Opcode.NEW_INSTANCE }
-                .mapNotNull { ((it as ReferenceInstruction).reference as? TypeReference)?.type }
-        }.distinct()
-        val compressing = built.mapNotNull { classDefByOrNull(it) }.flatMap { classDef ->
-            classDef.methods.mapNotNull { method -> method.qualityField(classDef.type)?.let { PhotoSetup(method, it) } }
-        }
-        return compressing.singleOrNull()
-            ?: refuse("expected one photo class built beside $IMAGE_WEBP and $IMAGE_JPEG compressing at its own quality, found ${compressing.size}")
-    }
-    return found.singleOrNull()?.let { PhotoSetup(it, null) }
+    return found.singleOrNull()
         ?: refuse("expected one photo setup called beside $IMAGE_WEBP and $IMAGE_JPEG, found ${found.size} (${naming.size} methods name both, ${shaped.size} calls of the shape)")
 }
 
-/**
- * Where the photo's quality is swapped: the static setup handed it as its third parameter (up to
- * 455, [field] null), or the photo's own compressing method, which reads it from [field] (456).
- */
-internal class PhotoSetup(val method: MethodReference, val field: FieldReference?)
-
-/**
- * The int field of [owner] this instance `()Z` method hands Bitmap.compress as its quality, or null.
- * Each compress call must take the quality from a read of that one field, with nothing written to
- * the register or jumping in between. 456.1's Redex moves the compress into a static
- * `(CompressFormat, Bitmap, OutputStream, int)Z` helper, which counts as the call, its int last.
- */
-private fun Method.qualityField(owner: String): FieldReference? {
-    if (AccessFlags.STATIC.isSet(accessFlags) || returnType != "Z" || parameterTypes.isNotEmpty()) return null
-    val code = implementation?.instructions?.toList() ?: return null
-    val targets = jumpTargets()
-    val qualities = code.indices.mapNotNull { at ->
-        val call = (code[at] as? ReferenceInstruction)?.reference as? MethodReference ?: return@mapNotNull null
-        val parameters = call.parameterTypes.map(CharSequence::toString)
-        val registers = code[at] as? FiveRegisterInstruction ?: return@mapNotNull null
-        when {
-            code[at].opcode == Opcode.INVOKE_VIRTUAL && call.definingClass == BITMAP && call.name == "compress" &&
-                parameters == listOf(COMPRESS_FORMAT, "I", "Ljava/io/OutputStream;") -> at to registers.registerE
-            code[at].opcode == Opcode.INVOKE_STATIC && call.returnType == "Z" &&
-                parameters == listOf(COMPRESS_FORMAT, BITMAP, "Ljava/io/OutputStream;", "I") -> at to registers.registerF
-            else -> null
-        }
-    }
-    if (qualities.isEmpty()) return null
-    val fields = qualities.map { (at, quality) ->
-        val read = (at - 1 downTo 0).firstOrNull { before ->
-            val written = (code[before] as? OneRegisterInstruction)?.registerA
-            code[before].opcode.setsRegister() && written != null &&
-                (written == quality || code[before].opcode.setsWideRegister() && written + 1 == quality)
-        } ?: return null
-        if ((read + 1..at).any { it in targets } || code[read].opcode != Opcode.IGET) return null
-        val field = (code[read] as ReferenceInstruction).reference as FieldReference
-        if (field.definingClass != owner || field.type != "I") return null
-        "${field.definingClass}->${field.name}:${field.type}" to field
-    }
-    return fields.distinctBy { it.first }.singleOrNull()?.second
-}
-
 /** Calls Bitmap.compress, or hands a compress format to the helper some builds moved that call into. */
-private fun Method.compressesBitmap(): Boolean = readOnly().implementation?.instructions?.any { instruction ->
+private fun Method.compressesBitmap(): Boolean = implementation?.instructions?.any { instruction ->
     when (val reference = (instruction as? ReferenceInstruction)?.reference) {
         is MethodReference -> reference.definingClass == BITMAP && reference.name == "compress" ||
             reference.parameterTypes.any { it.toString() == COMPRESS_FORMAT }
@@ -561,31 +468,10 @@ private fun MethodReference.isPhotoSetupShape(): Boolean {
     return types.size == 4 && types[0] == BITMAP && types[1].startsWith("L") && types[2] == "I" && types[3] == "I" && returnType == definingClass
 }
 
-/**
- * First thing in the photo setup, swaps the quality Instagram chose with [PHOTO_QUALITY_HOOK]'s
- * answer: the setup's quality parameter, or on 456 the photo's quality field, so every compress the
- * method goes on to make reads the answer.
- */
-internal fun BytecodePatchContext.raisePhotoQuality(found: PhotoSetup) {
-    val setup = found.method
+/** First thing in the photo setup, swaps the quality Instagram chose with [PHOTO_QUALITY_HOOK]'s answer. */
+internal fun BytecodePatchContext.raisePhotoQuality(setup: MethodReference) {
     val method = mutableClassDefBy(setup.definingClass).methods.single { it.sameAs(setup) }
     if (0 in method.jumpTargets()) refuse("something jumps back to the first instruction of ${setup.definingClass}->${setup.name}")
-    val field = found.field
-    if (field != null) {
-        method.requireLocals(PATCH, 2)
-        val read = "${field.definingClass}->${field.name}:${field.type}"
-        method.addInstructions(
-            0,
-            """
-                move-object/from16 v0, p0
-                iget v1, v0, $read
-                invoke-static { v1 }, $PHOTO_QUALITY_HOOK
-                move-result v1
-                iput v1, v0, $read
-            """,
-        )
-        return
-    }
     method.requireLocals(PATCH, 1)
     method.addInstructions(
         0,
@@ -685,9 +571,8 @@ internal class UploadSettings(
 )
 
 /**
- * The one instance method loading [TRANSCODE_DIMENSION], reading the server's reply with
- * JSONObject.optInt and calling a transcode builder (457 adds a second reader that only keeps the
- * settings, `JarvisVideoQualityProvider.H7v`, which calls none), that one call ([isTranscodeBuilderShape]) handed a size read
+ * The one instance method loading [TRANSCODE_DIMENSION] and reading the server's reply with
+ * JSONObject.optInt, its one call to a transcode builder ([isTranscodeBuilderShape]) handed a size read
  * from that reply, and the route from the upload that call is handed to its share type: the upload's
  * one field of a class declaring a share type field, and that field. Builds differ in how the method
  * reaches the upload (a field of `this` on most, a field of `this` cast to a merged class on some) and
@@ -698,7 +583,7 @@ internal fun BytecodePatchContext.findUploadSettings(): UploadSettings {
     val readers = classesLoadingString(TRANSCODE_DIMENSION).flatMap { classDef ->
         classDef.methods.filter { method ->
             !AccessFlags.STATIC.isSet(method.accessFlags) && loadsString(method, TRANSCODE_DIMENSION) &&
-                method.calls { it.definingClass == JSON_OBJECT && it.name == "optInt" } && method.calls { it.isTranscodeBuilderShape() }
+                method.calls { it.definingClass == JSON_OBJECT && it.name == "optInt" }
         }
     }
     val method = readers.singleOrNull()

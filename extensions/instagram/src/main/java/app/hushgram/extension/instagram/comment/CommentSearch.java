@@ -76,8 +76,7 @@ public final class CommentSearch {
 
     /**
      * Injected before each return of the comments sheet screens' onViewCreated. Puts the search box
-     * right above the comments list, and with Keep your place in comments on (#895) hands the screen
-     * to {@link CommentPlace} too. Never throws.
+     * right above the comments list. Never throws.
      *
      * @param screen the comments fragment
      * @param view the screen's root view
@@ -85,9 +84,8 @@ public final class CommentSearch {
     public static void contentShown(Object screen, Object view) {
         try {
             HookStatus.invoked(FamilyNames.COMMENT_SEARCH);
-            if (!(view instanceof ViewGroup)) return;
-            if (on()) add((ViewGroup) view);
-            if (CommentPlace.on()) CommentPlace.shown(screen, (ViewGroup) view);
+            if (!(view instanceof ViewGroup) || !on()) return;
+            add((ViewGroup) view);
         } catch (Throwable failure) {
             HookStatus.threw(FamilyNames.COMMENT_SEARCH, HOOK, failure);
         }
@@ -386,13 +384,6 @@ public final class CommentSearch {
         row.postDelayed(() -> {
             if (row.getForeground() == tint) row.setForeground(before);
         }, FLASH_MILLIS);
-    }
-
-    /** The comments list under [root]: Instagram's by its id, or else the first RecyclerView. */
-    @Nullable
-    static ViewGroup list(ViewGroup root) {
-        View byId = byName(root, LIST);
-        return byId instanceof ViewGroup ? (ViewGroup) byId : recycler(root);
     }
 
     @Nullable

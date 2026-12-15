@@ -68,7 +68,7 @@ public class ActiveSavesTest {
         PauseForTests.resume();
         // With the sign-in notice and the view button both above the list, Downloads sits under
         // the fold of this small screen. The notice has nothing to do with saves.
-        HushgramPreferenceFragment.riskNoticeOffForTests = true;
+        Settings.SIGN_IN_NOTICE_HIDDEN.save(true);
         Settings.CATEGORY_PAGES.save(false);
     }
 
@@ -87,7 +87,7 @@ public class ActiveSavesTest {
         if (controller != null) controller.close();
         PatchFamily.inBuildForTests = null;
         PauseForTests.resume();
-        HushgramPreferenceFragment.riskNoticeOffForTests = false;
+        Settings.SIGN_IN_NOTICE_HIDDEN.resetToDefault();
         Settings.CATEGORY_PAGES.resetToDefault();
     }
 

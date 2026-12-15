@@ -26,7 +26,6 @@ import com.android.tools.smali.dexlib2.iface.ClassDef
 import com.android.tools.smali.dexlib2.iface.Method
 import com.android.tools.smali.dexlib2.iface.instruction.FiveRegisterInstruction
 import com.android.tools.smali.dexlib2.iface.instruction.Instruction
-import com.android.tools.smali.dexlib2.iface.instruction.NarrowLiteralInstruction
 import com.android.tools.smali.dexlib2.iface.instruction.OffsetInstruction
 import com.android.tools.smali.dexlib2.iface.instruction.OneRegisterInstruction
 import com.android.tools.smali.dexlib2.iface.instruction.ReferenceInstruction
@@ -92,11 +91,7 @@ class ClearModeHookTest {
         val declared = ExtensionDex.classDef(CLEAR_MODE).methods
             .filter { AccessFlags.PUBLIC.isSet(it.accessFlags) && AccessFlags.STATIC.isSet(it.accessFlags) }
             .map { "${it.name}(${it.parameterTypes.joinToString("")})${it.returnType}" }
-        val stubs = listOf(
-            "$CLEAR_MODE_ENTER_STUB($anyType$anyType)V", "$CLEAR_MODE_ID_STUB($anyType)$stringType",
-            "$CLEAR_MODE_ACTION_STUB($anyType)$anyType", "$CLEAR_MODE_SET_ACTION_STUB($anyType$anyType)V",
-            "${CLEAR_MODE_CHROME_STUB}(${anyType}F)V", "$CLEAR_MODE_LEAVE_STUB($anyType$anyType$anyType)V",
-        )
+        val stubs = listOf("$CLEAR_MODE_ENTER_STUB($anyType$anyType)V", "$CLEAR_MODE_ID_STUB($anyType)$stringType")
         for (signature in hooks.map { it.substringAfter("->") } + stubs) {
             assertTrue("$signature is not in the extension: $declared", signature in declared)
         }
@@ -265,14 +260,14 @@ class ClearModeHookTest {
         assertEquals("the scrubber isn't what a yes builds", scrubberChild, scrubberRow[asks + 3].type())
         assertEquals("the thumb's test was hooked", 1, scrubberRow.count { it.referenceText() == CLEAR_MODE_SCRUBBER })
 
-        // The chrome setter: the holder, the alpha asked for and the one it holds, right after reading
-        // that one, and the answer goes where the asked one was, ahead of Instagram's own compare and store.
+        // The chrome setter: the alpha asked for and the one it holds, right after reading that one,
+        // and the answer goes where the asked one was, ahead of Instagram's own compare and store.
         val chrome = context.method(holder, "updateChrome")
         val holds = chrome.indexOfFirst { it.referenceText() == CLEAR_MODE_CHROME_ALPHA }
         assertEquals("the held alpha isn't read just before", floatValue, chrome[holds - 2].referenceText())
         assertEquals(Opcode.MOVE_RESULT, chrome[holds - 1].opcode)
         // Three locals, then this and the alpha asked for.
-        assertCall("the chrome setter's hook", chrome[holds], CLEAR_MODE_CHROME_ALPHA, listOf(3, 4, 1))
+        assertCall("the chrome setter's hook", chrome[holds], CLEAR_MODE_CHROME_ALPHA, listOf(4, 1))
         assertEquals(Opcode.MOVE_RESULT, chrome[holds + 1].opcode)
         assertEquals("the answer goes where the asked alpha was", 4, (chrome[holds + 1] as OneRegisterInstruction).registerA)
         assertEquals("the lock isn't read next", "$holder->locked:$function0", chrome[holds + 2].referenceText())
@@ -303,19 +298,6 @@ class ClearModeHookTest {
         )
         assertEquals(item, reelId[0].type())
         assertEquals("$item->getId()$stringType", reelId[1].referenceText())
-        // The extension gives a holder its buttons back through the holder's own setter (#740).
-        val setChrome = context.method(CLEAR_MODE, CLEAR_MODE_CHROME_STUB)
-        assertEquals(
-            listOf(Opcode.CHECK_CAST, Opcode.INVOKE_VIRTUAL, Opcode.RETURN_VOID),
-            setChrome.take(3).map { it.opcode },
-        )
-        assertEquals(holder, setChrome[0].type())
-        assertEquals("$holder->updateChrome(F)V", setChrome[1].referenceText())
-        assertEquals("the holder and the alpha go in", listOf(0, 1), setChrome[1].registers())
-        // With a turn-on to hook, the action stays as Instagram set it.
-        for (stub in listOf(CLEAR_MODE_ACTION_STUB, CLEAR_MODE_SET_ACTION_STUB)) {
-            assertTrue("$stub was filled", context.method(CLEAR_MODE, stub).none { it.opcode == Opcode.CHECK_CAST })
-        }
     }
 
     /**
@@ -404,9 +386,6 @@ class ClearModeHookTest {
             Shape(jumpToHold = true) to "jumps past its read of the alpha it holds",
             Shape(alphaHigh = true) to "keeps the alphas in v18 and v1, which the hook's call can't name",
             Shape(askedOverwritten = true) to "ReelHolder;->updateChrome writes over parameter 0",
-            Shape(holderOverwritten = true) to "ReelHolder;->updateChrome writes over this",
-            Shape(chromePublic = false) to "isn't public, so the extension can't give a reel its buttons back",
-            Shape(holderPublic = false) to "isn't public, so the extension can't give a reel its buttons back",
             Shape(alphaStored = false) to "doesn't store the alpha it was asked for",
             Shape(scrollStates = 0) to "expected one method marked $REEL_SCROLL_STATE, found 0",
             Shape(scrollStates = 2) to "expected one method marked $REEL_SCROLL_STATE, found 2",
@@ -437,12 +416,7 @@ class ClearModeHookTest {
             assertTrue("$expected: ${failure.message}", failure.message!!.startsWith("Clean up Reels: Keep clear mode on: "))
             val written = context.written(classes)
             assertTrue("$expected: something was written to $written", written.isEmpty())
-            val stubs = context.classDefBy(CLEAR_MODE).methods.filter {
-                it.name in setOf(
-                    CLEAR_MODE_ENTER_STUB, CLEAR_MODE_ID_STUB, CLEAR_MODE_ACTION_STUB, CLEAR_MODE_SET_ACTION_STUB, CLEAR_MODE_CHROME_STUB,
-                    CLEAR_MODE_LEAVE_STUB,
-                )
-            }
+            val stubs = context.classDefBy(CLEAR_MODE).methods.filter { it.name == CLEAR_MODE_ENTER_STUB || it.name == CLEAR_MODE_ID_STUB }
             assertTrue("$expected: a stub was filled", stubs.none { stub -> stub.code().any { it.opcode == Opcode.CHECK_CAST } })
         }
     }
@@ -507,9 +481,7 @@ class ClearModeHookTest {
      * first thing in the pager listener's page report and the exit button's render, in front of
      * the seek bar row's test of whether to draw the scrubber, right after the reel holder's chrome
      * setter reads the alpha it holds, right after the pager listener's scroll state change reads
-     * the pager, and right after the viewer's setup gives the handler its turn-on action. 456, which
-     * has no turn-on method and draws the seek bar row inside the reel's render, gets the rest, and
-     * its stubs run, read and write the handler's action.
+     * the pager, and right after the viewer's setup gives the handler its turn-on action.
      */
     @Test
     fun eachDeclaredBuildGetsEveryHook() {
@@ -541,19 +513,10 @@ class ClearModeHookTest {
                 if (classDef.methods.any { method -> method.markers().any { it in markers } }) holders += ImmutableClassDef.of(classDef)
             }
         }
-        if (holders.isEmpty()) {
-            // 456 drops all nine markers, and on every build the handler's turn-on is inlined into its
-            // callers (386214574's LX/09HX;->A03, LX/0PHO;->A0E and LX/09Ip;->A0A read the handler's
-            // action and run it themselves), so everything is found by the strings it keeps.
-            assertTrue("$label: only 456 and later drop clear mode's markers", label.contains("-459.0.0.47.68-"))
-            anchoredBuild(bundle, label, declared)
-            return
-        }
         val methods = holders.flatMap { it.methods }
-        if (methods.count { CLEAR_MODE_ENABLE in it.markers() } != 1) {
-            // On 455 only the armeabi-v7a build 386113922 inlines the turn-on into its callers (LX/08KX;->FtW,
-            // LX/08Lq;->A0B and LX/0JfZ;->invoke) and keeps the markers: Clean up Reels goes in without Keep clear mode on there.
-            assertTrue("$label: only 386113922 inlines the turn-on and keeps the markers", label.endsWith("-386113922"))
+        if (methods.count { CLEAR_MODE_ENABLE in it.markers() } > 1) {
+            // The x86 builds inline the turn-on into its callers: Clean up Reels goes in without Keep clear mode on there.
+            assertTrue("$label: only the x86 builds inline the turn-on", label.endsWith("-385914518") || label.endsWith("-385914558"))
             val context = PatchContexts.of((holders + ExtensionDex.classDef(CLEAR_MODE)).distinctBy { it.type })
             assertNull("$label: Keep clear mode on is left out", context.findClearModeWhereItFits())
             return
@@ -584,7 +547,12 @@ class ClearModeHookTest {
         context.keepClearMode()
 
         val name = label
-        val after = { method: Method -> context.now(method) }
+        val after = { method: Method ->
+            context.mutableClassDefBy(method.definingClass).methods.single {
+                it.name == method.name && it.returnType == method.returnType &&
+                    it.parameterTypes.map(Any::toString) == method.parameterTypes.map(Any::toString)
+            }.code()
+        }
 
         // The turn-on: this and the reason, right after the action's call, and the branch around a
         // missing action lands past the hook.
@@ -597,434 +565,18 @@ class ClearModeHookTest {
         assertEquals("$name: the reason is the one the action got", newEnable[entered - 1].registers().last(), enableThis + 1)
         assertEquals("$name: a missing action skips the turn-on's hook", entered + 1, newEnable.target(newEnable.indexOfFirst { it.opcode == Opcode.IF_EQZ }))
 
-        val enableAction = enable.code().filter { it.opcode == Opcode.IGET_OBJECT }
-            .map { (it as ReferenceInstruction).reference as FieldReference }.single { it.definingClass == handlerType }
-        sharedHooks(context, name, declared, Sites(dismiss, enabled, paged, render, chrome, scrolled, setup), handlerType, itemType, enableAction.name)
-
-        // The seek bar row: the reel state's flag, read off this through the row's state, goes in with
-        // Instagram's unboxed answer right before the row tests it, and the row tests what comes back.
-        val newRow = after(scrubberRow)
-        assertEquals("$name: the seek bar row grew", scrubberRow.code().size + 10, newRow.size)
-        val asks = newRow.indexOfFirst { it.referenceText() == CLEAR_MODE_SCRUBBER }
-        assertEquals("$name: the seek bar row asks once", 1, newRow.count { it.referenceText() == CLEAR_MODE_SCRUBBER })
-        assertEquals("$name: Instagram's answer is unboxed just before", "Ljava/lang/Boolean;->booleanValue()Z", newRow[asks - 10].referenceText())
-        val shown = (newRow[asks - 9] as OneRegisterInstruction).registerA
-        val flag = (newRow[asks - 8] as TwoRegisterInstruction).registerA
-        assertEquals("$name: the row itself is what the flag is read from", scrubberRow.implementation!!.registerCount - 2, (newRow[asks - 8] as TwoRegisterInstruction).registerB)
-        val rowStateField = (newRow[asks - 7] as ReferenceInstruction).reference as FieldReference
-        assertEquals("$name: the row's state is the row's own", scrubberRow.definingClass, rowStateField.definingClass)
-        val reelStateField = (newRow[asks - 5] as ReferenceInstruction).reference as FieldReference
-        assertEquals("$name: the reel's state is the row state's", rowStateField.type, reelStateField.definingClass)
-        val flagField = (newRow[asks - 3] as ReferenceInstruction).reference as FieldReference
-        assertEquals("$name: the flag is the reel state's", reelStateField.type, flagField.definingClass)
-        assertEquals("$name: the flag is a yes or no", "Z", flagField.type)
-        assertTrue("$name: the flag goes in the answer's register", flag != shown)
-        assertEquals("$name: the flag's read", Opcode.IGET_BOOLEAN, newRow[asks - 3].opcode)
-        for (at in listOf(asks - 7, asks - 5, asks - 3)) {
-            val read = newRow[at] as TwoRegisterInstruction
-            assertEquals("$name: the read ${at - asks} isn't from and into v$flag", listOf(flag, flag), listOf(read.registerA, read.registerB))
-        }
-        for (at in listOf(asks - 6, asks - 4)) {
-            assertEquals("$name: the null test ${at - asks} isn't of v$flag", flag, (newRow[at] as OneRegisterInstruction).registerA)
-            assertEquals("$name: a missing state at ${at - asks} isn't a no", asks - 1, newRow.target(at))
-        }
-        assertEquals("$name: a read flag skips the no", asks, newRow.target(asks - 2))
-        assertEquals("$name: the no goes in v$flag", flag, (newRow[asks - 1] as OneRegisterInstruction).registerA)
-        assertEquals("$name: the hook hands over the answer and the flag", listOf(shown, flag), newRow[asks].registers())
-        assertEquals("$name: the answer goes back where it was", shown, (newRow[asks + 1] as OneRegisterInstruction).registerA)
-        assertEquals("$name: Instagram's own test follows", Opcode.IF_EQZ, newRow[asks + 2].opcode)
-        assertEquals("$name: the test is of the answer", shown, (newRow[asks + 2] as OneRegisterInstruction).registerA)
-
-        val enter = context.method(CLEAR_MODE, CLEAR_MODE_ENTER_STUB)
-        assertEquals("$name: the stub calls the handler's turn-on", "$handlerType->${enable.name}($reasonType)V", enter[2].referenceText())
-        val reelId = context.method(CLEAR_MODE, CLEAR_MODE_ID_STUB)
-        assertEquals("$name: the stub reads the reel's id", "$itemType->getId()$stringType", reelId[1].referenceText())
-        for (stub in listOf(CLEAR_MODE_ACTION_STUB, CLEAR_MODE_SET_ACTION_STUB)) {
-            assertTrue("$name: $stub was filled", context.method(CLEAR_MODE, stub).none { it.opcode == Opcode.CHECK_CAST })
-        }
-    }
-
-    /**
-     * 456 by the strings it keeps: the reason naming the swipe away, the reel state naming its clear
-     * mode flag, and the pager listener's two traces. The slice carries those, every class reading
-     * the reason's constants or taking the reason, every class holding the reel state, every class
-     * touching the handler's fields, and the types the hooks' methods tell apart or call.
-     */
-    private fun anchoredBuild(bundle: File, label: String, declared: Boolean) {
-        val name = label
-        val loading = FixtureDex.classesLoadingAny(
-            bundle, setOf(CLEAR_MODE_SWIPED_AWAY, CLEAR_MODE_FLAG_NAME, REEL_PAGE_SELECTED_TRACE, REEL_SCROLL_STATE_TRACE),
-        )
-        val byType = loading.associateBy { it.type }
-        val reasonType = loading.single { reason ->
-            reason.superclass == "Ljava/lang/Enum;" && reason.methods.any { it.name == "<clinit>" && FixtureDex.loads(it, CLEAR_MODE_SWIPED_AWAY, byType) }
-        }.type
-        val stateType = loading.single { state ->
-            state.methods.any { it.name == "toString" && FixtureDex.loads(it, CLEAR_MODE_FLAG_NAME, byType) }
-        }.type
-        val near = walk(bundle, setOf(reasonType, stateType)) { classDef ->
-            classDef.fields.any { it.type == stateType } || classDef.methods.any { method ->
-                method.parameterTypes.any { it.toString() == reasonType } ||
-                    method.code().any { (it as? ReferenceInstruction)?.reference.let { ref -> ref is FieldReference && ref.definingClass == reasonType } }
-            }
-        }
-        // Each class with an action and a turn-off taking the reason may be the handler. 457's armeabi-v7a
-        // (386314340) inlines the turn-off into its callers, so there it's the class with an action whose
-        // other action, the turn-off's, a method touching the reason reads off it and runs with two objects.
-        val turnOffActions = near.flatMap { it.methods }.flatMap { method ->
-            val code = method.code()
-            code.indices.mapNotNull { at ->
-                val call = code[at].methodRef()
-                val read = code.getOrNull(at - 2)
-                if (code[at].opcode != Opcode.INVOKE_INTERFACE || call?.name != "invoke" || call.parameterTypes.size != 2 ||
-                    read?.opcode != Opcode.IGET_OBJECT
-                ) {
-                    return@mapNotNull null
-                }
-                ((read as ReferenceInstruction).reference as FieldReference).takeIf { it.type == call.definingClass }
-            }
-        }
-        // That handler takes no reason and reads none of its constants, so it isn't near them.
-        val nearTypes = near.mapTo(HashSet()) { it.type }
-        val inlinedHandlers = FixtureDex.classes(bundle, turnOffActions.map { it.definingClass }.filterTo(HashSet()) { it !in nearTypes }).values
-        val handlers = (near + inlinedHandlers).filter { holder ->
-            holder.instanceFields.any { it.type == function1 } && (
-                holder.methods.any { method ->
-                    method.returnType == "V" && method.parameterTypes.size == 2 && method.parameterTypes[1].toString() == reasonType
-                } || turnOffActions.any { it.definingClass == holder.type }
-            )
-        }
-        val handlerTypes = handlers.map { it.type }.toSet()
-        assertTrue("$name: no class may be the handler", handlerTypes.isNotEmpty())
-        val items = handlers.flatMap { it.methods }.filter { it.parameterTypes.size == 2 && it.parameterTypes[1].toString() == reasonType }
-            .map { it.parameterTypes[0].toString() }
-        // Where the turn-off is inlined, its action's type and every type the exit button holds, the reel among them.
-        val inlinedTypes = handlers.flatMap { it.instanceFields }.map { it.type }.filter { it != function1 } +
-            near.filter { holder -> holder.instanceFields.any { it.type == stateType } && holder.instanceFields.any { it.type in handlerTypes } }
-                .flatMap { it.instanceFields }.map { it.type }
-        val takingReason = near.flatMap { it.methods }.filter { method -> method.parameterTypes.any { it.toString() == reasonType } }
-        val tagged = takingReason.flatMap { it.code() }.filter { it.opcode == Opcode.INSTANCE_OF }.mapNotNull { it.type() }
-        val scrollStates = loading.flatMap { it.methods }.filter { FixtureDex.loads(it, REEL_SCROLL_STATE_TRACE, byType) }
-            .flatMap { it.parameterTypes.map(Any::toString) }
-        val buttons = near.filter { holder -> holder.instanceFields.any { it.type == stateType } && holder.instanceFields.any { it.type in handlerTypes } }
-        val called = buttons.flatMap { it.methods }.flatMap { it.code() }.mapNotNull { it.methodRef()?.definingClass }.filter { it.startsWith("LX/") }
-        val touching = walk(bundle, handlerTypes) { classDef ->
-            classDef.methods.any { method ->
-                method.code().any { (it as? ReferenceInstruction)?.reference.let { ref -> ref is FieldReference && ref.definingClass in handlerTypes } }
-            }
-        }
-        val known = (loading + near + touching).mapTo(HashSet()) { it.type }
-        val types = (items + inlinedTypes + handlerTypes + tagged + scrollStates + called).filter { it.startsWith("L") && it !in known }.toSet()
-        // Pinch for clear mode's pinch listener, the one whose scale end logs a pinch.
-        val pinchListeners = FixtureDex.classesLoading(bundle, PINCH_TO_ZOOM)
-        assertTrue("$name: nothing loads $PINCH_TO_ZOOM", pinchListeners.isNotEmpty())
-        // The seek bar row's builder (458): the static methods loading the row's transition key, what
-        // they take, the row's state among it, and what they make, the scrubber among it.
-        val rowBuilders = FixtureDex.classesLoading(bundle, SCRUBBER_ROW_TRANSITION)
-        val rowBuildersByType = rowBuilders.associateBy { it.type }
-        val rowBuilderMethods = rowBuilders.flatMap { it.methods }.filter {
-            AccessFlags.STATIC.isSet(it.accessFlags) && FixtureDex.loads(it, SCRUBBER_ROW_TRANSITION, rowBuildersByType)
-        }
-        assertTrue("$name: no static method loads the seek bar row's key", rowBuilderMethods.isNotEmpty())
-        val rowTypes = rowBuilderMethods.flatMap { method ->
-            method.parameterTypes.map(Any::toString) + method.code().filter { it.opcode == Opcode.NEW_INSTANCE }.mapNotNull { it.type() }
-        }.filterTo(HashSet()) { it.startsWith("LX/") }
-        val sliced = (loading + near + touching + rowBuilders + pinchListeners + FixtureDex.classes(bundle, types + rowTypes).values)
-            .distinctBy { it.type }
-        val classes = FixtureDex.withStringPools(bundle, sliced).distinctBy { it.type } +
-            ExtensionDex.classDef(CLEAR_MODE) + ExtensionDex.classDef(MUTE_ICON_TYPE) + ExtensionDex.classDef(REEL_PINCH_CLEAR_MODE)
-        val context = PatchContexts.of(classes.distinctBy { it.type })
-
-        val found = context.findClearMode()
-        // Clean up Reels finds the pinch's places before Keep clear mode on changes anything.
-        val pinch = context.findPinchClearMode(found)
-        assertNull("$name: there's a turn-on to hook", found.enable)
-        assertNull("$name: there's a seek bar row to hook", found.row)
-        // 458 builds the row through the row's own static builder, and the hook goes in there.
-        val scrubberAdd = found.scrubberAdd ?: throw AssertionError("$name: the seek bar row's builder wasn't found")
-        val rowBuilder = scrubberAdd.method
-        assertTrue(
-            "$name: the row's builder isn't a static method loading the row's key",
-            rowBuilderMethods.any { it.definingClass == rowBuilder.definingClass && it.name == rowBuilder.name },
-        )
-        val stockRowBuilder = rowBuilder.code()
-        assertEquals("$name: the reason is the one naming the swipe away", reasonType, found.reason)
-        val handlerType = found.handler
-        val itemType = found.item
-        val action = found.action
-        assertEquals("$name: the action is the handler's own", handlerType, action.substringBefore("->"))
-        assertEquals("$name: the action is a Function1", function1, action.substringAfter(":"))
-        val actionName = action.substringAfter("->").substringBefore(":")
-        // The handler's callers run the action themselves, with one of the reason's constants.
-        val runs = classes.flatMap { it.methods }.filter { method ->
-            val code = method.code()
-            code.any { it.opcode == Opcode.IGET_OBJECT && it.referenceText() == action } &&
-                code.any { it.opcode == Opcode.SGET_OBJECT && (it as ReferenceInstruction).reference.let { ref -> ref is FieldReference && ref.definingClass == reasonType } } &&
-                code.any { it.methodRef()?.let { call -> call.definingClass == function1 && call.name == "invoke" } == true }
-        }
-        assertTrue("$name: nothing runs the handler's action with a reason", runs.isNotEmpty())
-        assertTrue("$name: the paged report doesn't load its trace", FixtureDex.loads(found.paged, REEL_PAGE_SELECTED_TRACE, byType))
-        assertTrue("$name: the scroll state change doesn't load its trace", FixtureDex.loads(found.scrolled, REEL_SCROLL_STATE_TRACE, byType))
-        assertTrue("$name: the viewer's turn-on doesn't take the reason", reasonType in found.enabled.parameterTypes.map(Any::toString))
-        assertEquals("$name: the exit button isn't one of the classes holding the reel state", true, found.button.definingClass in buttons.map { it.type })
-
-        context.keepClearMode()
-
-        sharedHooks(
-            context, name, declared,
-            Sites(found.dismiss, found.enabled, found.paged, found.button, found.chrome, found.scrolled, found.setup, found.inlined),
-            handlerType, itemType, actionName,
-        )
-
-        // The turn-on's hook goes nowhere, and the seek bar's goes into the row's builder alone.
-        val patched = classes.map { it.type }.distinct().flatMap { type -> context.classDefBy(type).methods.toList() }
-        val entering = patched.filter { method -> method.code().any { it.referenceText() == CLEAR_MODE_ENTERED } }
-        assertTrue("$name: $CLEAR_MODE_ENTERED went into ${entering.map { it.name }}", entering.isEmpty())
-        val asking = patched.filter { method -> method.code().any { it.referenceText() == CLEAR_MODE_SCRUBBER } }
+        // The turn-off: this, the reel and the reason, placed the same way.
+        val newDismiss = after(dismiss)
+        assertEquals("$name: the turn-off grew", dismiss.code().size + 1, newDismiss.size)
+        val left = newDismiss.indexOfFirst { it.referenceText() == CLEAR_MODE_LEFT }
+        val dismissThis = dismiss.implementation!!.registerCount - 3
         assertEquals(
-            "$name: the methods asking about the seek bar",
-            listOf("${rowBuilder.definingClass}->${rowBuilder.name}"), asking.map { "${it.definingClass}->${it.name}" },
+            "$name: the turn-off hands over this, the reel and the reason",
+            listOf(dismissThis, dismissThis + 1, dismissThis + 2),
+            newDismiss[left].registers(),
         )
-        scrubberAddHook(name, scrubberAdd, stockRowBuilder, context.now(rowBuilder), stateType)
-
-        // The stubs run the action the handler's callers run, and read and write it for the extension.
-        val enter = context.method(CLEAR_MODE, CLEAR_MODE_ENTER_STUB)
-        assertEquals(
-            "$name: the turn-on stub",
-            listOf(Opcode.CHECK_CAST, Opcode.IGET_OBJECT, Opcode.IF_EQZ, Opcode.INVOKE_INTERFACE, Opcode.RETURN_VOID),
-            enter.take(5).map { it.opcode },
-        )
-        assertEquals("$name: the turn-on stub casts to the handler", handlerType, enter[0].type())
-        assertEquals("$name: the turn-on stub reads the action", action, enter[1].referenceText())
-        assertEquals("$name: the turn-on stub runs it", "$function1->invoke($anyType)$anyType", enter[3].referenceText())
-        assertEquals("$name: the turn-on stub runs it with the reason", listOf(0, 1), enter[3].registers())
-        assertEquals("$name: no action skips the run", 4, enter.target(2))
-        val read = context.method(CLEAR_MODE, CLEAR_MODE_ACTION_STUB)
-        assertEquals("$name: the action stub", listOf(Opcode.CHECK_CAST, Opcode.IGET_OBJECT, Opcode.RETURN_OBJECT), read.take(3).map { it.opcode })
-        assertEquals("$name: the action stub reads the action", action, read[1].referenceText())
-        val write = context.method(CLEAR_MODE, CLEAR_MODE_SET_ACTION_STUB)
-        assertEquals(
-            "$name: the set action stub",
-            listOf(Opcode.CHECK_CAST, Opcode.CHECK_CAST, Opcode.IPUT_OBJECT, Opcode.RETURN_VOID),
-            write.take(4).map { it.opcode },
-        )
-        assertEquals("$name: the set action stub casts to the handler", handlerType, write[0].type())
-        assertEquals("$name: the set action stub casts the action", function1, write[1].type())
-        assertEquals("$name: the set action stub writes the action", action, write[2].referenceText())
-        val reelId = context.method(CLEAR_MODE, CLEAR_MODE_ID_STUB)
-        assertEquals("$name: the stub reads the reel's id", "$itemType->getId()$stringType", reelId[1].referenceText())
-
-        pinchHooks(context, name, pinch, found.button, itemType)
-    }
-
-    /**
-     * Pinch for clear mode (#744) from 459: the pinch listener, a SimpleOnGestureListener that is
-     * also its scale detector's listener and whose scale end logs a pinch, holds the reel Keep clear
-     * mode on found in one field, and its scale end hands that reel to [PINCH_CLEAR_MODE_SCALED]
-     * first thing, read into its first local from `this`. Nothing else in the scale end changes. In
-     * the exit button's render, which Keep clear mode on hooked first, the icon's drawable goes
-     * through [CLEAR_MODE_EXIT_ICON] right before the icon's call, and the circle and the tap each go
-     * through [CLEAR_MODE_EXIT_PART] right after their move-results, with the modifier they were
-     * handed, cast back. Nothing else in the render moves.
-     */
-    private fun pinchHooks(
-        context: BytecodePatchContext,
-        name: String,
-        found: PinchClearModeHooks,
-        button: Method,
-        itemType: String,
-    ) {
-        val listener = context.classDefBy(found.listener)
-        assertEquals("$name: the pinch listener is a gesture listener", "Landroid/view/GestureDetector\$SimpleOnGestureListener;", listener.superclass)
-        assertTrue("$name: and its scale detector's", "Landroid/view/ScaleGestureDetector\$OnScaleGestureListener;" in listener.interfaces.map(Any::toString))
-        assertEquals("$name: its field holds the reel", itemType, found.item.type)
-        assertEquals("$name: the field is the listener's own", found.listener, found.item.definingClass)
-        assertEquals("$name: the exit button is Keep clear mode on's", "$button", "${found.button}")
-        val first = found.parts ?: throw AssertionError("$name: the exit button's parts weren't found")
-        val scaleEnd = {
-            context.mutableClassDefBy(found.listener).methods.single {
-                it.name == "onScaleEnd" && it.parameterTypes.map(Any::toString) == listOf("Landroid/view/ScaleGestureDetector;")
-            }
-        }
-        val stockEnd = scaleEnd().code()
-        val endRegisters = scaleEnd().implementation!!.registerCount
-        val renderMethod = {
-            context.mutableClassDefBy(button.definingClass).methods.single {
-                it.name == button.name && it.returnType == button.returnType &&
-                    it.parameterTypes.map(Any::toString) == button.parameterTypes.map(Any::toString)
-            }
-        }
-        val render = { renderMethod().code() }
-        val before = render()
-        // Keep clear mode on went into this render first and moved its places, so they're read again
-        // from the hooked render, the way the patch reads them.
-        val parts = renderMethod().exitButtonParts()
-        assertTrue("$name: the exit button kept its registers through Keep clear mode on", parts.sameShape(first))
-        assertEquals("$name: the icon's call", EXIT_BUTTON_DRAWABLE, before[parts.icon].methodRef()?.parameterTypes?.first()?.toString())
-        assertEquals("$name: the tap's answer is what the icon gets", parts.tapAnswer, before[parts.icon].registers()[1])
-        assertEquals("$name: the tap's move-result", parts.tapAnswer, (before[parts.tap + 1] as OneRegisterInstruction).registerA)
-        assertEquals("$name: the circle's move-result", parts.circleAnswer, (before[parts.circle + 1] as OneRegisterInstruction).registerA)
-
-        context.pinchClearMode(found)
-
-        val end = scaleEnd().code()
-        assertEquals("$name: three instructions go first into the scale end", stockEnd.size + 3, end.size)
-        assertEquals("$name: `this` moved into the first local", Opcode.MOVE_OBJECT_FROM16, end[0].opcode)
-        assertEquals("$name: from `this`", listOf(0, endRegisters - 2), (end[0] as TwoRegisterInstruction).let { listOf(it.registerA, it.registerB) })
-        assertEquals("$name: the reel read from the listener", Opcode.IGET_OBJECT, end[1].opcode)
-        assertEquals("$name: from its field", found.itemField, end[1].referenceText())
-        assertEquals("$name: into the first local", listOf(0, 0), (end[1] as TwoRegisterInstruction).let { listOf(it.registerA, it.registerB) })
-        assertCall("$name: the pinch hook", end[2], PINCH_CLEAR_MODE_SCALED, listOf(0))
-        assertEquals("$name: nothing else in the scale end changes", stockEnd.map { it.opcode }, end.drop(3).map { it.opcode })
-
-        val after = render()
-        assertEquals("$name: eight instructions go into the render", before.size + 8, after.size)
-        val icons = after.indices.filter { after[it].referenceText() == CLEAR_MODE_EXIT_ICON }
-        assertEquals("$name: one icon hook", 1, icons.size)
-        val icon = icons.single()
-        assertEquals("$name: the icon hook takes the icon's drawable", listOf(parts.iconDrawable), after[icon].registers())
-        assertEquals("$name: and answers into it", parts.iconDrawable, (after[icon + 1] as OneRegisterInstruction).registerA)
-        assertEquals("$name: right before the icon's call", "${before[parts.icon].methodRef()}", "${after[icon + 2].methodRef()}")
-        val kept = after.indices.filter { after[it].referenceText() == CLEAR_MODE_EXIT_PART }
-        assertEquals("$name: the circle and the tap", 2, kept.size)
-        val (circle, tap) = kept
-        assertEquals("$name: the circle's hook right after its move-result", "${before[parts.circle].methodRef()}", "${after[circle - 2].methodRef()}")
-        assertCall("$name: the circle's hook", after[circle], CLEAR_MODE_EXIT_PART, listOf(parts.circleBefore, parts.circleAnswer))
-        assertEquals("$name: the tap's hook right after its move-result", "${before[parts.tap].methodRef()}", "${after[tap - 2].methodRef()}")
-        assertCall("$name: the tap's hook", after[tap], CLEAR_MODE_EXIT_PART, listOf(parts.tapBefore, parts.tapAnswer))
-        assertEquals("$name: the tap's hook goes before the icon's", icon - 3, tap)
-        for ((at, answer) in listOf(circle to parts.circleAnswer, tap to parts.tapAnswer)) {
-            assertEquals("$name: the part's answer", Opcode.MOVE_RESULT_OBJECT, after[at + 1].opcode)
-            assertEquals("$name: into the part's register", answer, (after[at + 1] as OneRegisterInstruction).registerA)
-            assertEquals("$name: cast back", Opcode.CHECK_CAST, after[at + 2].opcode)
-            assertEquals("$name: to the modifier", parts.modifier, after[at + 2].type())
-        }
-        val unhooked = after.filterIndexed { at, _ -> at !in (icon..icon + 1) && at !in (circle..circle + 2) && at !in (tap..tap + 2) }
-        assertEquals("$name: nothing else in the render changes", before.map { it.opcode }, unhooked.map { it.opcode })
-    }
-
-    /** Hide the exit button in clear mode (#744): every hook it and Pinch for clear mode write is in the extension, public and static. */
-    @Test
-    fun thePinchHooksAreInTheExtension() {
-        val declared = ExtensionDex.classDef(REEL_PINCH_CLEAR_MODE).methods
-            .filter { AccessFlags.PUBLIC.isSet(it.accessFlags) && AccessFlags.STATIC.isSet(it.accessFlags) }
-            .map { "${it.definingClass}->${it.name}(${it.parameterTypes.joinToString("")})${it.returnType}" }
-        for (hook in listOf(PINCH_CLEAR_MODE_SCALED, CLEAR_MODE_EXIT_ICON, CLEAR_MODE_EXIT_PART, PINCH_CLEAR_MODE_TOUCH)) {
-            assertTrue("$hook is not in the extension: $declared", hook in declared)
-        }
-    }
-
-    /** A render shaped like 456's exit button, with [tapAnswer] and the instructions in [between] the tap and the icon. */
-    private fun exitRender(tapAnswer: Int = 4, between: String = "", icons: Int = 1, jumpToIcon: Boolean = false): Method {
-        val shapes = "Lfixture/Shapes;"
-        val modifier = "Lfixture/Modifier;"
-        val drawable = EXIT_BUTTON_DRAWABLE
-        return method(button, "render", listOf(modifier), "Lfixture/Node;", 9, """
-            const/4 v0, 0x0
-            const/4 v1, 0x0
-            const/4 v2, 0x0
-            ${if (jumpToIcon) "if-eqz v0, :icon" else "nop"}
-            invoke-static { v2, v8 }, $shapes->circle($drawable$modifier)$modifier
-            move-result-object v3
-            invoke-static { v3, v0 }, $shapes->tap(${modifier}Lkotlin/jvm/functions/Function1;)$modifier
-            move-result-object v$tapAnswer
-            $between
-            :icon
-            ${"invoke-static { v1, v$tapAnswer }, $shapes->icon($drawable$modifier)Lfixture/Node;\n".repeat(icons)}
-            move-result-object v5
-            return-object v5
-        """)
-    }
-
-    /** The exit button's parts are read where 456 has them, and a render shaped any other way is refused. */
-    @Test
-    fun theExitButtonsPartsAreFoundOnlyWhereTheyFit() {
-        val parts = exitRender().exitButtonParts()
-        assertEquals("the icon", 8, parts.icon)
-        assertEquals("its drawable", 1, parts.iconDrawable)
-        assertEquals("the circle", 4, parts.circle)
-        assertEquals("its answer", 3, parts.circleAnswer)
-        assertEquals("the modifier handed to it", 8, parts.circleBefore)
-        assertEquals("the tap", 6, parts.tap)
-        assertEquals("its answer", 4, parts.tapAnswer)
-        assertEquals("the modifier handed to it", 3, parts.tapBefore)
-        assertEquals("Lfixture/Modifier;", parts.modifier)
-        for ((render, why) in listOf(
-            exitRender(tapAnswer = 3) to "writes a modifier over the one it was handed",
-            exitRender(between = "move-object v4, v3") to "doesn't get its modifier straight from the call adding its tap",
-            exitRender(icons = 2) to "expected one call building the exit button's icon, found 2",
-            exitRender(jumpToIcon = true) to "jumps into a place a hook goes",
-        )) {
-            val refused = assertThrows(PatchException::class.java) { render.exitButtonParts() }
-            assertTrue("${refused.message} isn't why: $why", refused.message!!.contains(why))
-        }
-    }
-
-    /** The methods both ways of finding clear mode hook the same way, and the turn-off's runs where it's inlined. */
-    private class Sites(
-        val dismiss: Method?,
-        val enabled: Method,
-        val paged: Method,
-        val render: Method,
-        val chrome: Method,
-        val scrolled: Method,
-        val setup: Method,
-        val inlined: InlinedTurnOff? = null,
-    )
-
-    /**
-     * The hooks every build gets, by markers or by what 456 keeps, where each goes: after the action's
-     * call in the handler's turn-off, in front of the viewer's own test of the pager's reel, first
-     * thing in the page report and the exit button's render, with the speaker in clear mode in the
-     * render's row, right after the chrome setter reads the alpha it holds, right after the scroll
-     * state change reads the pager, and right after the setup gives the handler its [action].
-     */
-    private fun sharedHooks(
-        context: BytecodePatchContext,
-        name: String,
-        declared: Boolean,
-        sites: Sites,
-        handlerType: String,
-        itemType: String,
-        action: String,
-    ) {
-        val after = { method: Method -> context.now(method) }
-        val dismiss = sites.dismiss
-        val enabled = sites.enabled
-        val paged = sites.paged
-        val render = sites.render
-        val chrome = sites.chrome
-        val scrolled = sites.scrolled
-        val setup = sites.setup
-
-        // The turn-off: this, the reel and the reason, right after the action's call, and the branch
-        // around a missing action lands past the hook.
-        if (dismiss == null) {
-            inlinedTurnOff(context, name, sites.inlined, handlerType)
-        } else {
-            val newDismiss = after(dismiss)
-            assertEquals("$name: the turn-off grew", dismiss.code().size + 1, newDismiss.size)
-            val left = newDismiss.indexOfFirst { it.referenceText() == CLEAR_MODE_LEFT }
-            val dismissThis = dismiss.implementation!!.registerCount - 3
-            assertEquals(
-                "$name: the turn-off hands over this, the reel and the reason",
-                listOf(dismissThis, dismissThis + 1, dismissThis + 2),
-                newDismiss[left].registers(),
-            )
-            assertEquals("$name: the turn-off's action comes just before", "invoke", newDismiss[left - 1].methodRef()?.name)
-            assertEquals("$name: a missing action skips the turn-off's hook", left + 1, newDismiss.target(newDismiss.indexOfFirst { it.opcode == Opcode.IF_EQZ }))
-            // The extension takes a reel out of clear mode for a pinch through that same turn-off (#744).
-            val reasonType = dismiss.parameterTypes[1].toString()
-            val leave = context.method(CLEAR_MODE, CLEAR_MODE_LEAVE_STUB)
-            assertEquals(
-                "$name: the leave stub",
-                listOf(Opcode.CHECK_CAST, Opcode.CHECK_CAST, Opcode.CHECK_CAST, Opcode.INVOKE_VIRTUAL, Opcode.RETURN_VOID),
-                leave.take(5).map { it.opcode },
-            )
-            assertEquals("$name: the leave stub casts", listOf(handlerType, itemType, reasonType), leave.take(3).map { it.type() })
-            assertEquals("$name: the leave stub runs the turn-off", "$handlerType->${dismiss.name}($itemType$reasonType)V", leave[3].referenceText())
-            assertEquals("$name: with the handler, the reel and the reason", listOf(0, 1, 2), leave[3].registers())
-        }
+        assertEquals("$name: the turn-off's action comes just before", "invoke", newDismiss[left - 1].methodRef()?.name)
+        assertEquals("$name: a missing action skips the turn-off's hook", left + 1, newDismiss.target(newDismiss.indexOfFirst { it.opcode == Opcode.IF_EQZ }))
 
         // The viewer's turn-on: the reel read off the pager goes through the extension and comes back
         // in the same register, cast to the reel, in front of Instagram's own test, and no reel only returns.
@@ -1092,6 +644,40 @@ class ClearModeHookTest {
             assertTrue("$name: a render the speaker can't go in is refused", rowAdd.exceptionOrNull() is PatchException)
         }
 
+        // The seek bar row: the reel state's flag, read off this through the row's state, goes in with
+        // Instagram's unboxed answer right before the row tests it, and the row tests what comes back.
+        val newRow = after(scrubberRow)
+        assertEquals("$name: the seek bar row grew", scrubberRow.code().size + 10, newRow.size)
+        val asks = newRow.indexOfFirst { it.referenceText() == CLEAR_MODE_SCRUBBER }
+        assertEquals("$name: the seek bar row asks once", 1, newRow.count { it.referenceText() == CLEAR_MODE_SCRUBBER })
+        assertEquals("$name: Instagram's answer is unboxed just before", "Ljava/lang/Boolean;->booleanValue()Z", newRow[asks - 10].referenceText())
+        val shown = (newRow[asks - 9] as OneRegisterInstruction).registerA
+        val flag = (newRow[asks - 8] as TwoRegisterInstruction).registerA
+        assertEquals("$name: the row itself is what the flag is read from", scrubberRow.implementation!!.registerCount - 2, (newRow[asks - 8] as TwoRegisterInstruction).registerB)
+        val rowStateField = (newRow[asks - 7] as ReferenceInstruction).reference as FieldReference
+        assertEquals("$name: the row's state is the row's own", scrubberRow.definingClass, rowStateField.definingClass)
+        val reelStateField = (newRow[asks - 5] as ReferenceInstruction).reference as FieldReference
+        assertEquals("$name: the reel's state is the row state's", rowStateField.type, reelStateField.definingClass)
+        val flagField = (newRow[asks - 3] as ReferenceInstruction).reference as FieldReference
+        assertEquals("$name: the flag is the reel state's", reelStateField.type, flagField.definingClass)
+        assertEquals("$name: the flag is a yes or no", "Z", flagField.type)
+        assertTrue("$name: the flag goes in the answer's register", flag != shown)
+        assertEquals("$name: the flag's read", Opcode.IGET_BOOLEAN, newRow[asks - 3].opcode)
+        for (at in listOf(asks - 7, asks - 5, asks - 3)) {
+            val read = newRow[at] as TwoRegisterInstruction
+            assertEquals("$name: the read ${at - asks} isn't from and into v$flag", listOf(flag, flag), listOf(read.registerA, read.registerB))
+        }
+        for (at in listOf(asks - 6, asks - 4)) {
+            assertEquals("$name: the null test ${at - asks} isn't of v$flag", flag, (newRow[at] as OneRegisterInstruction).registerA)
+            assertEquals("$name: a missing state at ${at - asks} isn't a no", asks - 1, newRow.target(at))
+        }
+        assertEquals("$name: a read flag skips the no", asks, newRow.target(asks - 2))
+        assertEquals("$name: the no goes in v$flag", flag, (newRow[asks - 1] as OneRegisterInstruction).registerA)
+        assertEquals("$name: the hook hands over the answer and the flag", listOf(shown, flag), newRow[asks].registers())
+        assertEquals("$name: the answer goes back where it was", shown, (newRow[asks + 1] as OneRegisterInstruction).registerA)
+        assertEquals("$name: Instagram's own test follows", Opcode.IF_EQZ, newRow[asks + 2].opcode)
+        assertEquals("$name: the test is of the answer", shown, (newRow[asks + 2] as OneRegisterInstruction).registerA)
+
         // The chrome setter: the alpha asked for and the one held, right after reading the held one,
         // and the answer goes back where the asked one was.
         val newChrome = after(chrome)
@@ -1102,19 +688,9 @@ class ClearModeHookTest {
         assertEquals("$name: the held alpha is kept", Opcode.MOVE_RESULT, newChrome[holds - 1].opcode)
         val heldAlpha = (newChrome[holds - 1] as OneRegisterInstruction).registerA
         val askedAlpha = chrome.implementation!!.registerCount - 1
-        assertEquals(
-            "$name: the hook hands over the holder, the asked alpha and the held one",
-            listOf(askedAlpha - 1, askedAlpha, heldAlpha), newChrome[holds].registers(),
-        )
+        assertEquals("$name: the hook hands over the asked alpha and the held one", listOf(askedAlpha, heldAlpha), newChrome[holds].registers())
         assertEquals("$name: the answer is kept", Opcode.MOVE_RESULT, newChrome[holds + 1].opcode)
         assertEquals("$name: the answer goes where the asked alpha was", askedAlpha, (newChrome[holds + 1] as OneRegisterInstruction).registerA)
-        // The extension reaches that same setter to give a holder its buttons back (#740).
-        val setChrome = context.method(CLEAR_MODE, CLEAR_MODE_CHROME_STUB)
-        assertEquals("$name: the chrome stub casts to the holder", chrome.definingClass, setChrome[0].type())
-        assertEquals(
-            "$name: the chrome stub calls the holder's setter",
-            "${chrome.definingClass}->${chrome.name}(F)V", setChrome[1].referenceText(),
-        )
 
         // The scroll state change: the pager it just read and the state, right after the read.
         val newScrolled = after(scrolled)
@@ -1138,141 +714,22 @@ class ClearModeHookTest {
         val ready = newSetup.indexOfFirst { it.referenceText() == CLEAR_MODE_READY }
         assertEquals("$name: the setup hands over once", 1, newSetup.count { it.referenceText() == CLEAR_MODE_READY })
         assertEquals("$name: the turn-on action is set just before", Opcode.IPUT_OBJECT, newSetup[ready - 1].opcode)
-        val set = (newSetup[ready - 1] as ReferenceInstruction).reference as FieldReference
-        assertEquals("$name: the action set is the handler's", handlerType, set.definingClass)
-        assertEquals("$name: the action set is the one the turn-on reads", action, set.name)
+        val action = (newSetup[ready - 1] as ReferenceInstruction).reference as FieldReference
+        assertEquals("$name: the action set is the handler's", handlerType, action.definingClass)
+        val enableAction = enable.code().filter { it.opcode == Opcode.IGET_OBJECT }
+            .map { (it as ReferenceInstruction).reference as FieldReference }.single { it.definingClass == handlerType }
+        assertEquals("$name: the action set is the one the turn-on reads", enableAction.name, action.name)
         assertEquals("$name: the hook is a range call", Opcode.INVOKE_STATIC_RANGE, newSetup[ready].opcode)
         assertEquals(
             "$name: the hook hands over the handler the action went to",
             listOf((newSetup[ready - 1] as TwoRegisterInstruction).registerB),
             newSetup[ready].registers(),
         )
-    }
 
-    /**
-     * 457's armeabi-v7a (386314340), which inlines the handler's turn-off into its callers: right after
-     * each caller's run of the turn-off action, the hook with the handler the action was read off, the
-     * reel and the reason the action got, a missing action's branch landing elsewhere. Where the
-     * action's read writes over the handler, the handler is copied into another local right before
-     * it. The leave stub runs the action the same way, then tells the extension, for a pinch (#744).
-     */
-    private fun inlinedTurnOff(context: BytecodePatchContext, name: String, inlined: InlinedTurnOff?, handlerType: String) {
-        assertTrue("$name: no turn-off and no runs of its action", inlined != null && inlined.runs.isNotEmpty())
-        for (run in inlined!!.runs) {
-            val where = "$name: ${run.method.definingClass}->${run.method.name}"
-            val now = context.now(run.method)
-            assertEquals(
-                "$where: grew",
-                run.method.code().count { it.opcode != Opcode.NOP } + if (run.copy == null) 1 else 2,
-                now.count { it.opcode != Opcode.NOP },
-            )
-            assertEquals("$where: hooked once", 1, now.count { it.referenceText() == CLEAR_MODE_LEFT })
-            val left = now.indexOfFirst { it.referenceText() == CLEAR_MODE_LEFT }
-            assertEquals("$where: the action's call comes just before", inlined.call, now[left - 1].referenceText())
-            val handed = now[left - 1].registers()
-            assertEquals("$where: a missing action is tested", Opcode.IF_EQZ, now[left - 2].opcode)
-            assertTrue("$where: a missing action skips the hook", now.target(left - 2) != left)
-            val read = now[left - 3] as TwoRegisterInstruction
-            assertEquals("$where: the action is read off the handler", inlined.action, now[left - 3].referenceText())
-            assertEquals("$where: the action read is the one run", handed[0], read.registerA)
-            val (reason, reel) = if (inlined.reasonFirst) handed[1] to handed[2] else handed[2] to handed[1]
-            val handler = if (run.copy == null) {
-                read.registerB
-            } else {
-                val copy = now[left - 4] as TwoRegisterInstruction
-                assertTrue("$where: the handler is copied", now[left - 4].opcode in setOf(Opcode.MOVE_OBJECT, Opcode.MOVE_OBJECT_FROM16))
-                assertEquals("$where: from the register the action is read off", read.registerB, copy.registerB)
-                assertTrue("$where: into a register nothing here uses", copy.registerA != read.registerB && copy.registerA !in handed)
-                copy.registerA
-            }
-            assertEquals("$where: the hook hands over the handler, the reel and the reason", listOf(handler, reel, reason), now[left].registers())
-        }
-        val leave = context.method(CLEAR_MODE, CLEAR_MODE_LEAVE_STUB)
-        assertEquals(
-            "$name: the leave stub",
-            listOf(Opcode.CHECK_CAST, Opcode.IGET_OBJECT, Opcode.IF_EQZ, Opcode.INVOKE_INTERFACE, Opcode.INVOKE_STATIC, Opcode.RETURN_VOID),
-            leave.take(6).map { it.opcode },
-        )
-        assertEquals("$name: the leave stub casts to the handler", handlerType, leave[0].type())
-        assertEquals("$name: the leave stub reads the turn-off action", inlined.action, leave[1].referenceText())
-        assertEquals("$name: and runs it", inlined.call, leave[3].referenceText())
-        assertEquals("$name: with the reason and the reel", if (inlined.reasonFirst) listOf(0, 3, 2) else listOf(0, 2, 3), leave[3].registers())
-        assertEquals("$name: then tells the extension", CLEAR_MODE_LEFT, leave[4].referenceText())
-        assertEquals("$name: with the handler, the reel and the reason", listOf(1, 2, 3), leave[4].registers())
-        assertEquals("$name: no action skips both", 5, leave.target(2))
-    }
-
-    /**
-     * 458's seek bar row builder, right in front of its add of the scrubber: the flag starts off, the
-     * row state the builder took is walked to the reel state's clear mode flag in a second local, a
-     * missing row or reel state going straight to the ask, the hook is asked with a yes and that flag,
-     * and a no jumps to the instruction after the add. The rest of the builder is as it was.
-     */
-    private fun scrubberAddHook(name: String, add: ClearModeScrubberAdd, stock: List<Instruction>, now: List<Instruction>, stateType: String) {
-        val where = "$name: ${add.method.definingClass}->${add.method.name}"
-        assertEquals("$where: asks once", 1, now.count { it.referenceText() == CLEAR_MODE_SCRUBBER })
-        val start = now.indexOfFirst { it.referenceText() == CLEAR_MODE_SCRUBBER } - 7
-        assertTrue("$where: the ask comes too early", start >= 0)
-        assertEquals(
-            "$where: the hook's code",
-            listOf(
-                Opcode.CONST_4, Opcode.MOVE_OBJECT_FROM16, Opcode.IF_EQZ, Opcode.IGET_OBJECT, Opcode.IF_EQZ, Opcode.IGET_BOOLEAN,
-                Opcode.CONST_4, Opcode.INVOKE_STATIC, Opcode.MOVE_RESULT, Opcode.IF_EQZ,
-            ),
-            now.subList(start, start + 10).map { it.opcode },
-        )
-        val flag = add.flag
-        val walk = add.scratch
-        assertTrue("$where: the hook's locals fit its call", flag in 0..15 && walk in 0..15 && flag != walk)
-        assertEquals("$where: the flag starts off", flag, (now[start] as OneRegisterInstruction).registerA)
-        assertEquals("$where: the flag starts off", 0, (now[start] as NarrowLiteralInstruction).narrowLiteral)
-        val copy = now[start + 1] as TwoRegisterInstruction
-        assertEquals("$where: the row state is copied to the walk", listOf(walk, add.rowState), listOf(copy.registerA, copy.registerB))
-        val words = add.method.parameterTypes.sumOf { if (it.toString() == "J" || it.toString() == "D") 2 else 1 }
-        val registerCount = add.method.implementation!!.registerCount
-        assertTrue("$where: the row state is one of the builder's parameters", add.rowState in registerCount - words until registerCount)
-        val held = now[start + 3] as TwoRegisterInstruction
-        assertEquals("$where: the reel state is read off the row state", add.reelState, now[start + 3].referenceText())
-        assertEquals("$where: the reel state is the one naming clear mode", stateType, add.reelState.substringAfter(":"))
-        assertEquals("$where: in the walk", listOf(walk, walk), listOf(held.registerA, held.registerB))
-        val read = now[start + 5] as TwoRegisterInstruction
-        assertEquals("$where: the flag is the reel state's", add.flagField, now[start + 5].referenceText())
-        assertEquals("$where: the flag's read", listOf(flag, walk), listOf(read.registerA, read.registerB))
-        for (check in listOf(start + 2, start + 4)) {
-            assertEquals("$where: a missing state checks its own walk", walk, (now[check] as OneRegisterInstruction).registerA)
-            assertEquals("$where: a missing state asks with the flag off", start + 6, now.target(check))
-        }
-        assertEquals("$where: the ask is told the row draws", walk, (now[start + 6] as OneRegisterInstruction).registerA)
-        assertEquals("$where: the ask is told the row draws", 1, (now[start + 6] as NarrowLiteralInstruction).narrowLiteral)
-        assertCall("$where: the ask", now[start + 7], CLEAR_MODE_SCRUBBER, listOf(walk, flag))
-        assertEquals("$where: the answer", flag, (now[start + 8] as OneRegisterInstruction).registerA)
-        assertEquals("$where: the answer decides", flag, (now[start + 9] as OneRegisterInstruction).registerA)
-        val added = start + 10
-        assertEquals("$where: the add of the scrubber follows", stock[add.add].referenceText(), now[added].referenceText())
-        assertEquals("$where: the add of the scrubber follows", stock[add.add].registers(), now[added].registers())
-        assertEquals("$where: a no skips the add alone", added + 1, now.target(start + 9))
-        fun kinds(code: List<Instruction>) = code.filter { it.opcode != Opcode.NOP }.map { instruction ->
-            if (instruction.opcode == Opcode.GOTO_16 || instruction.opcode == Opcode.GOTO_32) Opcode.GOTO else instruction.opcode
-        }
-        assertEquals("$where: the rest is as it was", kinds(stock), kinds(now.take(start) + now.drop(added)))
-        assertEquals("$where: the hook goes in front of the add", kinds(stock.take(add.add)), kinds(now.take(start)))
-    }
-
-    /** [method]'s code as the context has it now. */
-    private fun BytecodePatchContext.now(method: Method): List<Instruction> =
-        mutableClassDefBy(method.definingClass).methods.single {
-            it.name == method.name && it.returnType == method.returnType &&
-                it.parameterTypes.map(Any::toString) == method.parameterTypes.map(Any::toString)
-        }.code()
-
-    /** Every class [wanted] picks, copied out, in the dex files naming one of [types] (a class can't use a type its dex doesn't name). */
-    private fun walk(bundle: File, types: Set<String>, wanted: (ClassDef) -> Boolean): List<ClassDef> {
-        val found = mutableListOf<ClassDef>()
-        FixtureDex.forEach(bundle) { dex ->
-            if (dex.typeSection.none { it in types }) return@forEach
-            for (classDef in dex.classes) if (wanted(classDef)) found += ImmutableClassDef.of(classDef)
-        }
-        return found
+        val enter = context.method(CLEAR_MODE, CLEAR_MODE_ENTER_STUB)
+        assertEquals("$name: the stub calls the handler's turn-on", "$handlerType->${enable.name}($reasonType)V", enter[2].referenceText())
+        val reelId = context.method(CLEAR_MODE, CLEAR_MODE_ID_STUB)
+        assertEquals("$name: the stub reads the reel's id", "$itemType->getId()$stringType", reelId[1].referenceText())
     }
 
     // ---- stand-ins shaped like Instagram 450's -------------------------------------------------
@@ -1335,9 +792,6 @@ class ClearModeHookTest {
         val chromeTakesAlpha: Boolean = true,
         val chromeStatic: Boolean = false,
         val chromeReturns: String = "V",
-        val chromePublic: Boolean = true,
-        val holderPublic: Boolean = true,
-        val holderOverwritten: Boolean = false,
         val chromeEndsAtRead: Boolean = false,
         val alphaReads: Int = 1,
         val alphaKept: Boolean = true,
@@ -1753,7 +1207,6 @@ class ClearModeHookTest {
             invoke-static { v0 }, $purge
             ${if (shape.askedOverwritten) "const/4 p1, 0x0" else ""}
             iget-object v2, $holderSelf, $holder->alpha:$cell
-            ${if (shape.holderOverwritten) "move-object p0, v2" else ""}
             ${if (shape.jumpToHold) "if-eqz v2, :hold" else ""}
             ${alphaRead.repeat(shape.alphaReads)}
             ${if (shape.alphaReads == 0) "iget v1, v2, $cell->raw:F" else ""}
@@ -1784,8 +1237,7 @@ class ClearModeHookTest {
             shape.chromeEndsAtRead -> chromeMarked + "iget-object v2, p0, $holder->alpha:$cell\n" + alphaRead
             else -> fullChrome
         }
-        val chromeFlags = (if (shape.chromePublic) AccessFlags.PUBLIC.value else 0) or
-            (if (shape.chromeStatic) AccessFlags.STATIC.value else AccessFlags.FINAL.value)
+        val chromeFlags = AccessFlags.PUBLIC.value or (if (shape.chromeStatic) AccessFlags.STATIC.value else AccessFlags.FINAL.value)
         val chromes = (0 until maxOf(shape.chromes, 1)).map { copy ->
             method(
                 holder, if (copy == 0) "updateChrome" else "updateChromeAgain",
@@ -1793,12 +1245,7 @@ class ClearModeHookTest {
                 chromeFlags,
             )
         }
-        val holderFields = listOf(field(holder, "alpha", cell), field(holder, "locked", function0))
-        val holderClass = if (shape.holderPublic) {
-            classDef(holder, chromes, fields = holderFields)
-        } else {
-            ImmutableClassDef(holder, AccessFlags.FINAL.value, "Ljava/lang/Object;", null, null, null, holderFields, chromes)
-        }
+        val holderClass = classDef(holder, chromes, fields = listOf(field(holder, "alpha", cell), field(holder, "locked", function0)))
 
         val extension = if (shape.stubs) {
             ExtensionDex.classDef(CLEAR_MODE)

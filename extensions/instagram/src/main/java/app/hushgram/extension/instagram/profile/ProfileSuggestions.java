@@ -22,7 +22,6 @@ import app.hushgram.extension.shared.Logger;
 import app.hushgram.extension.shared.Utils;
 import app.hushgram.extension.shared.diagnostics.FeedFilterCounters;
 import app.hushgram.extension.shared.diagnostics.HookStatus;
-import app.hushgram.extension.shared.settings.HushgramPause;
 
 /**
  * Helper for the "Hide suggested people on profiles" patch.
@@ -99,8 +98,6 @@ public final class ProfileSuggestions {
     static final String FOLLOW_LIST = "follow list section";
     static final String SUGGESTED_TAB = "suggested tab on follow lists";
     static final String FOLLOW_REQUESTS = "suggested people on follow requests";
-    static final String REQUEST_SECTION = "suggested section under follow requests";
-    static final String FRIENDING_REQUESTS = "suggested people on the follow requests page";
     static final String MUTUAL_SUGGESTIONS = "suggested section under mutual followers";
     static final String SUGGESTED_SUBSCRIPTIONS = "suggested subscriptions";
     static final String FRIENDING_BUTTON = "discover people button on follow lists";
@@ -109,22 +106,6 @@ public final class ProfileSuggestions {
 
     /** The type the notifications' reply gives the People you don't follow back section. */
     static final String FOLLOW_BACK_TYPE = "FOLLOW_BACK";
-
-    /**
-     * What the friending center calls its Follow requests page, and that page's unit of requests (#814).
-     * Instagram keeps it: it's the server's name and the one the notification route opens the page with.
-     */
-    static final String REQUESTS_PAGE = "follow_requests";
-
-    /** A unit name the friending center's lookup doesn't know, so its list skips the unit. */
-    static final String UNKNOWN_UNIT = "hushgram_hidden_unit";
-
-    /**
-     * The page the friending center's list is building on this thread. The list reads its page once
-     * and looks its units up later in the same pass, on the same thread, with nothing in between that
-     * waits, so the page kept here is the one each unit belongs to.
-     */
-    private static final ThreadLocal<String> friendingPage = new ThreadLocal<>();
 
     /** The type the notifications' reply gives a section of your follow requests, never a suggestion. */
     static final String FOLLOW_REQUEST_TYPE = "FOLLOW_REQUEST";
@@ -189,24 +170,18 @@ public final class ProfileSuggestions {
     /** The start of the name of "<name> invited you to join their channel" rows on Instagram 454 (#259). */
     static final String CHANNEL_CREATED = "igd_broadcast_chat_creat";
 
-    /** What's counted when Hide notifications by type takes a row off (#756). */
-    static final String CHOSEN_KINDS = "notification kinds you hid";
-
     /** A row the parser just read: what it is, and the switches that take it out of the list. */
     private static final class Marked {
         final WeakReference<Object> row;
         final boolean suggestion;
         final boolean featured;
         final boolean invite;
-        /** Its kind is one ticked under Hide notifications by type. */
-        final boolean chosen;
 
-        Marked(Object row, boolean suggestion, boolean featured, boolean invite, boolean chosen) {
+        Marked(Object row, boolean suggestion, boolean featured, boolean invite) {
             this.row = new WeakReference<>(row);
             this.suggestion = suggestion;
             this.featured = featured;
             this.invite = invite;
-            this.chosen = chosen;
         }
     }
 
@@ -315,58 +290,6 @@ public final class ProfileSuggestions {
     static boolean excludeRequestSuggestions(int exclude, BooleanSupplier on) {
         if (exclude != 0) return true;
         return hides(FOLLOW_REQUESTS, on);
-    }
-
-    /**
-     * Injected where the Follow requests screen's list asks whether it has no suggested people, right
-     * before it draws the Suggested for you header, the Follow rows and the See all button under the
-     * requests (#814). Answers true while Hide Suggested for you on follow lists is on, so none of that is
-     * drawn even when the reply carries suggested people the request asked to leave out, and [empty] as
-     * it came otherwise, or when anything goes wrong. It takes an int and answers a boolean, back into
-     * the register the list's own isEmpty answer was in. Never throws.
-     */
-    public static boolean requestSuggestionsEmpty(int empty) {
-        return requestSuggestionsEmpty(empty, ProfileSuggestions::followListOn);
-    }
-
-    static boolean requestSuggestionsEmpty(int empty, BooleanSupplier on) {
-        if (empty != 0) return true;
-        return hides(REQUEST_SECTION, on);
-    }
-
-    /**
-     * Injected right after the friending center's list reads which page it's building: Discover
-     * people, or the Follow requests page a follow request notification opens (#814). Keeps it for
-     * this thread so [friendingUnit] knows the page. Never throws.
-     */
-    public static void friendingCenterMode(String page) {
-        try {
-            friendingPage.set(page);
-        } catch (Throwable failure) {
-            HookStatus.threw(FamilyNames.PROFILE_SUGGESTIONS, FRIENDING_REQUESTS, failure);
-        }
-    }
-
-    /**
-     * Injected where the friending center's list looks up the name of each unit the server sent, right
-     * before it skips the ones it doesn't know (#814). On the Follow requests page, while Hide Suggested
-     * for you on follow lists is on, answers a name the lookup doesn't know for every unit but the
-     * requests, so the page drops Suggested for you and the other suggestion units whole and shows the
-     * requests alone, or its empty state. [unit] as it came on any other page, otherwise, or when
-     * anything goes wrong. Never throws.
-     */
-    public static String friendingUnit(String unit) {
-        return friendingUnit(unit, ProfileSuggestions::followListOn);
-    }
-
-    static String friendingUnit(String unit, BooleanSupplier on) {
-        try {
-            if (unit == null || REQUESTS_PAGE.equals(unit) || !REQUESTS_PAGE.equals(friendingPage.get())) return unit;
-        } catch (Throwable failure) {
-            HookStatus.threw(FamilyNames.PROFILE_SUGGESTIONS, FRIENDING_REQUESTS, failure);
-            return unit;
-        }
-        return hides(FRIENDING_REQUESTS, on) ? UNKNOWN_UNIT : unit;
     }
 
     /**
@@ -499,21 +422,18 @@ public final class ProfileSuggestions {
 
     /**
      * Injected right before the notifications' row parser hands back a row, with the row and the
-     * server's name for its kind (#181). Counts the name for the diagnostic report, keeps the kind for
-     * Hide notifications by type's list (#756), and remembers a row that only suggests something or is
-     * of a kind you hid, so {@link #keepNotification} can leave it out of the list. Never throws.
+     * server's name for its kind (#181). Counts the name for the diagnostic report, and remembers a
+     * row that only suggests something, so {@link #keepNotification} can leave it out of the list.
+     * Never throws.
      */
     public static void notificationParsed(Object row, String type) {
         try {
             HookStatus.invoked(FamilyNames.PROFILE_SUGGESTIONS);
             FeedFilterCounters.sawKind(NOTIFICATIONS, type == null ? NO_TYPE : type);
-            NotificationKinds.saw(type, row);
             boolean suggestion = row != null && isSuggestion(type);
             boolean featured = row != null && isFeaturedNudge(type);
             boolean invite = row != null && isChannelInvite(type);
-            boolean chosen = row != null && NotificationKinds.hidden(type);
-            lastSuggestion.set(suggestion || featured || invite || chosen
-                    ? new Marked(row, suggestion, featured, invite, chosen) : null);
+            lastSuggestion.set(suggestion || featured || invite ? new Marked(row, suggestion, featured, invite) : null);
         } catch (Throwable failure) {
             HookStatus.threw(FamilyNames.PROFILE_SUGGESTIONS, SUGGESTION_ROWS, failure);
         }
@@ -574,9 +494,9 @@ public final class ProfileSuggestions {
      * Injected where the notifications' reply adds each row it parsed to its list, the null check
      * right after. Answers null, which that check skips, for a row {@link #notificationParsed} found
      * to be a suggestion while Hide suggestions in notifications is on, a Threads nudge while Hide
-     * Featured in notifications is on, a channel invite while Hide channel invites in notifications
-     * is on, or a row of a kind ticked under Hide notifications by type. Any other row, the switch off,
-     * paused or unready, or anything going wrong, answers [row] as it came. Never throws.
+     * Featured in notifications is on, or a channel invite while Hide channel invites in notifications
+     * is on. Any other row, the switch off, paused or unready, or anything going wrong, answers [row] as
+     * it came. Never throws.
      */
     public static Object keepNotification(Object row) {
         return keepNotification(row, ProfileSuggestions::notificationSuggestionsOn, ProfileSuggestions::featuredOn,
@@ -605,8 +525,6 @@ public final class ProfileSuggestions {
         if (marked.suggestion && decides(SUGGESTION_ROWS, on)) return null;
         if (marked.featured && decides(FEATURED, featuredOn)) return null;
         if (marked.invite && decides(CHANNEL_INVITES, invitesOn)) return null;
-        // The kind was checked against the list, paused included, as the row was parsed.
-        if (marked.chosen && decides(CHOSEN_KINDS, () -> true)) return null;
         return row;
     }
 
@@ -718,41 +636,10 @@ public final class ProfileSuggestions {
      * server's push, the inbox's own reply, and the REST refresh. The heart lights for any count under
      * it, so while Keep Featured off the heart's dot is on, [counts] loses the ones with no one's action
      * behind them unless real activity is in there too. Real activity, the switch off, paused or
-     * unready, or anything going wrong leaves the map as it came. While Hide the heart's badge is on,
-     * {@link #heartCounts} takes every count under the heart first (#908). Never throws.
+     * unready, or anything going wrong leaves the map as it came. Never throws.
      */
     public static void featuredCounts(Map<String, Integer> counts) {
-        // Paused, the heart's counts are Instagram's, and nothing is counted or logged (#991).
-        if (Utils.settingsReady() && HushgramPause.isPaused()) return;
-        if (heartCounts(counts, ProfileSuggestions::heartBadgeOn)) return;
         featuredCounts(counts, ProfileSuggestions::featuredDotOn);
-    }
-
-    /** What's counted when the heart's whole badge is taken off (#908). */
-    static final String HEART_BADGE = "Badge on the heart";
-
-    /**
-     * While Hide the heart's badge is on (#908), every count under the heart goes to 0, so neither its
-     * red dot nor its popup with numbers shows. Counts that aren't the heart's, like your messages',
-     * stay. True when it took them. Nothing counted, the switch off, paused or unready, or anything going
-     * wrong leaves the map as it came and answers false.
-     */
-    static boolean heartCounts(Map<String, Integer> counts, BooleanSupplier on) {
-        try {
-            if (counts == null || (!anyAboveZero(counts, ACTIVITY_COUNTS) && !anyAboveZero(counts, FEATURED_COUNTS))) {
-                return false;
-            }
-            if (!hides(HEART_BADGE, on)) return false;
-            for (List<String> keys : Arrays.asList(ACTIVITY_COUNTS, FEATURED_COUNTS)) {
-                for (String key : keys) {
-                    if (counts.containsKey(key)) counts.put(key, 0);
-                }
-            }
-            return true;
-        } catch (Throwable failure) {
-            HookStatus.threw(FamilyNames.PROFILE_SUGGESTIONS, HEART_BADGE, failure);
-            return false;
-        }
     }
 
     static void featuredCounts(Map<String, Integer> counts, BooleanSupplier on) {
@@ -778,10 +665,6 @@ public final class ProfileSuggestions {
 
     private static boolean featuredDotOn() {
         return Utils.settingsReady() && Settings.HIDE_FEATURED_DOT.get();
-    }
-
-    private static boolean heartBadgeOn() {
-        return Utils.settingsReady() && Settings.HIDE_HEART_BADGE.get();
     }
 
     private static boolean featuredOn() {

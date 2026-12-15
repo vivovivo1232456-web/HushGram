@@ -16,7 +16,6 @@ import app.morphe.patches.instagram.misc.extension.jumpTargets
 import app.morphe.patches.instagram.misc.extension.loadsString
 import app.morphe.patches.instagram.misc.extension.parameterRegisterNumber
 import app.morphe.patches.instagram.misc.extension.requireLocals
-import app.morphe.util.readOnly
 import com.android.tools.smali.dexlib2.AccessFlags
 import com.android.tools.smali.dexlib2.Opcode
 import com.android.tools.smali.dexlib2.iface.Method
@@ -212,7 +211,7 @@ private fun BytecodePatchContext.callersOf(target: Method): List<Method> =
         }
     }
 
-private fun Method.calls(): List<MethodReference> = readOnly().implementation?.instructions
+private fun Method.calls(): List<MethodReference> = implementation?.instructions
     ?.mapNotNull { (it as? ReferenceInstruction)?.reference as? MethodReference }.orEmpty()
 
 private fun Method.parameters(): List<String> = parameterTypes.map(CharSequence::toString)

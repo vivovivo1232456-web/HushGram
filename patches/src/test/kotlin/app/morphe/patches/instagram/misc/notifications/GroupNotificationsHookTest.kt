@@ -165,13 +165,11 @@ class GroupNotificationsHookTest {
     }
 
     /**
-     * The declared arm64 build posts from ten methods without a tag and eight with one (Firebase's
-     * display notifications among them), and cancels from four without a tag and twenty
+     * The declared build posts from nine methods without a tag and seven with one (Firebase's
+     * display notifications among them), and cancels from four without a tag and twenty-three
      * with one (the message notifications' withdraw and trim among them). Every one of those calls
      * goes to its stand-in on the same registers, with the instruction count unchanged, and none is
-     * left behind. The other builds of that version split their code differently (armeabi-v7a
-     * 386314340 cancels with a tag from 27 methods), so they only have to use every shape and get
-     * every call sent.
+     * left behind.
      */
     @Test
     fun eachDeclaredBuildSendsEveryPostAndCancel() {
@@ -179,7 +177,7 @@ class GroupNotificationsHookTest {
         val checked = mutableSetOf<String>()
         for (version in versions) {
             for (bundle in Fixtures.files { it.extension == "apks" && it.name.contains("-$version-") }) {
-                builds(bundle, bundle.name, pinned = true)
+                builds(bundle, bundle.name)
                 checked += version
             }
         }
@@ -188,10 +186,10 @@ class GroupNotificationsHookTest {
 
     @Test
     fun eachOtherBuildGroupsNotificationsToo() {
-        for (base in Fixtures.otherBuilds()) builds(base, base.parentFile.name, pinned = false)
+        for (base in Fixtures.otherBuilds()) builds(base, base.parentFile.name)
     }
 
-    private fun builds(bundle: File, label: String, pinned: Boolean) {
+    private fun builds(bundle: File, label: String) {
         val callers = mutableListOf<ClassDef>()
         FixtureDex.forEach(bundle) { dex ->
             if (dex.methodSection.none { it.definingClass == NOTIFICATION_MANAGER && it.name in setOf("notify", "cancel") }) {
@@ -207,17 +205,11 @@ class GroupNotificationsHookTest {
         val byShape = NOTIFY_SHAPES.associateWith { shape ->
             methods.count { method -> method.instructions().any { it.notifyCall() == shape } }
         }
+        assertEquals("${label}: methods posting by shape", mapOf(untagged to 10, tagged to 7), byShape)
         val cancelsByShape = CANCEL_SHAPES.associateWith { shape ->
             methods.count { method -> method.instructions().any { it.cancelCall() == shape } }
         }
-        if (pinned) {
-            assertEquals("${label}: methods posting by shape", mapOf(untagged to 10, tagged to 8), byShape)
-            // 458 cancels by id alone from five methods, one more than 457.
-            assertEquals("${label}: methods cancelling by shape", mapOf(cancelUntagged to 5, cancelTagged to 20), cancelsByShape)
-        } else {
-            byShape.forEach { (shape, count) -> assertTrue("${label}: nothing posts as $shape", count > 0) }
-            cancelsByShape.forEach { (shape, count) -> assertTrue("${label}: nothing cancels as $shape", count > 0) }
-        }
+        assertEquals("${label}: methods cancelling by shape", mapOf(cancelUntagged to 4, cancelTagged to 24), cancelsByShape)
 
         val context = PatchContexts.of(callers)
         val sent = context.groupNotifications()

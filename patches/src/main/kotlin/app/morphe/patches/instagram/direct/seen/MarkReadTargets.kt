@@ -27,7 +27,6 @@ import app.morphe.patches.instagram.misc.extension.uniqueMethod
 import app.morphe.util.addInstructionsAtControlFlowLabel
 import app.morphe.util.namedRegisters
 import app.morphe.util.reachingWrites
-import app.morphe.util.readOnly
 import com.android.tools.smali.dexlib2.AccessFlags
 import com.android.tools.smali.dexlib2.Opcode
 import com.android.tools.smali.dexlib2.iface.ClassDef
@@ -99,35 +98,6 @@ internal object ChatMenuActionsFingerprint : Fingerprint(
     },
 )
 
-/**
- * The chat menu's tap handler among [methods]: every method other than a constructor that answers
- * nothing and is handed one row of the menu enum [menu]. Up to 458 it's an instance method of the
- * menu's controller (02Rw.A03 on 386421780). 459's Redex made it static and hands the controller in
- * as a parameter instead (07JM.A01 on 386513489, 02LJ.A01 on 386513438, 07JH.A01 on 386513440, each
- * taking its own class ninth), so a static one counts only when it takes one of its own class, which
- * then stands in for `this` ([chatMenuController]).
- */
-internal fun <M : Method> chatMenuActionHandlers(methods: Iterable<M>, menu: String): List<M> = methods.filter { method ->
-    val parameters = method.parameterTypes.map(Any::toString)
-    method.name != "<init>" && method.returnType == "V" && parameters.count { it == menu } == 1 &&
-        (!AccessFlags.STATIC.isSet(method.accessFlags) || parameters.count { it == method.definingClass } == 1)
-}
-
-/**
- * The declared parameter of the chat menu's tap handler holding its controller, or null when the
- * handler is an instance method and the controller is `this` (`p0`).
- */
-internal fun Method.chatMenuController(): Int? =
-    if (!AccessFlags.STATIC.isSet(accessFlags)) null else parameterTypes.map(Any::toString).indexOf(definingClass).takeIf { it >= 0 }
-
-/** The register an injection at the handler reads the controller from: `p0` or its parameter's. */
-internal fun Method.chatMenuControllerRegister(): String = chatMenuController()?.let { parameterRegister(it) } ?: "p0"
-
-/** Throws naming [what] unless the handler's controller is still in its register at each of [readAt]. */
-internal fun Method.requireChatMenuControllerIntact(what: String, readAt: Collection<Int>) {
-    chatMenuController()?.let { requireParameterIntact(what, it, readAt) } ?: requireThisIntact(what, readAt)
-}
-
 /** Instagram's own handler for marking one chat read. */
 internal object MarkReadRouteFingerprint : Fingerprint(
     filters = listOf(string(MARK_READ_HANDLER)),
@@ -179,8 +149,6 @@ internal data class MarkReadTargets(
     val chat: String,
     /** The class of a chat's message, the one the id bridge reads. */
     val messageClass: String,
-    /** The class the sender bridge reads a message's sender off. */
-    val senderClass: String,
 )
 
 private fun refuse(why: String): Nothing = throw PatchException("$THREAD_SEEN_PATCH: $why")
@@ -194,7 +162,6 @@ private fun Method.static() = AccessFlags.STATIC.isSet(accessFlags)
 private fun Method.public() = AccessFlags.PUBLIC.isSet(accessFlags)
 private val OBJECT_MOVES = setOf(Opcode.MOVE_OBJECT, Opcode.MOVE_OBJECT_FROM16, Opcode.MOVE_OBJECT_16)
 private val DIRECT_CALLS = setOf(Opcode.INVOKE_DIRECT, Opcode.INVOKE_DIRECT_RANGE)
-private val STATIC_CALLS = setOf(Opcode.INVOKE_STATIC, Opcode.INVOKE_STATIC_RANGE)
 
 private fun Instruction.writes(register: Int): Boolean {
     val destination = (this as? OneRegisterInstruction)?.registerA ?: return false
@@ -218,7 +185,7 @@ internal fun BytecodePatchContext.findMarkRead(seen: ThreadSeenTargets): MarkRea
     val classes = mutableListOf<ClassDef>()
     classDefForEach { classes += it }
     val byType = classes.associateBy { it.type }
-    val methods = classes.asSequence().flatMap { it.methods.asSequence().map(Method::readOnly) }.filter { it.implementation != null }.toList()
+    val methods = classes.asSequence().flatMap { it.methods.asSequence() }.filter { it.implementation != null }.toList()
 
     val menuInit = uniqueMethod(THREAD_SEEN_PATCH, "chat menu action enum", ChatMenuActionsFingerprint)
     val menu = byType[menuInit.definingClass] ?: refuse("chat menu action enum is missing")
@@ -243,7 +210,9 @@ internal fun BytecodePatchContext.findMarkRead(seen: ThreadSeenTargets): MarkRea
     builder.requireParameterIntact(THREAD_SEEN_PATCH, rows, listOf(offerAt))
     val offerRegister = builder.freeLocalsAt(THREAD_SEEN_PATCH, offerAt, 1).single()
 
-    val actionRef = chatMenuActionHandlers(methods, menu.type).one("chat menu action handler")
+    val actionRef = methods.filter { method ->
+        !method.static() && method.name != "<init>" && method.returnType == "V" && method.parameters().count { it == menu.type } == 1
+    }.one("chat menu action handler")
     val action = mutableMethod(actionRef)
     val parameters = action.parameters()
     val chosen = parameters.indexOf(menu.type)
@@ -263,7 +232,7 @@ internal fun BytecodePatchContext.findMarkRead(seen: ThreadSeenTargets): MarkRea
     val blocked = uniqueMethod(THREAD_SEEN_PATCH, "check for a chat action Instagram blocks", ThreadActionBlockedFingerprint)
     val tapAt = blockedBranch(action, blocked)
     for (read in listOf(chosen, thread, key)) action.requireParameterIntact(THREAD_SEEN_PATCH, read, listOf(tapAt))
-    action.requireChatMenuControllerIntact(THREAD_SEEN_PATCH, listOf(tapAt))
+    action.requireThisIntact(THREAD_SEEN_PATCH, listOf(tapAt))
     val tapRegisters = action.freeLocalsAt(THREAD_SEEN_PATCH, tapAt, 5)
 
     val together = uniqueMethod(THREAD_SEEN_PATCH, "Instagram's Mark as read for chats picked together", MarkReadTogetherFingerprint)
@@ -348,7 +317,7 @@ internal fun BytecodePatchContext.findMarkRead(seen: ThreadSeenTargets): MarkRea
         """,
     ))
     return MarkReadTargets(markAsRead, builder, rows, offerAt, offerRegister, action, chosen, thread, key, session,
-        tapAt, tapRegisters, together, togetherAt, bridges, accountId, chat, pick.id.definingClass, pick.sender.definingClass)
+        tapAt, tapRegisters, together, togetherAt, bridges, accountId, chat, pick.id.definingClass)
 }
 
 private const val JAVA_OBJECT_TYPE = "Ljava/lang/Object;"
@@ -369,12 +338,8 @@ private fun enumConstant(enum: ClassDef, name: String): FieldReference {
     val named = code.indices.filter { code[it].visualString() == name }.one("$name in its enum's initializer")
     val text = (code[named] as OneRegisterInstruction).registerA
     val built = (named + 1 until code.size).firstOrNull {
-        code[it].call()?.let { call ->
-            call.definingClass == enum.type && (code[it].opcode in DIRECT_CALLS && call.name == "<init>" ||
-                code[it].opcode in STATIC_CALLS && call.returnType == enum.type)
-        } == true
+        code[it].opcode in DIRECT_CALLS && code[it].call()?.let { call -> call.definingClass == enum.type && call.name == "<init>" } == true
     } ?: refuse("$name is never built")
-    if (code[built].opcode in STATIC_CALLS) return factoryConstant(enum, name, init, code, named, text, built)
     val arguments = code[built].namedRegisters()
     val before = code[built].call()!!.parameterTypes.map(Any::toString).let { constructor ->
         constructor.take(constructor.indexOf(STRING_TYPE).takeIf { it >= 0 } ?: refuse("$name's constructor takes no name"))
@@ -403,55 +368,6 @@ private fun enumConstant(enum: ClassDef, name: String): FieldReference {
         requireOrigin(THREAD_SEEN_PATCH, init, copied, constant, allocated, "$name's constant")
         requireOrigin(THREAD_SEEN_PATCH, init, built, receiver, copied, "$name's constant")
     }
-    return field
-}
-
-/**
- * [enumConstant] where the initializer hands [name] to a static factory on [enum] that builds the
- * constant (`LX/0A91;->A00(Ljava/lang/String;I)` on 386214574), as 456 builds the chat menu's: the
- * factory allocates one constant, builds it with its own String parameter as the name and answers
- * it, and the initializer stores that answer before building the next one.
- */
-private fun factoryConstant(enum: ClassDef, name: String, init: Method, code: List<Instruction>, named: Int, text: Int, built: Int): FieldReference {
-    val call = code[built].call()!!
-    val types = call.parameterTypes.map(Any::toString)
-    val nameParameter = types.indexOf(STRING_TYPE).takeIf { it >= 0 && it == types.lastIndexOf(STRING_TYPE) }
-        ?: refuse("$name's factory doesn't take one name")
-    val nameAt = nameParameter + types.take(nameParameter).count { it == "J" || it == "D" }
-    if (code[built].namedRegisters().getOrNull(nameAt) != text) refuse("$name isn't the name its constant is built with")
-    requireOrigin(THREAD_SEEN_PATCH, init, built, text, named, "$name's name")
-    val answer = code.getOrNull(built + 1)?.takeIf { it.opcode == Opcode.MOVE_RESULT_OBJECT } ?: refuse("$name's factory answer is dropped")
-    val constant = (answer as OneRegisterInstruction).registerA
-    val stored = (built + 2 until code.size).firstOrNull { code[it].opcode == Opcode.SPUT_OBJECT } ?: refuse("$name is never stored")
-    val field = code[stored].field()!!
-    if (field.definingClass != enum.type || field.type != enum.type) refuse("$name is stored outside its enum")
-    if ((code[stored] as OneRegisterInstruction).registerA != constant) refuse("$name stores another object than it builds")
-    requireOrigin(THREAD_SEEN_PATCH, init, stored, constant, built + 1, "$name's constant")
-
-    val factory = enum.methods.filter {
-        it.static() && it.name == call.name && it.parameters() == types && it.returnType == call.returnType
-    }.one("factory building $name")
-    val body = factory.visualCode()
-    val allocated = body.indices.filter { body[it].opcode == Opcode.NEW_INSTANCE && body[it].type() == enum.type }
-        .one("allocation in $name's factory")
-    val made = (body[allocated] as OneRegisterInstruction).registerA
-    val constructed = body.indices.filter {
-        body[it].opcode in DIRECT_CALLS && body[it].call()?.let { target -> target.definingClass == enum.type && target.name == "<init>" } == true
-    }.one("constructor call in $name's factory")
-    val constructor = body[constructed].call()!!.parameterTypes.map(Any::toString)
-    val before = constructor.take(constructor.indexOf(STRING_TYPE).takeIf { it >= 0 } ?: refuse("$name's constructor takes no name"))
-    val arguments = body[constructed].namedRegisters()
-    if (arguments.getOrNull(1 + before.size + before.count { it == "J" || it == "D" }) != factory.parameterRegisterNumber(nameParameter)) {
-        refuse("$name's factory doesn't build its constant with the name it's given")
-    }
-    factory.requireParameterIntact(THREAD_SEEN_PATCH, nameParameter, listOf(constructed))
-    if (arguments.first() != made) refuse("$name's factory builds another object than it allocates")
-    requireOrigin(THREAD_SEEN_PATCH, factory, constructed, made, allocated, "$name's constant")
-    val returns = body.indices.filter { body[it].opcode == Opcode.RETURN_OBJECT }
-    if (returns.isEmpty() || returns.any { (body[it] as OneRegisterInstruction).registerA != made }) {
-        refuse("$name's factory answers another object than it builds")
-    }
-    returns.forEach { requireOrigin(THREAD_SEEN_PATCH, factory, it, made, allocated, "$name's constant") }
     return field
 }
 
@@ -652,19 +568,7 @@ private fun receiptMessage(seen: ThreadSeenTargets, receipt: ClassDef, classes: 
     val details = receipt.fields.filter { field ->
         !AccessFlags.STATIC.isSet(field.accessFlags) && extends(field.type, message.definingClass, classes)
     }.one("details the receipt keeps its message in")
-    // 459's handler reads them through the receipt's own getter, which throws while they're unset as
-    // 458's inline read fell back to; the bridge still reads the field itself.
-    val getters = receipt.methods.filter { method ->
-        !AccessFlags.STATIC.isSet(method.accessFlags) && method.parameterTypes.isEmpty() && method.returnType == details.type &&
-            method.visualCode().any { it.opcode == Opcode.IGET_OBJECT && it.field()?.toString() == details.toString() }
-    }.map { it.name }.toSet()
-    if (code.none { instruction ->
-            instruction.opcode == Opcode.IGET_OBJECT && instruction.field()?.toString() == details.toString() ||
-                instruction.call()?.let {
-                    it.definingClass == receipt.type && it.name in getters && it.parameterTypes.isEmpty() && it.returnType == details.type
-                } == true
-        }
-    ) {
+    if (code.none { it.opcode == Opcode.IGET_OBJECT && it.field()?.toString() == details.toString() }) {
         refuse("receipt handler never reads the receipt's details")
     }
     if (seen.creator.visualCode().count { it.opcode == Opcode.IPUT_OBJECT && it.field()?.toString() == details.toString() } != 1) {
@@ -674,7 +578,7 @@ private fun receiptMessage(seen: ThreadSeenTargets, receipt: ClassDef, classes: 
 }
 
 /** [type] is [ancestor] or extends it, through the classes this build declares. */
-internal fun extends(type: String, ancestor: String, classes: Map<String, ClassDef>): Boolean {
+private fun extends(type: String, ancestor: String, classes: Map<String, ClassDef>): Boolean {
     var current: String? = type
     val visited = mutableSetOf<String>()
     while (current != null && visited.add(current)) {
@@ -869,7 +773,7 @@ internal fun markReadByHand(found: MarkReadTargets) {
             if-nez v$answer, :blocked
             move-object/from16 v$row, ${action.parameterRegister(found.chosen)}
             sget-object v$markAsRead, ${found.markAsRead}
-            move-object/from16 v$session, ${action.chatMenuControllerRegister()}
+            move-object/from16 v$session, p0
             iget-object v$session, v$session, ${found.session}
             move-object/from16 v$chat, ${action.parameterRegister(found.thread)}
             move-object/from16 v$key, ${action.parameterRegister(found.key)}

@@ -11,16 +11,12 @@ import app.morphe.patches.instagram.FixtureCache
 import app.morphe.patches.instagram.FixtureDex
 import app.morphe.patches.instagram.direct.keep.USER_SESSION
 import app.morphe.patches.instagram.direct.keep.findMessageParser
-import app.morphe.patches.instagram.direct.keep.messageKeyReader
 import app.morphe.patches.instagram.direct.seen.NativeMarkReadTest.Companion.markReadClasses
 import app.morphe.patches.instagram.direct.seen.NativeVisualSeenTest.Companion.fixtures
 import app.morphe.patches.instagram.direct.seen.NativeVisualSeenTest.Companion.otherBuilds
 import app.morphe.patches.instagram.direct.seen.STORE_SEEN_MISSING
 import app.morphe.patches.instagram.direct.seen.THREAD_KEY
-import app.morphe.patches.instagram.direct.seen.chatMenuController
 import app.morphe.patches.instagram.direct.seen.readWithoutSeenReceipt
-import app.morphe.patches.instagram.misc.extension.localRegisterCount
-import app.morphe.patches.instagram.misc.extension.parameterRegisterNumber
 import app.morphe.patches.instagram.direct.seen.visualCode
 import app.morphe.patches.instagram.direct.seen.visualReference
 import com.android.tools.smali.dexlib2.AccessFlags
@@ -29,7 +25,6 @@ import com.android.tools.smali.dexlib2.iface.ClassDef
 import com.android.tools.smali.dexlib2.iface.Method
 import com.android.tools.smali.dexlib2.iface.instruction.Instruction
 import com.android.tools.smali.dexlib2.iface.instruction.OffsetInstruction
-import com.android.tools.smali.dexlib2.iface.instruction.TwoRegisterInstruction
 import com.android.tools.smali.dexlib2.iface.reference.FieldReference
 import com.android.tools.smali.dexlib2.iface.reference.MethodReference
 import com.android.tools.smali.dexlib2.iface.reference.TypeReference
@@ -93,11 +88,6 @@ class NativePreviewChatsTest {
         assertTrue("$name: no path jumps past the label hook onto the return", returned !in targets)
 
         val act = found.action.visualCode()
-        // 459 made the handler static, handing it its controller as a parameter, which the hook reads in place of this.
-        val controller = found.action.chatMenuController()
-        assertEquals("$name: the hook reads the account off the handler's controller",
-            controller?.let { found.action.parameterRegisterNumber(it) } ?: found.action.localRegisterCount(),
-            (act[0] as TwoRegisterInstruction).registerB)
         assertEquals(PREVIEW_OPEN, act[4].visualReference().toString())
         assertEquals(Opcode.IF_EQZ, act[6].opcode)
         assertEquals(Opcode.RETURN_VOID, act[7].opcode)
@@ -194,7 +184,7 @@ class NativePreviewChatsTest {
         internal fun previewClasses(bundle: File): Map<String, ClassDef> = cached.get(bundle) {
             val classes = markReadClasses(bundle).toMutableMap()
             fun add(found: Collection<ClassDef>) = found.forEach { classes.putIfAbsent(it.type, it) }
-            for (anchor in listOf(DEBUG_LABEL, INBOX_COMPOSER, STORE_SEEN_MISSING, "message_item_dict", "is_sent_by_viewer")) {
+            for (anchor in listOf(DEBUG_LABEL, INBOX_COMPOSER, STORE_SEEN_MISSING, "message_item_dict")) {
                 add(FixtureDex.withStringPools(bundle, FixtureDex.classesLoading(bundle, anchor)))
             }
             val stores = FixtureDex.classesLoading(bundle, STORE_SEEN_MISSING)
@@ -210,12 +200,10 @@ class NativePreviewChatsTest {
                 .filter { it.parameterTypes.map(Any::toString) == listOf(THREAD_KEY, "Ljava/lang/String;", "Ljava/lang/String;") }
             add(FixtureDex.classes(bundle, senders.map { it.definingClass }.toSet() - classes.keys).values)
 
-            // The classes the message parser stores into, and the classes they extend. From 458 the
-            // builder hands item_type and the other shared keys to a key reader, which stores them.
-            val sliced = PatchContexts.of(classes.values)
-            val parse = sliced.findMessageParser()
+            // The classes the message parser stores into, and the classes they extend.
+            val parse = PatchContexts.of(classes.values).findMessageParser()
             val named = mutableSetOf<String>()
-            for (instruction in listOfNotNull(parse, sliced.messageKeyReader(parse)?.second).flatMap { it.visualCode() }) {
+            for (instruction in parse.visualCode()) {
                 val field = instruction.visualReference() as? FieldReference ?: continue
                 if (instruction.opcode == Opcode.IPUT_OBJECT || instruction.opcode == Opcode.IPUT_BOOLEAN) {
                     named += field.definingClass

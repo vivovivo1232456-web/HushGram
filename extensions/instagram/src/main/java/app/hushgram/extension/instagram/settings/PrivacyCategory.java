@@ -39,11 +39,6 @@ final class PrivacyCategory {
             privacy.add(page.ghostPicks);
             page.ghostTab = ghostTabRow(context);
             privacy.add(page.ghostTab);
-            if (build.contains(PatchFamily.GHOST_ACTIONS)) {
-                privacy.add(toggle(context, Settings.BLOCK_GHOST_ACTIONS, L10n.t("Block likes, replies and posts in Ghost mode"),
-                        L10n.t("While Ghost mode is on, liking, commenting, replying to a story, posting a story or post "
-                                + "and copying or sharing a link do nothing, and a message says why. Nothing is sent.")));
-            }
         }
         if (build.contains(PatchFamily.HIDE_ADS)) {
             privacy.add(toggle(context, Settings.HIDE_ADS, L10n.t("Hide ads"),
@@ -92,11 +87,6 @@ final class PrivacyCategory {
         if (build.contains(PatchFamily.PHOTO_LOCATIONS)) {
             privacy.add(toggle(context, Settings.KEEP_PHOTO_LOCATIONS, L10n.t("Keep photo locations from Instagram"),
                     L10n.t("Instagram can't read where the photos and videos in your gallery were taken.")));
-        }
-        if (build.contains(PatchFamily.BLOCKED_SEARCH)) {
-            privacy.add(toggle(context, Settings.BLOCKED_SEARCH, L10n.t("Search blocked accounts"),
-                    L10n.t("Adds a search box above your blocked accounts in Instagram's settings. It finds them "
-                            + "by username or name, and loads the rest of your list as you type.")));
         }
         if (!privacy.isEmpty()) {
             PreferenceCategory section = category(screen, L10n.t("Ads and privacy"), SettingsIcons.PRIVACY,

@@ -12,16 +12,12 @@ import app.morphe.patcher.util.smali.ExternalLabel
 import app.morphe.patches.instagram.download.MEDIA
 import app.morphe.patches.instagram.feed.requireOneKindField
 import app.morphe.patches.instagram.misc.extension.EXTENSION_PACKAGE
-import app.morphe.patches.instagram.misc.extension.classesLoading
 import app.morphe.patches.instagram.misc.extension.jumpTargets
 import app.morphe.patches.instagram.misc.extension.liveAcrossInjection
-import app.morphe.patches.instagram.misc.extension.loadsString
 import app.morphe.patches.instagram.misc.extension.localRegisterCount
+import app.morphe.patches.instagram.misc.extension.markers
 import app.morphe.patches.instagram.misc.extension.patchLog
-import app.morphe.patches.instagram.reels.cleanup.SAVE_BUTTON
-import app.morphe.patches.instagram.reels.cleanup.SAVE_COUNT
-import app.morphe.patches.instagram.reels.cleanup.UFI_ID
-import app.morphe.patches.instagram.reels.cleanup.loadsLiteral
+import app.morphe.patches.instagram.misc.extension.typesMarked
 import app.morphe.util.ControlFlow
 import com.android.tools.smali.dexlib2.AccessFlags
 import com.android.tools.smali.dexlib2.Opcode
@@ -48,19 +44,25 @@ internal const val REEL_BUTTON_LITHO = "$REEL_BUTTON_TYPE->litho(Ljava/lang/Obje
 internal const val REEL_BUTTON_LITHO_ABOVE_MORE =
     "$REEL_BUTTON_TYPE->lithoAboveMore(Ljava/lang/Object;Ljava/lang/Object;JJ)Ljava/lang/Object;"
 
-/*
- * Instagram 456 dropped the column's purge markers, so the column is found by what it still loads:
- * its render ([UFI_ID]), Save's count's builder ([SAVE_COUNT]) and More's ([MORE_BUTTON]), and the
- * renders of the components Save's builder and Share's answer ([SAVE_BUTTON], [SHARE_BUTTON]).
- * Save goes either over Share or, past the share count, over More, and More pulls itself up into
- * the margin of what's over it unless the share count shows.
+/** The render of the column beside a reel, which collects its buttons in a list. */
+internal const val COLUMN_MARKER = "ClipsUfiComponent_render"
+
+/** The column's builders of Save and of its count, which the render calls one after the other. */
+internal const val SAVE_MARKER = "ClipsUfiComponent_maybeCreateSaveButtonComponent"
+internal const val SAVE_COUNT_MARKER = "ClipsUfiComponent_maybeCreateSaveCountComponent"
+
+/**
+ * The column's builders of Share and of More. Save goes either over Share or, past the share count,
+ * over More, and More pulls itself up into the margin of what's over it unless the share count shows.
  */
+internal const val SHARE_MARKER = "ClipsUfiComponent_createShareButtonComponent"
+internal const val MORE_MARKER = "ClipsUfiComponent_getMoreButton"
 
-/** Share's component, whose render names it with this. */
-internal const val SHARE_BUTTON = "direct_share_button"
+/** The column's color filter for its icons, set only where Instagram skips dark mode there. */
+internal const val TINT_MARKER = "ClipsUfiComponent_maybeGetBypassDarkModeColorFilter"
 
-/** More's builder, which names More with this. */
-internal const val MORE_BUTTON = "more_button"
+/** Save's own render, whose styles the Download icon is made with. */
+internal const val SAVE_ICON_MARKER = "ClipsSaveButtonComponent_render"
 
 /** The kind of an ordinary reel, which the extension compares the reel's item with. */
 private const val ORGANIC = "ORGANIC"
@@ -95,8 +97,8 @@ internal class ReelSaveSite(val at: Int, val first: Int, val list: Int, val wind
  * The icon is made the way Save's render makes Save: [empty] is the empty style, [width] and
  * [height] take Save's size, [margin] takes the margin the column hands Save as a dimension
  * ([dimen]) in slot [marginSlot] of [marginSlots] (its bottom, the gap under Save), [align] centers it
- * with [alignTo], [description] and [tap] give it a description and a tap, [hold] a press and hold
- * (#792), and [image] makes the icon of a drawable and the style.
+ * with [alignTo], [description] and [tap] give it a description and a tap, and [image] makes the
+ * icon of a drawable and the style.
  *
  * More's builder sets More's top margin, slot [moreTopSlot] of the same margin style, to the
  * dimension resource [moreTop] unless the state's getter [shareCount] answers a [countType], the
@@ -126,7 +128,6 @@ internal class ReelButtonSite(
     val alignTo: FieldReference,
     val description: MethodReference,
     val tap: MethodReference,
-    val hold: MethodReference,
     val image: MethodReference,
     val shareCount: MethodReference,
     val countType: String,
@@ -173,50 +174,36 @@ internal fun BytecodePatchContext.addReelDownloadButtonWhereItFits() {
     addSpeedButtonWhereItFits(site)
     addFullScreenButtonWhereItFits(site)
     addMuteButtonWhereItFits(site)
-    addPlayPauseButtonWhereItFits(site)
 }
 
 /**
- * Finds what [addReelDownloadButton] needs: the column's render and builders by what they load, the
+ * Finds what [addReelDownloadButton] needs: the column's render and builders by their markers, the
  * places Save and its count join the column, six registers free at each and the button each goes
  * over, the reel's item and Media, Save's styles in Save's own render and the margin More takes over
  * itself. Fails naming what it didn't find exactly once, before anything changes.
  */
 internal fun BytecodePatchContext.findReelButtonSite(): ReelButtonSite {
-    fun one(what: String, methods: List<Method>): Method = methods.distinctBy { "${it.definingClass}->${it.name}${it.types()}" }
-        .singleOrNull() ?: refuse("expected one $what, found ${methods.joinToString { "${it.definingClass}->${it.name}" }.ifEmpty { "none" }}")
-    val render = one("render loading the column's id", classesLoading(UFI_ID).flatMap { classDef ->
-        classDef.methods.filter { method ->
-            !AccessFlags.STATIC.isSet(method.accessFlags) && method.parameterTypes.size == 1 && method.returnType.startsWith("L") &&
-                method.loadsLiteral(UFI_ID)
-        }
-    })
+    val names = listOf(COLUMN_MARKER, SAVE_MARKER, SAVE_COUNT_MARKER, TINT_MARKER, SAVE_ICON_MARKER, SHARE_MARKER, MORE_MARKER)
+    val found = names.associateWith { mutableListOf<Method>() }
+    typesMarked(*names.toTypedArray()).forEach { type ->
+        classDefByOrNull(type)?.methods?.forEach { method -> method.markers().forEach { found[it]?.add(method) } }
+    }
+    fun one(name: String): Method = found.getValue(name).distinctBy { "${it.definingClass}->${it.name}${it.types()}" }.singleOrNull()
+        ?: refuse("expected one method holding the $name marker, found ${found.getValue(name).size}")
+    val render = one(COLUMN_MARKER)
+    val save = one(SAVE_MARKER)
+    val count = one(SAVE_COUNT_MARKER)
+    val tint = one(TINT_MARKER)
+    val saveIcon = one(SAVE_ICON_MARKER)
+    val share = one(SHARE_MARKER)
+    val more = one(MORE_MARKER)
     val column = render.definingClass
     val columnClass = classDefBy(column)
     if (!AccessFlags.PUBLIC.isSet(columnClass.accessFlags)) refuse("the column $column isn't public")
-    /** The render of the component [type]: its one method of the column render's shape. */
-    fun renderOf(type: String): Method? = classDefByOrNull(type)?.methods?.singleOrNull { method ->
-        !AccessFlags.STATIC.isSet(method.accessFlags) && method.implementation != null && method.types() == render.types() &&
-            method.returnType == render.returnType
+    if (share.definingClass != column || more.definingClass != column) refuse("Share's or More's builder isn't the column's")
+    if (AccessFlags.STATIC.isSet(render.accessFlags) || render.parameterTypes.size != 1 || !render.returnType.startsWith("L")) {
+        refuse("$column->${render.name}, the column's render, isn't an instance method of one parameter")
     }
-    val own = columnClass.methods.filter { it.implementation != null && !(it.name == render.name && it.types() == render.types()) }
-    val builders = own.filter { method ->
-        val takes = method.types()
-        !AccessFlags.STATIC.isSet(method.accessFlags) && takes.size == 3 && takes[1] == "J" && takes[2] == "J" &&
-            method.returnType.startsWith("L")
-    }
-    val save = one("builder of Save in the column", builders.filter { builder ->
-        renderOf(builder.returnType)?.let { loadsString(it, SAVE_BUTTON) } == true
-    })
-    val saveIcon = renderOf(save.returnType)!!
-    val count = one("builder of Save's count in the column", builders.filter { loadsString(it, SAVE_COUNT) })
-    val tint = one("color filter of the column", own.filter { method ->
-        !AccessFlags.STATIC.isSet(method.accessFlags) && method.parameterTypes.size == 1 && method.returnType == COLOR_FILTER
-    })
-    // Share has a builder for each look of the column; any of them is Share.
-    val shares = own.filter { method -> method.returnType.startsWith("L") && renderOf(method.returnType)?.let { loadsString(it, SHARE_BUTTON) } == true }
-    if (shares.isEmpty()) refuse("no builder of Share in the column")
-    val more = one("builder of More in the column", own.filter { loadsString(it, MORE_BUTTON) })
     val builder = save.types()
     for (method in listOf(save, count)) {
         if (method.definingClass != column || AccessFlags.STATIC.isSet(method.accessFlags) || method.types() != builder ||
@@ -247,7 +234,7 @@ internal fun BytecodePatchContext.findReelButtonSite(): ReelButtonSite {
     /** Whether the first of Share's builder and More's that the render reaches past [from] is More's. */
     fun aboveMore(from: Int): Boolean = (from until code.size).firstNotNullOfOrNull { index ->
         when {
-            shares.any { code[index].calls(it) } -> false
+            code[index].calls(share) -> false
             code[index].called()?.let { it.toString() in makesMore } == true -> true
             else -> null
         }
@@ -307,7 +294,7 @@ internal fun BytecodePatchContext.findReelButtonSite(): ReelButtonSite {
         column, reference(render), sites, adds, addType, reference(tint), AccessFlags.PRIVATE.isSet(tint.accessFlags),
         state, getter, getter.returnType, media,
         icon.empty, icon.width, icon.height, icon.margin, icon.dimen, icon.slot, icon.slots, icon.align, icon.alignTo,
-        icon.description, icon.tap, icon.hold, icon.image,
+        icon.description, icon.tap, icon.image,
         top.shareCount, top.countType, top.id, top.slot,
     )
 }
@@ -451,7 +438,6 @@ private class IconStyles(
     val alignTo: FieldReference,
     val description: MethodReference,
     val tap: MethodReference,
-    val hold: MethodReference,
     val image: MethodReference,
 )
 
@@ -465,8 +451,7 @@ private class IconStyles(
  * one side in place (a side enum and a long) and the margin comes from [more]'s margin call, at the
  * slot its body reads that side from. The one taking an enum loaded right before is the alignment, the
  * one taking a CharSequence the description, and of the two taking a Function1 in the class of the
- * one taking an int (the id), the first is the tap and the second the press and hold, which Save
- * uses for its collections (#792). The icon has to reach [addType], what the
+ * one taking an int (the id), the first is the tap. The icon has to reach [addType], what the
  * column's add takes, and everything the extension calls has to be public.
  */
 private fun BytecodePatchContext.saveIconStyles(saveIcon: Method, more: Method, addType: String): IconStyles {
@@ -556,13 +541,12 @@ private fun BytecodePatchContext.saveIconStyles(saveIcon: Method, more: Method, 
     val taps = distinct { it.definingClass == id.definingClass && it.types() == listOf(style, FUNCTION1) }
     if (taps.size != 2) refuse("expected a tap and a long press style next to the id style in $where, found ${taps.size}")
     val tap = taps[0]
-    val hold = taps[1]
 
-    listOf(sizes[0], sizes[1], margin, align, description, tap, hold).forEach { requirePublic(it) }
+    listOf(sizes[0], sizes[1], margin, align, description, tap).forEach { requirePublic(it) }
     return IconStyles(
         ImmutableFieldReference(empty.definingClass, empty.name, empty.type),
         sizes[0], sizes[1], margin, dimen, slot, slots, align,
-        ImmutableFieldReference(alignTo.definingClass, alignTo.name, alignTo.type), description, tap, hold, image,
+        ImmutableFieldReference(alignTo.definingClass, alignTo.name, alignTo.type), description, tap, image,
     )
 }
 
@@ -693,7 +677,6 @@ internal fun BytecodePatchContext.addReelDownloadButton(site: ReelButtonSite) {
     val mediaOf = stub("itemMedia", OBJECT, OBJECT)
     val moreTopOf = stub("moreTop", "I", OBJECT)
     val iconOf = stub("lithoIcon", OBJECT, OBJECT, CHAR_SEQUENCE, OBJECT, "J", "J")
-    val heldIconOf = stub("lithoHeldIcon", OBJECT, OBJECT, CHAR_SEQUENCE, OBJECT, OBJECT, "J", "J")
 
     rewriteStub(
         bridges, itemOf, 0,
@@ -737,24 +720,16 @@ internal fun BytecodePatchContext.addReelDownloadButton(site: ReelButtonSite) {
     val dimensions = (1..slots).joinToString("\n") { slot ->
         if (slot == site.marginSlot) "move-object/from16 v$slot, v${slots + 1}" else "const/4 v$slot, 0x0"
     }
-    // The icon with a press and hold too (#792): the same body, the hold the fourth parameter, so the
-    // size and the margin come one register later.
-    fun iconBody(held: Boolean): String {
-        val size = if (held) "p4" else "p3"
-        val margin = if (held) "p6" else "p5"
-        val hold = if (!held) "" else """
-            move-object/from16 v1, p3
-            check-cast v1, $FUNCTION1
-            invoke-static { v0, v1 }, ${site.hold}
-            move-result-object v0"""
-        return """
+    rewriteStub(
+        bridges, iconOf, maxOf(9, slots + 2),
+        """
             sget-object v0, ${site.empty}
-            move-wide/from16 v1, $size
+            move-wide/from16 v1, p3
             invoke-static { v0, v1, v2 }, ${site.width}
             move-result-object v0
             invoke-static { v0, v1, v2 }, ${site.height}
             move-result-object v0
-            move-wide/from16 v1, $margin
+            move-wide/from16 v1, p5
             new-instance v3, ${site.dimen}
             invoke-direct { v3, v1, v2 }, ${site.dimen}-><init>(J)V
             move-object/from16 v${slots + 1}, v3
@@ -770,7 +745,7 @@ internal fun BytecodePatchContext.addReelDownloadButton(site: ReelButtonSite) {
             move-object/from16 v1, p2
             check-cast v1, $FUNCTION1
             invoke-static { v0, v1 }, ${site.tap}
-            move-result-object v0$hold
+            move-result-object v0
             new-instance v1, ${site.image.definingClass}
             const/4 v2, 0x0
             move-object/from16 v3, p0
@@ -782,8 +757,6 @@ internal fun BytecodePatchContext.addReelDownloadButton(site: ReelButtonSite) {
             const/4 v8, 0x0
             invoke-direct/range { v1 .. v8 }, ${site.image}
             return-object v1
-        """
-    }
-    rewriteStub(bridges, iconOf, maxOf(9, slots + 2), iconBody(held = false))
-    rewriteStub(bridges, heldIconOf, maxOf(9, slots + 2), iconBody(held = true))
+        """,
+    )
 }

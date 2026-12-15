@@ -4,36 +4,28 @@
  */
 package app.hushgram.extension.instagram.direct;
 
-import android.content.Context;
-import android.content.res.ColorStateList;
 import android.graphics.drawable.Drawable;
 import android.view.Menu;
-import android.view.MenuItem;
 import android.view.View;
 import android.view.ViewGroup;
 import android.view.ViewParent;
 import android.widget.ImageView;
 import android.widget.LinearLayout;
 import android.widget.PopupMenu;
-import app.hushgram.extension.instagram.download.FeedDownloadButton;
-import app.hushgram.extension.instagram.misc.GlassMenu;
 import app.hushgram.extension.instagram.settings.FamilyNames;
 import app.hushgram.extension.shared.L10n;
 import app.hushgram.extension.shared.Utils;
 import app.hushgram.extension.shared.diagnostics.HookStatus;
 import java.lang.ref.WeakReference;
-import java.util.ArrayList;
-import java.util.List;
 
 /**
  * The eye in a chat's header while Choose Seen in each chat is on (#13). It sits in the row of call
  * buttons beside the check mark ({@link MarkReadButton}), which places it, and shows an open eye
  * while the chat on screen sends its seen receipts and a crossed-out one while it holds them
- * ({@link ThreadSeen#holdsHere}). A tap opens a menu with Mark as read first while the chat's Seen is
- * held, which lets that one go and changes nothing else ({@link MarkReadButton#addMarkRead}), then the
- * chat's three choices: use the HushGram setting, always hold Seen or always send Seen. Picking one
- * keeps it for that chat on that account ({@link ThreadSeen#choose}), says so in a toast and changes
- * the eye. A choice sends nothing held and takes nothing sent back (#924).
+ * ({@link ThreadSeen#holdsHere}). A tap opens a menu with the chat's three choices: use the HushGram
+ * setting, hold Seen or send Seen. Picking one keeps it for that chat on that account
+ * ({@link ThreadSeen#choose}), says so in a toast and changes the eye. Nothing held is sent by it and
+ * nothing sent is taken back.
  *
  * <p>The chat on screen and its account are the ones the chat lock read when it came to the front.
  * With either unknown the eye stays hidden, since a choice would belong to no chat.
@@ -44,16 +36,12 @@ public final class SeenChoiceButton {
     static final String[] SENDS = {"instagram_eye_pano_outline_24", "instagram_eye_outline_24"};
     /** Instagram's crossed-out eye, for a chat that holds Seen. */
     static final String[] HOLDS = {"instagram_eye_off_pano_outline_24", "instagram_eye_off_outline_24"};
-    /** Instagram's gear, for the choice that leaves the chat to the HushGram setting. */
-    static final String[] SETTING = {"instagram_settings_pano_outline_24", "instagram_settings_outline_24"};
     static final String STEP = "seen choice button";
 
     /** The menu's rows, by item id. */
     private static final SeenChoices.Choice[] ROWS = {SeenChoices.Choice.SWITCH, SeenChoices.Choice.HOLD,
             SeenChoices.Choice.SEND};
     private static final int GROUP = 1;
-    /** Mark as read's group, apart from the choices so it's never checked like one. */
-    private static final int GROUP_ONCE = 0;
 
     private static volatile WeakReference<ImageView> button = new WeakReference<>(null);
     /** The menu open now, for tests. */
@@ -102,7 +90,7 @@ public final class SeenChoiceButton {
             String account = ChatLocks.currentAccount();
             String thread = ChatLocks.current();
             boolean known = ThreadSeen.choosesPerChat() && !isEmpty(account) && !isEmpty(thread);
-            ChatHeaderFit.show(ours, known);
+            ours.setVisibility(known ? View.VISIBLE : View.GONE);
             if (!known) return;
             boolean holds = ThreadSeen.holdsHere(account, thread);
             Drawable glyph = ChatPager.icon(ours.getContext(), holds ? HOLDS : SENDS);
@@ -121,63 +109,35 @@ public final class SeenChoiceButton {
         if (parent instanceof ViewGroup) ((ViewGroup) parent).removeView(ours);
         PopupMenu open = shown.get();
         shown = new WeakReference<>(null);
-        GlassMenu.dismiss(open);
+        if (open != null) open.dismiss();
     }
 
-    /** Opens Mark as read while a Seen is held and the chat's choices under [anchor], the one it has now checked. */
+    /** Opens the chat's choices under [anchor], the one it has now checked. */
     private static void open(View anchor) {
-        PopupMenu popup = new PopupMenu(anchor.getContext(), anchor);
-        final List<Runnable> actions = new ArrayList<>();
-        MarkReadButton.addMarkRead(anchor.getContext(), popup.getMenu(), GROUP_ONCE, actions);
-        if (!addChoices(anchor.getContext(), popup.getMenu(), GROUP, actions)) {
+        final String account = ChatLocks.currentAccount();
+        final String thread = ChatLocks.current();
+        if (isEmpty(account) || isEmpty(thread)) {
             Utils.showToastShort(L10n.t("Couldn't save the choice"));
             return;
         }
+        SeenChoices.Choice now = ThreadSeen.choiceOf(account, thread);
+        PopupMenu popup = new PopupMenu(anchor.getContext(), anchor);
+        Menu menu = popup.getMenu();
+        menu.add(GROUP, 0, 0, L10n.t("Use the HushGram setting"));
+        menu.add(GROUP, 1, 1, L10n.t("Hold Seen in this chat"));
+        menu.add(GROUP, 2, 2, L10n.t("Send Seen in this chat"));
+        menu.setGroupCheckable(GROUP, true, true);
+        for (int index = 0; index < ROWS.length; index++) {
+            if (ROWS[index] == now) menu.findItem(index).setChecked(true);
+        }
         popup.setOnMenuItemClickListener(item -> {
             int index = item.getItemId();
-            if (index >= 0 && index < actions.size()) actions.get(index).run();
+            if (index >= 0 && index < ROWS.length) pick(account, thread, ROWS[index]);
             return true;
         });
-        GlassMenu.onClose(popup, closed -> shown = new WeakReference<>(null));
+        popup.setOnDismissListener(closed -> shown = new WeakReference<>(null));
         shown = new WeakReference<>(popup);
-        GlassMenu.pop(popup, anchor);
-    }
-
-    /**
-     * Adds the chat's three choices to [menu] as one group with the chat's own checked, here and in More when
-     * the header's buttons are folded (#802). Each item's id is its place in [actions], which gets the pick.
-     * False, with nothing added, while the chat on screen or its account isn't known.
-     */
-    static boolean addChoices(Context context, Menu menu, int group, List<Runnable> actions) {
-        final String account = ChatLocks.currentAccount();
-        final String thread = ChatLocks.current();
-        if (isEmpty(account) || isEmpty(thread)) return false;
-        SeenChoices.Choice now = ThreadSeen.choiceOf(account, thread);
-        // "Always", so a choice that stays with the chat isn't taken for Mark as read, which lets one Seen go (#924).
-        String[] titles = {L10n.t("Use the HushGram setting"), L10n.t("Always hold Seen in this chat"),
-                L10n.t("Always send Seen in this chat")};
-        // Shown where the menu shows icons (More), so its rows line up with the chat menu's.
-        String[][] glyphs = {SETTING, HOLDS, SENDS};
-        int color = FeedDownloadButton.iconColor(context);
-        List<MenuItem> items = new ArrayList<>();
-        for (int index = 0; index < ROWS.length; index++) {
-            final SeenChoices.Choice choice = ROWS[index];
-            int id = actions.size();
-            MenuItem item = menu.add(group, id, id, titles[index]);
-            Drawable glyph = ChatPager.icon(context, glyphs[index]);
-            if (glyph != null) {
-                glyph.setTintList(ColorStateList.valueOf(color));
-                item.setIcon(glyph);
-            }
-            items.add(item);
-            actions.add(() -> pick(account, thread, choice));
-        }
-        menu.setGroupCheckable(group, true, true);
-        // Only the chat's own: in a group checked one at a time, setChecked(false) checks the item too.
-        for (int index = 0; index < ROWS.length; index++) {
-            if (ROWS[index] == now) items.get(index).setChecked(true);
-        }
-        return true;
+        popup.show();
     }
 
     /** Keeps [choice] for [thread] on [account], says so and shows the eye and the check mark its way. */

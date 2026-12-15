@@ -16,9 +16,8 @@ import androidx.annotation.Nullable;
 import app.hushgram.extension.instagram.misc.GlassPreview;
 
 /**
- * The glass tab bar's sample on the settings page (#391). It sits above Tint intensity, which feeds it its
- * value while dragged ({@link #follow}), so a change shows as the thumb moves. The rows that change how the
- * pill looks redraw it as they change ({@link #redrawOn}).
+ * The glass tab bar's sample on the settings page (#391). It sits above the blur, tint and bend sliders,
+ * which feed it their value while dragged ({@link #follow}), so a change shows as the thumb moves.
  */
 final class GlassPreviewRow extends Preference {
     @Nullable private GlassPreview preview;
@@ -36,15 +35,10 @@ final class GlassPreviewRow extends Preference {
         return made;
     }
 
-    /**
-     * Painted like the rows around it, so it sits in their card: the card's surface and edges under it, the
-     * hairline above it, and the rows' side padding, inside which the sample draws.
-     */
     @Override
     protected void onBindView(View view) {
         if (!(view instanceof GlassPreview)) return;
         ((GlassPreview) view).setBase(barBase(view.getContext()));
-        ScreenColors.row(view, this);
     }
 
     /**
@@ -63,21 +57,7 @@ final class GlassPreviewRow extends Preference {
         return preview;
     }
 
-    /**
-     * Redraws the sample each time [row] takes a new value (#875), after whatever its own listener does, so a
-     * pick under Tint color shows on it at once. The value is saved by the time the sample next draws.
-     */
-    void redrawOn(Preference row) {
-        Preference.OnPreferenceChangeListener before = row.getOnPreferenceChangeListener();
-        row.setOnPreferenceChangeListener((changed, value) -> {
-            boolean taken = before == null || before.onPreferenceChange(changed, value);
-            GlassPreview shown = preview;
-            if (taken && shown != null) shown.invalidate();
-            return taken;
-        });
-    }
-
-    /** Makes [slider]'s row feed this sample the value it holds while it's dragged, and -1 once let go. [which] is {@link GlassPreview#TINT}. */
+    /** Makes [slider]'s row feed this sample the value it holds while it's dragged, and -1 once let go. */
     void follow(HushgramPreferenceFragment.SliderRow slider, int which) {
         slider.live = value -> {
             GlassPreview shown = preview;

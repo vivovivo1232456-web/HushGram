@@ -14,8 +14,7 @@ import app.morphe.patches.shared.compat.AppCompatibilities
 /**
  * Save in the common comment menu, for a photo, GIF or sticker the comment itself carries.
  *
- * The selected comment keeps the raw comment it was converted from (on a build whose selected
- * comment keeps none, the patch keeps it there), and that keeps its own
+ * The selected comment keeps the raw comment it was converted from, and that keeps its own
  * media_comment_info, parsed from the server's JSON or read from its tree, with the photo's Media
  * inside. The extension asks a bridge for that Media and lists the sizes Instagram supplied, so the
  * save picks the largest without building an address. The parent post's media_info is never read.
@@ -49,11 +48,10 @@ val saveCommentPhotoPatch = bytecodePatch(
         "you get that file instead, and an MP4 goes in Movies/Instagram like a video. It can also add a GIF " +
         "reply to a comment with a GIF, sending that same GIF back as your reply, or show a comment GIF's or " +
         "sticker's name in that menu. A GIF it saved, picked again from your gallery in a comment, goes up " +
-        "animated instead of as a still. Favorite comment GIFs keeps GIFs you like in a list on your phone, " +
-        "to send again as a reply from any comment's menu. Starts off. Turn it on in HushGram settings > Comments.",
+        "animated instead of as a still. Starts off. Turn it on in HushGram settings > Comments.",
     default = true,
 ) {
-    category("Comments")
+    category("Downloads")
     dependsOn(settingsPatch, instagramExtensionPatch)
     compatibleWith(*AppCompatibilities.instagram())
     execute {

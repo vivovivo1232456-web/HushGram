@@ -4,7 +4,6 @@
  */
 package app.hushgram.extension.instagram.feed;
 
-import android.content.res.ColorStateList;
 import android.content.res.Configuration;
 import android.graphics.Canvas;
 import android.graphics.Color;
@@ -15,8 +14,6 @@ import android.graphics.LinearGradient;
 import android.graphics.Paint;
 import android.graphics.Path;
 import android.graphics.PixelFormat;
-import android.graphics.PorterDuff;
-import android.graphics.PorterDuffXfermode;
 import android.graphics.Rect;
 import android.graphics.RectF;
 import android.graphics.RenderEffect;
@@ -24,7 +21,6 @@ import android.graphics.RenderNode;
 import android.graphics.Shader;
 import android.graphics.drawable.ColorDrawable;
 import android.graphics.drawable.Drawable;
-import android.graphics.drawable.GradientDrawable;
 import android.os.Build;
 import android.os.SystemClock;
 import android.view.View;
@@ -34,7 +30,6 @@ import android.view.ViewTreeObserver;
 import androidx.annotation.Nullable;
 import androidx.annotation.RequiresApi;
 
-import java.lang.ref.WeakReference;
 import java.util.Collections;
 import java.util.HashMap;
 import java.util.HashSet;
@@ -52,7 +47,6 @@ import app.hushgram.extension.instagram.settings.Settings;
 import app.hushgram.extension.shared.Logger;
 import app.hushgram.extension.shared.Utils;
 import app.hushgram.extension.shared.diagnostics.HookStatus;
-import app.hushgram.extension.shared.settings.IntegerSetting;
 
 /**
  * Helper for the See-through top bar switch (#418): Home's header shows the feed blurred under it,
@@ -69,8 +63,7 @@ import app.hushgram.extension.shared.settings.IntegerSetting;
  * is paused or the header leaves the window. It fails open: anything thrown puts Instagram's header back.
  *
  * <p>On Home the feed is also taken behind the status bar and the glass reaches up over it (#462), see
- * {@link GlassReach}. In a chat the messages run on under the header and up behind the status bar the same way
- * (#684), see {@link ChatReach}, and come out from under it through a soft edge ({@link Edge}). While the glass tab bar is on, every header, Home's and a chat's, takes the pill's sheen
+ * {@link GlassReach}. While the glass tab bar is on, every header, Home's and a chat's, takes the pill's sheen
  * too, and its rim bend along the bottom edge while the pill's bends (#513).
  *
  * <p>A message box, a chat's message bar or the reply box on a story, takes the same glass as a pill (#391),
@@ -86,83 +79,12 @@ public final class GlassTopBar {
     /** The hairline along the bottom of a dark bar, and of a light one. */
     static final int HAIRLINE_DARK = 0x1fffffff;
     static final int HAIRLINE_LIGHT = 0x1f000000;
-    /** The rim round a chat's message bar with Rim around the message bar on, dark bar and light (D#966). */
-    static final int BOX_RIM_DARK = 0x80ffffff;
-    static final int BOX_RIM_LIGHT = 0x59000000;
-    /** How wide that rim is, in dp. */
-    static final float BOX_RIM_DP = 1.5f;
     /** How deep under the header a view as wide as it is has its background taken off. */
     private static final int CLEAR_DEPTH = 3;
-    /** How far the strip behind the status bar fades out below it, with no edge or hairline, in dp (#450). */
-    static final float STRIP_FADE = 24;
-    /** How far the glass fades out below a bar with Soft fade on, in dp (#912). */
-    static final float SOFT_FADE = 56;
-    /** With Soft fade on, Home's glass starts thinning this share of the header's height above its bottom edge (#912). */
-    static final float SOFT_FADE_INTO_HEADER = 0.5f;
-    /** Where along a soft fade its {@link #softFadeAlphas()} sit, from its top to its bottom (#912). */
-    static final float[] SOFT_STOPS = {0f, 0.2f, 0.4f, 0.6f, 0.8f, 1f};
-
-    /** Whether Soft fade is on now (#912): the switch on, with Home's see-through top bar or Glass in chats on. */
-    static boolean softFade() {
-        return Utils.settingsReady() && Settings.GLASS_SOFT_FADE.isAvailable() && Settings.GLASS_SOFT_FADE.get();
-    }
-
-    /**
-     * How much of the glass a soft fade keeps at each of {@link #SOFT_STOPS}, 0 to 255: an ease in and out, whole at
-     * the top and gone at the bottom, so neither end of the fade reads as a line (#912).
-     */
-    public static int[] softFadeAlphas() {
-        int[] alphas = new int[SOFT_STOPS.length];
-        for (int i = 0; i < alphas.length; i++) {
-            float t = SOFT_STOPS[i];
-            float eased = t * t * (3f - 2f * t);
-            alphas[i] = Math.round(255 * (1f - eased));
-        }
-        return alphas;
-    }
-
-    /** A copy of {@link #SOFT_STOPS}, for the frosted edges elsewhere to fade the same way (#912). */
-    public static float[] softStops() {
-        return SOFT_STOPS.clone();
-    }
-
-    /** The mask that thins the glass from whole at [from] to nothing at [to]: straight, or eased with [soft] (#912). */
-    public static Shader fadeShader(float from, float to, boolean soft) {
-        if (!soft) return new LinearGradient(0, from, 0, to, Color.BLACK, Color.TRANSPARENT, Shader.TileMode.CLAMP);
-        int[] alphas = softFadeAlphas();
-        int[] colors = new int[alphas.length];
-        for (int i = 0; i < alphas.length; i++) colors[i] = Color.argb(alphas[i], 0, 0, 0);
-        return new LinearGradient(0, from, 0, to, colors, SOFT_STOPS, Shader.TileMode.CLAMP);
-    }
-
-    /** How far a chat's soft edge over its messages fades out, in pixels at [density]: longer with [soft] (#912). */
-    static int edgeFadePx(boolean soft, float density) {
-        return Math.round((soft ? SOFT_FADE : STRIP_FADE) * density);
-    }
-
-    /**
-     * How far Home's glass runs on below a header still showing, and how far its fade reaches up from the bottom of
-     * that, in pixels: {@link #STRIP_FADE} for both, or with [soft] {@link #SOFT_FADE} below and the fade starting
-     * {@link #SOFT_FADE_INTO_HEADER} of the header's [headerHeight] above its bottom edge, so the glass thins
-     * across the header's lower half and on past it with no line where the bar ends (#912).
-     */
-    static int[] homeFade(boolean soft, int headerHeight, float density) {
-        if (!soft) {
-            int fade = Math.round(STRIP_FADE * density);
-            return new int[] {fade, fade};
-        }
-        int below = Math.round(SOFT_FADE * density);
-        return new int[] {below, below + Math.round(Math.max(0, headerHeight) * SOFT_FADE_INTO_HEADER)};
-    }
-    /**
-     * How much of a header slid up behind the status bar may still show below it and count as slid away, in dp,
-     * at least a pixel: Instagram 456 stops the slide with the header's one pixel divider still below the clock (#450).
-     */
-    static final float SLID_SLACK = 1;
     /** How many parents up from the header the one drawing the feed before it is looked for. */
     static final int HOST_DEPTH = 6;
     /** How many parents up from a message box the view drawing what's under it is looked for. */
-    public static final int BOX_DEPTH = 8;
+    static final int BOX_DEPTH = 8;
     /** How deep into the header a view drawing inside it is looked for, before it's taken that one does. */
     private static final int SHOWN_DEPTH = 6;
 
@@ -181,7 +103,7 @@ public final class GlassTopBar {
         try {
             if (views == null || !on.getAsBoolean()) return;
             for (Object view : views) {
-                if (view instanceof View) attach((View) view, GlassTopBar::switchedOn, FamilyNames.HOME_TOP_BAR, null);
+                if (view instanceof View) attach((View) view, GlassTopBar::switchedOn, FamilyNames.HOME_TOP_BAR);
             }
         } catch (Throwable failure) {
             HookStatus.threw(FamilyNames.HOME_TOP_BAR, HOOK, failure);
@@ -189,60 +111,17 @@ public final class GlassTopBar {
     }
 
     /**
-     * Gives a chat's header the same glass while [on] says so (#449), its tint under the chat top bar's
-     * own slider too (#688). Never throws. Done once per header: the glass puts itself on and takes itself
-     * off by [on], whatever the header does.
+     * Gives a chat's header glass while [on] says so (#449): Instagram's band is taken off it and it draws nothing
+     * of its own, so the chat shows through, while what's behind it is recorded, blurred, for the round glass
+     * buttons on it to show ({@link #drawBehind}). Never throws. Done once per header: the glass puts itself on
+     * and takes itself off by [on], whatever the header does.
      */
     public static void glazeChat(@Nullable View header, BooleanSupplier on) {
-        glazeChat(header, 0, 0, on);
-    }
-
-    /**
-     * {@link #glazeChat(View, BooleanSupplier)}, with the messages running on under the glass and up behind the
-     * status bar (#684): the list with the id [list], in the view beside the header with the id [messages]. See
-     * {@link ChatReach}. Either id 0 leaves the messages where Instagram has them.
-     */
-    public static void glazeChat(@Nullable View header, int messages, int list, BooleanSupplier on) {
         try {
-            if (header == null || !on.getAsBoolean() || !GLAZED.add(header)) return;
-            Glass glass = new Glass(header, on, FamilyNames.GLASS_CHAT, 0, false, Settings.GLASS_CHAT_TOP_BAR_OPACITY, false);
-            // Below Android 12 there's no blur, so messages under the header would only be hidden.
-            if (messages != 0 && list != 0 && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-                glass.chat = new ChatReach(messages, list);
-            }
-            listen(glass);
-            HookStatus.counted(FamilyNames.GLASS_CHAT, COUNT_GLAZED);
+            if (header == null || !on.getAsBoolean()) return;
+            attach(header, on, FamilyNames.GLASS_CHAT);
         } catch (Throwable failure) {
             HookStatus.threw(FamilyNames.GLASS_CHAT, HOOK, failure);
-        }
-    }
-
-    /**
-     * Injected in Instagram's helper setting a view's bottom padding, which a chat runs on its messages each time
-     * the message bar changes height: [bottom], with the room the glass gives the messages under the bar when
-     * [view] is a chat's list it took down (#528). Answers [bottom] itself for any other view. Never throws.
-     */
-    public static int bottomPadding(@Nullable View view, int bottom) {
-        try {
-            HookStatus.invoked(FamilyNames.GLASS_CHAT);
-            return ChatReach.bottomPadding(view, bottom);
-        } catch (Throwable failure) {
-            HookStatus.threw(FamilyNames.GLASS_CHAT, HOOK, failure);
-            return bottom;
-        }
-    }
-
-    /**
-     * Injected where a chat reads its message list's bottom padding to work out the next one: [bottom], as
-     * Instagram set it, without the room {@link #bottomPadding} adds (#528). Never throws.
-     */
-    public static int ownBottomPadding(@Nullable View view, int bottom) {
-        try {
-            HookStatus.invoked(FamilyNames.GLASS_CHAT);
-            return ChatReach.ownBottomPadding(view, bottom);
-        } catch (Throwable failure) {
-            HookStatus.threw(FamilyNames.GLASS_CHAT, HOOK, failure);
-            return bottom;
         }
     }
 
@@ -255,52 +134,18 @@ public final class GlassTopBar {
      * whole picture lose their fill while it's on. Never throws. Done once per box.
      */
     public static void glazeBox(@Nullable View box, int source, boolean dark, BooleanSupplier on, String family) {
-        glazeBox(box, source, dark, on, family, null);
-    }
-
-    /** {@link #glazeBox(View, int, boolean, BooleanSupplier, String)} with the tint under [tintSlider] too (#688). */
-    public static void glazeBox(@Nullable View box, int source, boolean dark, BooleanSupplier on, String family,
-                                @Nullable IntegerSetting tintSlider) {
-        glazeBox(box, source, dark, on, family, tintSlider, 0);
-    }
-
-    /**
-     * {@link #glazeBox(View, int, boolean, BooleanSupplier, String, IntegerSetting)}, with the pill's ends rounding
-     * about the view with the id [corner] beside the box, its first button, when that sits nearer the end than half
-     * the box's height (#729). 0 keeps the ends fully round.
-     */
-    public static void glazeBox(@Nullable View box, int source, boolean dark, BooleanSupplier on, String family,
-                                @Nullable IntegerSetting tintSlider, int corner) {
-        glazeBox(box, source, dark, on, family, tintSlider, corner, false);
-    }
-
-    /**
-     * #759: gives [row], the view Instagram draws a chat's message bar pill on when it hides the pill's picture,
-     * the glass in place of that fill, as {@link #glazeBox(View, int, boolean, BooleanSupplier, String,
-     * IntegerSetting, int)} does a picture. The views laid over the whole row lose their fill while it's on, and
-     * the row gets its own back when it comes off. Never throws. Done once per row.
-     */
-    public static void glazeRow(@Nullable View row, int source, BooleanSupplier on, String family,
-                                @Nullable IntegerSetting tintSlider, int corner) {
-        glazeBox(row, source, false, on, family, tintSlider, corner, true);
-    }
-
-    private static void glazeBox(@Nullable View box, int source, boolean dark, BooleanSupplier on, String family,
-                                 @Nullable IntegerSetting tintSlider, int corner, boolean replaces) {
         try {
             if (box == null || source == 0 || !on.getAsBoolean() || under(box, source) == null || !GLAZED.add(box)) return;
-            Glass glass = new Glass(box, on, family, source, dark, tintSlider, replaces);
-            glass.cornerId = corner;
-            listen(glass);
+            listen(new Glass(box, on, family, source, dark));
             HookStatus.counted(family, COUNT_BOXES);
         } catch (Throwable failure) {
             HookStatus.threw(family, HOOK, failure);
         }
     }
 
-    private static void attach(View header, BooleanSupplier on, String family, @Nullable IntegerSetting tintSlider) {
+    private static void attach(View header, BooleanSupplier on, String family) {
         if (!GLAZED.add(header)) return;
-        listen(new Glass(header, on, family, 0, false, tintSlider, false));
+        listen(new Glass(header, on, family, 0, false));
         HookStatus.counted(family, COUNT_GLAZED);
     }
 
@@ -368,10 +213,7 @@ public final class GlassTopBar {
         return new int[] {glass.above, glass.below};
     }
 
-    /**
-     * Whether [header]'s glass is only the strip behind the status bar: nothing shows in it, or it slid up
-     * behind the status bar whole.
-     */
+    /** Whether [header] has nothing showing in it, so its glass is only the strip behind the status bar. */
     static boolean hollow(View header) {
         Drawable background = header.getBackground();
         return background instanceof Frost && ((Frost) background).glass.hollow;
@@ -414,50 +256,60 @@ public final class GlassTopBar {
         return found.toString();
     }
 
-    /** How round the ends of [box]'s pill are, drawn over the whole box, 0 with no glass on it (#729). */
-    static float pillRadius(View box) {
-        Drawable frost = box.getForeground() instanceof Frost ? box.getForeground() : box.getBackground();
-        return frost instanceof Frost ? ((Frost) frost).glass.pillRadius(new Rect(0, 0, box.getWidth(), box.getHeight())) : 0f;
+    /**
+     * Draws what is behind the glass header holding [button], blurred, into [canvas], the button's own, and says
+     * whether it did. A chat's round glass buttons call it from their background, so they show the chat behind
+     * the header and not a band. False when no header over [button] has glass on now, or on a phone that can't
+     * draw it. Never throws.
+     */
+    public static boolean drawBehind(View button, Canvas canvas) {
+        try {
+            ViewParent up = button.getParent();
+            for (int depth = 0; depth < HOST_DEPTH && up instanceof View; depth++) {
+                View at = (View) up;
+                Drawable background = at.getBackground();
+                if (background instanceof Frost && ((Frost) background).glass.header == at) {
+                    return ((Frost) background).glass.drawBehind(canvas, button);
+                }
+                up = at.getParent();
+            }
+        } catch (Throwable failure) {
+            HookStatus.threw(FamilyNames.GLASS_CHAT, HOOK + " button", failure);
+        }
+        return false;
+    }
+
+    /**
+     * Has a chat's [header] draw its own blur of what's under it, now that the messages run up under it, or go back to
+     * being clear. Nothing happens for a view with no chat glass on it.
+     */
+    public static void underHeader(@Nullable View header, boolean under) {
+        if (header == null) return;
+        Drawable background = header.getBackground();
+        if (!(background instanceof Frost)) return;
+        Glass glass = ((Frost) background).glass;
+        boolean bare = glass.chat && !under;
+        if (glass.bare == bare) return;
+        glass.bare = bare;
+        background.invalidateSelf();
+    }
+
+    /** How many times a button asked for [header]'s backdrop behind it. Read by tests. */
+    static int behind(View header) {
+        Drawable background = header.getBackground();
+        return background instanceof Frost ? ((Frost) background).glass.behind : 0;
+    }
+
+    /** Whether [header]'s glass is clear, drawing nothing of its own. Read by tests. */
+    static boolean bare(View header) {
+        Drawable background = header.getBackground();
+        return background instanceof Frost && ((Frost) background).glass.bare;
     }
 
     /** Whether [header]'s glass has its backdrop recorded. */
     static boolean recorded(View header) {
         Drawable background = header.getBackground();
         return background instanceof Frost && ((Frost) background).glass.recorded;
-    }
-
-    /** How many times [view]'s glass recorded its backdrop, a message box's included. */
-    static int recordings(View view) {
-        Drawable frost = view.getBackground() instanceof Frost ? view.getBackground() : view.getForeground();
-        return frost instanceof Frost ? ((Frost) frost).glass.recordings : 0;
-    }
-
-    /**
-     * Draws what [view]'s glass last recorded under it into [canvas], full size and unblurred, with [view]'s top
-     * left at the canvas's, and says whether it had a recording.
-     */
-    static boolean replayBackdrop(View view, Canvas canvas) {
-        Drawable frost = view.getBackground() instanceof Frost ? view.getBackground() : view.getForeground();
-        return frost instanceof Frost && ((Frost) frost).glass.replay(canvas);
-    }
-
-    /** How many times [header]'s glass recorded a chat's messages into its backdrop (#684). */
-    static int messagesRecorded(View header) {
-        Drawable background = header.getBackground();
-        return background instanceof Frost ? ((Frost) background).glass.messagesRecorded : 0;
-    }
-
-    /**
-     * Draws [header]'s chat messages into [canvas], at their place in the header's parent, as its glass records
-     * them, and says whether it has any (#684).
-     */
-    static boolean recordMessages(View header, Canvas canvas) {
-        Drawable background = header.getBackground();
-        if (!(background instanceof Frost)) return false;
-        Glass glass = ((Frost) background).glass;
-        if (!(glass.banded instanceof ViewGroup)) return false;
-        glass.recordMessages(canvas, (ViewGroup) glass.banded);
-        return true;
     }
 
     /** How many times [header]'s glass asked for the tab bar's rim bend along its bottom edge (#513). */
@@ -470,12 +322,6 @@ public final class GlassTopBar {
     static boolean sheened(View header) {
         Drawable background = header.getBackground();
         return background instanceof Frost && ((Frost) background).sheened;
-    }
-
-    /** How far below [header]'s top its sheen runs on over Home's stories row, 0 while it doesn't (#800). */
-    static int sheenTo(View header) {
-        Drawable background = header.getBackground();
-        return background instanceof Frost ? ((Frost) background).glass.sheenTo : 0;
     }
 
     /**
@@ -503,37 +349,6 @@ public final class GlassTopBar {
         return background.getOpacity() == PixelFormat.OPAQUE;
     }
 
-    /** How many views the glass looks through in a view behind a chat's messages before leaving it out (#966). */
-    static final int BEHIND_SCAN = 64;
-
-    /**
-     * Whether [view] or a view in it has a drawable of HushGram's own on it, glass that may record what's under it,
-     * looking through at most {@link #BEHIND_SCAN} views and saying yes past that (#966). Glass drawn into the
-     * recording of glass it records would draw the two into each other without end.
-     */
-    static boolean holdsGlass(View view) {
-        int[] left = {BEHIND_SCAN};
-        return holdsGlass(view, left);
-    }
-
-    private static boolean holdsGlass(View view, int[] left) {
-        if (--left[0] < 0) return true;
-        if (ours(view.getBackground()) || ours(view.getForeground())) return true;
-        if (!(view instanceof ViewGroup)) return false;
-        ViewGroup group = (ViewGroup) view;
-        for (int i = 0, n = group.getChildCount(); i < n; i++) {
-            if (holdsGlass(group.getChildAt(i), left)) return true;
-        }
-        return false;
-    }
-
-    private static boolean ours(@Nullable Drawable drawable) {
-        return drawable != null && drawable.getClass().getName().startsWith(OUR_PACKAGES);
-    }
-
-    /** Where HushGram's own classes live. */
-    private static final String OUR_PACKAGES = "app.hushgram.";
-
     /** The colour the glass is tinted from: Instagram's own fill when it had a solid one, else the theme's. */
     static int base(@Nullable Drawable original, Iterable<Drawable> cleared, boolean night) {
         int found = solid(original);
@@ -551,50 +366,6 @@ public final class GlassTopBar {
         return Color.alpha(colour) == 255 ? colour : 0;
     }
 
-    /** How far apart a fill's red, green and blue can be for it to count as one of Instagram's greys. */
-    static final int GREY_SPREAD = 0x10;
-
-    /**
-     * The colour a message box's glass is tinted from (#683). A chat theme colours Instagram's message bar pill,
-     * and the glass takes that colour: from [fill], the pill the glass covers or takes the place of, or else from a
-     * fill taken off a view over it. A see-through one counts as it shows over the theme's white or black. A grey
-     * fill, Instagram's own pill with no theme, and none at all leave the glass white, or black at [night], as it
-     * always was. A box kept [dark] stays black whatever it's given.
-     */
-    static int boxBase(@Nullable Drawable fill, Iterable<Drawable> cleared, boolean dark, boolean night) {
-        int plain = dark || night ? Color.BLACK : Color.WHITE;
-        if (dark) return plain;
-        int found = themed(fill);
-        for (Drawable background : cleared) {
-            if (found != 0) break;
-            found = themed(background);
-        }
-        if (found == 0) return plain;
-        float share = Color.alpha(found) / 255f;
-        return Color.rgb(
-                Math.round(Color.red(plain) + (Color.red(found) - Color.red(plain)) * share),
-                Math.round(Color.green(plain) + (Color.green(found) - Color.green(plain)) * share),
-                Math.round(Color.blue(plain) + (Color.blue(found) - Color.blue(plain)) * share));
-    }
-
-    /** [fill]'s one colour when it's a colour, not a grey or see-through, or 0. */
-    private static int themed(@Nullable Drawable fill) {
-        int colour;
-        if (fill instanceof ColorDrawable) {
-            colour = ((ColorDrawable) fill).getColor();
-        } else if (fill instanceof GradientDrawable) {
-            ColorStateList colours = ((GradientDrawable) fill).getColor();
-            if (colours == null) return 0;
-            colour = colours.getDefaultColor();
-        } else {
-            return 0;
-        }
-        if (Color.alpha(colour) == 0) return 0;
-        int most = Math.max(Color.red(colour), Math.max(Color.green(colour), Color.blue(colour)));
-        int least = Math.min(Color.red(colour), Math.min(Color.green(colour), Color.blue(colour)));
-        return most - least <= GREY_SPREAD ? 0 : colour;
-    }
-
     /** One header's glass: puts it on before each frame, records what's under it, takes it off again. */
     private static final class Glass implements ViewTreeObserver.OnPreDrawListener, View.OnAttachStateChangeListener {
         final View header;
@@ -602,8 +373,6 @@ public final class GlassTopBar {
         /** Whether the glass is wanted now, and the family the report counts it under. */
         private final BooleanSupplier enabled;
         private final String family;
-        /** A slider of this glass's own over its tint, in percent, or null for the tab bar's alone (#688). */
-        @Nullable private final IntegerSetting tintSlider;
         @Nullable private ViewTreeObserver observer;
         /** Instagram's latest background on the header, put back when the glass comes off. */
         @Nullable private Drawable original;
@@ -616,40 +385,25 @@ public final class GlassTopBar {
         int base = Color.BLACK;
         /** Takes Home's feed behind the status bar (#462). Null for a chat's header. */
         @Nullable private final GlassReach reach;
-        /** Runs a chat's messages on under its header and behind the status bar (#684). Null elsewhere. */
-        @Nullable ChatReach chat;
-        /** Whether the last frame wasn't drawn because the chat's reach had just moved something (#757). */
-        private boolean heldBack;
-        /** The view holding a chat's messages while they run on under the glass, with its soft edge on it. */
-        @Nullable View banded;
-        @Nullable private Edge edge;
-        private final Set<View> leftOutMessages = new HashSet<>();
-        /** Whether the backdrop is being recorded now, when the soft edge mustn't draw itself into it. */
-        boolean drawingBackdrop;
-        /** How many times the messages were recorded into the backdrop. Read by tests. */
-        int messagesRecorded;
         /** Whether the hairline runs along the bottom: Home's header has it, a chat's runs on into the messages (#537). */
         final boolean lined;
+        /**
+         * Whether the header draws nothing of its own: a chat's header is clear, so what is behind it shows and the
+         * round glass buttons on it reflect that and not a dark band. Its backdrop is still recorded, for them. Not
+         * while the messages run up under it ({@link GlassChatReach}): then it is glass, blurring them.
+         */
+        boolean bare;
+        /** Whether this is a chat's header, which is clear unless the messages run up under it. */
+        final boolean chat;
+        /** How many times a button asked for the backdrop behind it, and whether that failed, for good. Read by tests. */
+        int behind;
+        private boolean behindBroke;
         /** For a message box, the id of the view drawing what's under it (#391). 0 for a header. */
         final int sourceId;
-        /** For a message box, the id of its first button, which the pill's ends round about (#729). 0 for none. */
-        int cornerId;
-        @Nullable private WeakReference<View> corner;
-        private final int[] cornerAt = new int[2];
         /** Whether a message box's glass stays dark whatever the theme. */
         private final boolean dark;
-        /**
-         * Whether a chat's message bar also records what the chat draws beside the view holding its messages, the
-         * chat's theme picture (#966).
-         */
-        private final boolean behind;
-        private final Set<View> leftOutBehind = new HashSet<>();
-        private float lastSourceX = Float.NaN;
-        private float lastSourceY = Float.NaN;
         /** Whether a message box takes the glass over itself, as a foreground, and not as its background. */
         final boolean over;
-        /** Whether a message box's glass takes the place of its fill, which isn't drawn over it (#759). */
-        final boolean replaces;
         @Nullable private GlassLens rim;
         private final RectF rimBox = new RectF();
         /** How many times the rim bend was asked for. Read by tests. */
@@ -658,24 +412,10 @@ public final class GlassTopBar {
         /** How far the glass reaches past the header's top and bottom edges, to cover the status bar. */
         int above;
         int below;
-        /**
-         * Whether Home's header shows nothing or sits behind the status bar whole, where the status bar is measured
-         * from its top edge, and how far
-         * the strip behind it fades out below it (#450).
-         */
+        /** Whether Home's header has nothing showing, and where the status bar is measured from its top edge. */
         boolean hollow;
         int stripTop;
         int stripBottom;
-        int fade;
-        /** How far Home's glass fades out below a header still showing, so it never ends on a hard line (#462). */
-        int softEdge;
-        /** Finds Home's stories row under the header. Null for a chat's header. */
-        @Nullable private final TraySheen traySheen;
-        /**
-         * How far below the header's top the stories row ends while the glass tab bar's sheen runs on down over
-         * it, 0 while it doesn't (#800).
-         */
-        int sheenTo;
         private boolean describedHollow;
         private int describedCovers = -1;
 
@@ -685,34 +425,25 @@ public final class GlassTopBar {
         private int nodeAbove;
         private int nodeBelow;
         boolean recorded;
-        /** How many times the backdrop was recorded. Read by tests. */
-        int recordings;
-        private float recordedLeft;
-        private float recordedTop;
-        private float recordedWide;
-        private float recordedTall;
         private long recordedAt;
         private float lastX = Float.NaN;
         private float lastY = Float.NaN;
         private int lastWidth;
         private int lastHeight;
 
-        Glass(View header, BooleanSupplier enabled, String family, int sourceId, boolean dark,
-              @Nullable IntegerSetting tintSlider, boolean replaces) {
+        Glass(View header, BooleanSupplier enabled, String family, int sourceId, boolean dark) {
             this.header = header;
             this.enabled = enabled;
             this.family = family;
-            this.tintSlider = tintSlider;
             this.sourceId = sourceId;
             this.dark = dark;
-            this.behind = sourceId != 0 && !dark && FamilyNames.GLASS_CHAT.equals(family);
-            this.replaces = sourceId != 0 && replaces;
-            this.over = sourceId != 0 && !this.replaces && !(header instanceof ViewGroup);
+            this.over = sourceId != 0 && !(header instanceof ViewGroup);
             boolean home = sourceId == 0 && FamilyNames.HOME_TOP_BAR.equals(family);
             this.lined = sourceId == 0 && !FamilyNames.GLASS_CHAT.equals(family);
+            this.chat = sourceId == 0 && FamilyNames.GLASS_CHAT.equals(family);
+            this.bare = chat;
             this.frost = new Frost(this, header.getResources().getDisplayMetrics().density);
             this.reach = home ? new GlassReach() : null;
-            this.traySheen = home ? new TraySheen() : null;
         }
 
         /** The view whose parent draws what's under the glass, under that parent: see {@link #host} and {@link #under}. */
@@ -721,29 +452,10 @@ public final class GlassTopBar {
             return sourceId == 0 ? GlassTopBar.host(header) : under(header, sourceId);
         }
 
-        /**
-         * How strong the tint is, as a share of the standard one: the tab bar's opacity slider, which every glass
-         * follows, times this glass's own slider when it has one. Read as it draws, so a move shows at once.
-         */
-        float tintScale() {
-            float scale = GlassTabBar.opacityScale();
-            IntegerSetting slider = tintSlider;
-            return slider == null ? scale : scale * slider.get() / 100f;
-        }
-
-        /**
-         * Whether this is a chat's message bar, the glass that follows the message bar's tint slider, with Rim around
-         * the message bar on (D#966). Read as it draws. A story's reply box keeps its hairline.
-         */
-        boolean clearRim() {
-            return tintSlider == Settings.GLASS_CHAT_BOX_OPACITY && Settings.GLASS_CHAT.get()
-                    && Settings.GLASS_CHAT_BOX_RIM.get();
-        }
-
         /** The background a message box had, drawn over its glass, or null when there's none to keep. */
         @Nullable
         Drawable kept() {
-            return sourceId == 0 || over || replaces ? null : original;
+            return sourceId == 0 || over ? null : original;
         }
 
         @Override
@@ -772,22 +484,11 @@ public final class GlassTopBar {
         @Override
         public boolean onPreDraw() {
             try {
-                // A message box Instagram hides keeps no glass, so what it took off the views round it comes back (#759).
-                if (!enabled.getAsBoolean() || (sourceId != 0 && !header.isShown())) {
+                if (!enabled.getAsBoolean()) {
                     takeOff();
                     return true;
                 }
                 putOn();
-                // Instagram pads a chat's messages again each time the message bar changes height, so this frame
-                // was laid out without the room the reach gives them and would show them a line or more off. The
-                // reach has put it back, and the next frame lays it out, so this one isn't drawn (#757). Never two
-                // in a row, so a reach that moves something every frame still draws.
-                ChatReach messages = chat;
-                if (messages != null && messages.moved() && !heldBack) {
-                    heldBack = true;
-                    return false;
-                }
-                heldBack = false;
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) record(SystemClock.uptimeMillis());
             } catch (Throwable failure) {
                 // Instagram's header as it was, for as long as this header lives.
@@ -815,9 +516,8 @@ public final class GlassTopBar {
             on = true;
             if (sourceId != 0) {
                 // A message box keeps what's round it as it is: the glass is only the pill.
+                base = dark || night ? Color.BLACK : Color.WHITE;
                 if (over) uncover();
-                else if (replaces) uncoverInside();
-                base = boxBase(over ? header.getBackground() : original, cleared.values(), dark, night);
                 return;
             }
             View host = host();
@@ -832,19 +532,9 @@ public final class GlassTopBar {
             int wasAbove = above;
             int wasBelow = below;
             boolean wasHollow = hollow;
-            int wasSoftEdge = softEdge;
-            int wasFade = fade;
-            int wasSheenTo = sheenTo;
             reachUnder(host);
-            // While the glass reaches over Home, slid away to the strip or not, with the glass tab bar's look on it.
-            sheenTo = traySheen != null && reach != null && (softEdge > 0 || hollow) && GlassTabBar.onNow()
-                    ? traySheen.end(header, reach.home()) : 0;
             // A header sliding only moves its node, and how far the glass reaches is drawn into that node.
-            if (above != wasAbove || below != wasBelow || hollow != wasHollow || softEdge != wasSoftEdge
-                    || fade != wasFade || sheenTo != wasSheenTo) {
-                frost.invalidateSelf();
-                if (edge != null) edge.invalidateSelf();
-            }
+            if (above != wasAbove || below != wasBelow || hollow != wasHollow) frost.invalidateSelf();
         }
 
         /** Takes the feed behind the status bar, then works out how far the glass reaches over it. */
@@ -852,20 +542,6 @@ public final class GlassTopBar {
             above = 0;
             below = 0;
             hollow = false;
-            softEdge = 0;
-            ChatReach messages = chat;
-            if (messages != null) {
-                if (host == null || !(host.getParent() instanceof ViewGroup)) {
-                    messages.retreat();
-                    band(null);
-                    return;
-                }
-                ViewGroup source = (ViewGroup) host.getParent();
-                // A chat's header never slides: the glass covers it and the status bar above it, no more.
-                above = messages.reach(header, source, source.indexOfChild(host));
-                band(messages.messages());
-                return;
-            }
             if (reach == null || host == null || !(host.getParent() instanceof ViewGroup)) return;
             ViewGroup source = (ViewGroup) host.getParent();
             int gap = reach.reach(header, source, source.indexOfChild(host));
@@ -881,47 +557,13 @@ public final class GlassTopBar {
             above = Math.max(0, top);
             below = Math.max(0, gap - top - header.getHeight());
             // An empty frosted band across the feed helps nobody: only the strip behind the clock stays (#513).
-            // Instagram 456 slides the header itself up behind the status bar, not its views out of it, so a
-            // header with no more than its divider still below the status bar leaves only that strip too (#450).
-            float density = header.getResources().getDisplayMetrics().density;
-            int slack = Math.max(1, Math.round(SLID_SLACK * density));
-            hollow = showsNothing(header) || top + header.getHeight() - gap <= slack;
+            hollow = showsNothing(header);
             stripTop = -top;
             stripBottom = gap - top;
-            // Soft fade (#912) draws the fade out longer and starts it inside the header, eased at both ends.
-            int[] reachAndFade = homeFade(softFade(), header.getHeight(), density);
-            // The backdrop is recorded down to where the strip's fade ends, past a header slid away above it.
-            if (hollow) {
-                fade = reachAndFade[0];
-                below = Math.max(below, stripBottom + fade - header.getHeight());
-            } else {
-                softEdge = reachAndFade[0];
-                fade = reachAndFade[1];
-            }
             if (hollow && !describedHollow) {
                 describedHollow = true;
-                Logger.printDebug(() -> "Top bar glass: only the strip behind the status bar, header at " + top + ", holding " + children(header));
+                Logger.printDebug(() -> "Top bar glass: the header shows nothing, at " + top + ", holding " + children(header));
             }
-        }
-
-        /**
-         * Puts the soft edge on [messages], the view holding a chat's messages run on under the glass, and takes it
-         * off the one that had it. A view with a foreground of Instagram's own is left without.
-         */
-        private void band(@Nullable View messages) {
-            View was = banded;
-            if (was == messages) return;
-            if (was != null && edge != null && was.getForeground() == edge) was.setForeground(null);
-            banded = null;
-            if (messages == null || messages.getForeground() != null) return;
-            if (edge == null) edge = new Edge(this);
-            messages.setForeground(edge);
-            banded = messages;
-        }
-
-        /** How far the soft edge under a chat's header fades out, in pixels: longer with Soft fade on (#912). */
-        int edgeFade() {
-            return edgeFadePx(softFade(), header.getResources().getDisplayMetrics().density);
         }
 
         /**
@@ -936,21 +578,9 @@ public final class GlassTopBar {
             int at = parent.indexOfChild(header);
             if (at < 0) return;
             for (int i = at + 1, n = parent.getChildCount(); i < n; i++) uncover(parent.getChildAt(i), 1);
-            describe("");
-        }
-
-        /** Takes the fill off the views in a row given the glass in its fill's place that cover the whole row (#759). */
-        private void uncoverInside() {
-            if (!(header instanceof ViewGroup) || header.getWidth() <= 0) return;
-            ViewGroup row = (ViewGroup) header;
-            for (int i = 0, n = row.getChildCount(); i < n; i++) uncover(row.getChildAt(i), 1);
-            describe("the row in place of the hidden pill, ");
-        }
-
-        private void describe(String where) {
             if (cleared.size() == describedCovers) return;
             describedCovers = cleared.size();
-            Logger.printDebug(() -> "Message box glass: on " + where + header.getClass().getSimpleName() + " alpha "
+            Logger.printDebug(() -> "Message box glass: on " + header.getClass().getSimpleName() + " alpha "
                     + header.getAlpha() + ", fills taken off " + takenOff());
         }
 
@@ -1004,19 +634,14 @@ public final class GlassTopBar {
             cleared.clear();
             original = null;
             if (reach != null) reach.retreat();
-            if (chat != null) chat.retreat();
-            band(null);
             above = 0;
             below = 0;
             hollow = false;
-            softEdge = 0;
-            sheenTo = 0;
         }
 
         private void forgetBackdrop() {
             recorded = false;
             lastX = Float.NaN;
-            lastSourceX = Float.NaN;
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && node != null) node.discardDisplayList();
             GlassLens lens = rim;
             rim = null;
@@ -1057,15 +682,9 @@ public final class GlassTopBar {
             }
             int blurDp = Settings.GLASS_TAB_BAR_BLUR_RADIUS.get();
             int up = above;
-            View messages = banded instanceof ViewGroup && banded.getParent() == source ? banded : null;
-            // A chat's messages are recorded down to where the soft edge over them fades out.
-            int down = messages == null ? below + softEdge : below + Math.max(0, Math.round(messages.getY() - y - height)) + edgeFade();
-            // A chat's bar records again at once when the view holding the messages moves over the theme picture.
-            float sourceX = behind ? source.getX() - source.getScrollX() : 0f;
-            float sourceY = behind ? source.getY() - source.getScrollY() : 0f;
+            int down = below;
             boolean same = recorded && x == lastX && y == lastY && width == lastWidth && height == lastHeight
-                    && blurDp == nodeBlurDp && up == nodeAbove && down == nodeBelow
-                    && sourceX == lastSourceX && sourceY == lastSourceY;
+                    && blurDp == nodeBlurDp && up == nodeAbove && down == nodeBelow;
             if (same && now - recordedAt < GlassTabBar.RECORD_EVERY_MS) return;
             if (tries.resting(now)) return;
             try {
@@ -1098,125 +717,34 @@ public final class GlassTopBar {
                 Canvas recording = backdrop.beginRecording(nodeWidth, nodeHeight);
                 try {
                     recording.scale(scale, scale);
-                    drawUnder(recording, source, index, messages, left, top, wide, tall);
+                    recording.translate(-left, -top);
+                    recording.clipRect(left, top, left + wide, top + tall);
+                    // Where nothing draws, the glass shows the bar's own colour and not the sharp feed under it.
+                    recording.drawColor(base);
+                    GlassTabBar.surfacePaths(source, index, leftOut);
+                    for (int i = 0; i < index; i++) {
+                        View sibling = source.getChildAt(i);
+                        if (sibling.getWidth() <= 0 || sibling.getBottom() <= top || sibling.getTop() >= top + tall) continue;
+                        Throwable leftOutDraw = GlassTabBar.drawLeavingOutSurfaces(recording, sibling, leftOut, 0);
+                        if (leftOutDraw != null) HookStatus.threw(family, HOOK + " view", leftOutDraw);
+                    }
                 } finally {
                     backdrop.endRecording();
                 }
-                if (edge != null && !same) edge.invalidateSelf();
                 nodePad = pad;
                 nodeAbove = up;
                 nodeBelow = down;
-                recordedLeft = left;
-                recordedTop = top;
-                recordedWide = wide;
-                recordedTall = tall;
-                recordings++;
                 recorded = true;
                 recordedAt = now;
                 lastX = x;
                 lastY = y;
                 lastWidth = width;
                 lastHeight = height;
-                lastSourceX = sourceX;
-                lastSourceY = sourceY;
                 tries.worked();
             } catch (Throwable failure) {
                 // A recording cut short isn't shown: the bar draws its plain tint until one works.
                 recorded = false;
                 if (tries.failed(now)) HookStatus.threw(family, HOOK, failure);
-            }
-        }
-
-        /**
-         * Draws what's under the glass into [recording]: from [source]'s point at [left], [top], a box [wide] by
-         * [tall], the bar's colour and over it the views before [index] in [source], then a chat's [messages].
-         */
-        private void drawUnder(Canvas recording, ViewGroup source, int index, @Nullable View messages, float left,
-                               float top, float wide, float tall) {
-            recording.translate(-left, -top);
-            recording.clipRect(left, top, left + wide, top + tall);
-            // Where nothing draws, the glass shows the bar's own colour and not the sharp feed under it.
-            recording.drawColor(base);
-            if (behind) recordBehind(recording, source, top, tall);
-            GlassTabBar.surfacePaths(source, index, leftOut);
-            for (int i = 0; i < index; i++) {
-                View sibling = source.getChildAt(i);
-                if (sibling.getWidth() <= 0 || sibling.getBottom() <= top || sibling.getTop() >= top + tall) continue;
-                Throwable leftOutDraw = GlassTabBar.drawLeavingOutSurfaces(recording, sibling, leftOut, 0);
-                if (leftOutDraw != null) HookStatus.threw(family, HOOK + " view", leftOutDraw);
-            }
-            if (messages != null) recordMessages(recording, (ViewGroup) messages);
-        }
-
-        /**
-         * Draws into [recording], at [source]'s place, the views before [source] in its parent from [top] down
-         * [tall]: a chat draws its theme picture beside the view holding the messages, not in it, so without them the
-         * bar's glass showed the theme's colour in its place, the same wherever the keyboard moved the bar (#966).
-         * Skipped while [source] fills itself. A view holding HushGram's own glass is left out, as that glass records
-         * the messages, this bar with them, and the two would draw each other without end.
-         */
-        private void recordBehind(Canvas recording, ViewGroup source, float top, float tall) {
-            if (fills(source.getBackground()) || !(source.getParent() instanceof ViewGroup)) return;
-            ViewGroup parent = (ViewGroup) source.getParent();
-            int index = parent.indexOfChild(source);
-            float dx = source.getX() - source.getScrollX();
-            float dy = source.getY() - source.getScrollY();
-            float from = top + dy;
-            GlassTabBar.surfacePaths(parent, index, leftOutBehind);
-            int saved = recording.save();
-            try {
-                recording.translate(-dx, -dy);
-                for (int i = 0; i < index; i++) {
-                    View sibling = parent.getChildAt(i);
-                    if (sibling.getVisibility() != View.VISIBLE || sibling.getWidth() <= 0 || sibling.getBottom() <= from
-                            || sibling.getTop() >= from + tall || holdsGlass(sibling)) continue;
-                    Throwable failed = GlassTabBar.drawLeavingOutSurfaces(recording, sibling, leftOutBehind, 0);
-                    if (failed != null) HookStatus.threw(family, HOOK + " view", failed);
-                }
-            } finally {
-                recording.restoreToCount(saved);
-            }
-        }
-
-        /**
-         * Draws what the glass last recorded under it into [canvas], full size and unblurred, with the header's top
-         * left at the canvas's, and says whether there was a recording. Read by tests.
-         */
-        boolean replay(Canvas canvas) {
-            View host = host();
-            if (!recorded || host == null || !(host.getParent() instanceof ViewGroup)) return false;
-            ViewGroup source = (ViewGroup) host.getParent();
-            View messages = banded instanceof ViewGroup && banded.getParent() == source ? banded : null;
-            int saved = canvas.save();
-            try {
-                canvas.translate(-nodePad, -nodePad - nodeAbove);
-                drawUnder(canvas, source, source.indexOfChild(host), messages, recordedLeft, recordedTop, recordedWide,
-                        recordedTall);
-            } finally {
-                canvas.restoreToCount(saved);
-            }
-            return true;
-        }
-
-        /**
-         * Records a chat's [messages], drawn after the header, running on under it (#684). They're drawn past
-         * the clip that keeps them below the header on screen, and without the soft edge over them, which draws
-         * this backdrop itself. The views down to the list are drawn piece by piece and the list whole
-         * ({@link ChatReach#pathTo}), so none of them cuts it off at the messages' top.
-         */
-        private void recordMessages(Canvas recording, ViewGroup messages) {
-            drawingBackdrop = true;
-            try {
-                GlassTabBar.surfacePaths(messages, messages.getChildCount(), leftOutMessages);
-                leftOutMessages.add(messages);
-                ChatReach reach = chat;
-                View list = reach == null ? null : reach.list();
-                if (list != null) ChatReach.pathTo(list, messages, leftOutMessages);
-                Throwable failed = GlassTabBar.drawLeavingOutSurfaces(recording, messages, leftOutMessages, 0);
-                if (failed != null) HookStatus.threw(family, HOOK + " view", failed);
-                messagesRecorded++;
-            } finally {
-                drawingBackdrop = false;
             }
         }
 
@@ -1230,6 +758,45 @@ public final class GlassTopBar {
                 canvas.translate(-nodePad, -nodePad - nodeAbove);
                 canvas.scale(DOWNSAMPLE, DOWNSAMPLE);
                 canvas.drawRenderNode(node);
+            } finally {
+                canvas.restoreToCount(saved);
+            }
+            return true;
+        }
+
+        /**
+         * Draws the blurred backdrop behind [button], a view in the header, into [canvas], which is the button's own,
+         * so the glass on the button shows what is behind it: the node is drawn where the header has it, which is
+         * where the button's origin sits in the header, taken back. Says whether it drew.
+         */
+        boolean drawBehind(Canvas canvas, View button) {
+            if (behindBroke || Build.VERSION.SDK_INT < Build.VERSION_CODES.S || !recorded || node == null
+                    || !canvas.isHardwareAccelerated()) return false;
+            float x = 0f;
+            float y = 0f;
+            for (View at = button; at != header; ) {
+                x += at.getX();
+                y += at.getY();
+                ViewParent up = at.getParent();
+                if (!(up instanceof View)) return false;
+                at = (View) up;
+                if (at != header) {
+                    x -= at.getScrollX();
+                    y -= at.getScrollY();
+                }
+            }
+            behind++;
+            int saved = canvas.save();
+            try {
+                canvas.translate(-x, -y);
+                canvas.translate(-nodePad, -nodePad - nodeAbove);
+                canvas.scale(DOWNSAMPLE, DOWNSAMPLE);
+                canvas.drawRenderNode(node);
+            } catch (Throwable failure) {
+                // A button's glass without it is only clearer: it isn't tried again for this header.
+                behindBroke = true;
+                HookStatus.threw(family, HOOK + " button", failure);
+                return false;
             } finally {
                 canvas.restoreToCount(saved);
             }
@@ -1270,39 +837,10 @@ public final class GlassTopBar {
                 int height = bounds.height();
                 rimBox.set(0, 0, bounds.width(), height);
                 return lens().paint(canvas, node, -nodePad - bounds.left, -nodePad - nodeAbove - bounds.top, DOWNSAMPLE,
-                        bounds.width(), height, rimBox, pillRadius(bounds), height);
+                        bounds.width(), height, rimBox, height / 2f, height);
             } finally {
                 canvas.restoreToCount(saved);
             }
-        }
-
-        /**
-         * How round a message box's pill over [bounds] is at its ends: fully, unless its first button sits nearer
-         * the end than half the box's height. Bigger text makes the box taller while Instagram keeps its buttons
-         * the same size, the same distance from its edges (#729), so the ends then round about the button and it
-         * stays in the middle of the curve, not out in the corner.
-         */
-        float pillRadius(Rect bounds) {
-            float full = bounds.height() / 2f;
-            View button = corner();
-            if (button == null || !button.isShown() || button.getWidth() == 0) return full;
-            header.getLocationInWindow(cornerAt);
-            int boxLeft = cornerAt[0] + bounds.left;
-            button.getLocationInWindow(cornerAt);
-            float round = cornerAt[0] - boxLeft + button.getWidth() / 2f;
-            return round > 0 && round < full ? round : full;
-        }
-
-        /** The box's first button, found beside it by its id, or null. */
-        @Nullable
-        private View corner() {
-            if (cornerId == 0) return null;
-            View known = corner == null ? null : corner.get();
-            if (known != null && known.isAttachedToWindow()) return known;
-            ViewParent up = header.getParent();
-            View found = up instanceof View ? ((View) up).findViewById(cornerId) : null;
-            corner = found == null ? null : new WeakReference<>(found);
-            return found;
         }
 
         private GlassLens lens() {
@@ -1329,29 +867,17 @@ public final class GlassTopBar {
         private final Path pill = new Path();
         private final RectF pillBox = new RectF();
         private final Paint rim = new Paint(Paint.ANTI_ALIAS_FLAG);
-        /** The hairline rim's width, and the clear rim's (D#966), in pixels. */
-        private final float thinWidth;
-        private final float clearWidth;
         private int sheenTop = Integer.MIN_VALUE;
         private int sheenBottom;
         private boolean sheenDark;
-        private float sheenScale = Float.NaN;
-        /** Keeps what's under it as much as its gradient is opaque: the strip's fade (#450). */
-        private final Paint fader = new Paint();
-        private int fadeFrom = Integer.MIN_VALUE;
-        private int fadeTo;
-        private boolean fadeSoft;
         /** Whether the last draw put the sheen on. Read by tests. */
         boolean sheened;
 
         Frost(Glass glass, float density) {
             this.glass = glass;
             this.hairline = Math.max(1, Math.round(density / 2f));
-            thinWidth = Math.max(1f, density / 2f);
-            clearWidth = Math.max(1f, density * BOX_RIM_DP);
             rim.setStyle(Paint.Style.STROKE);
-            rim.setStrokeWidth(thinWidth);
-            fader.setXfermode(new PorterDuffXfermode(PorterDuff.Mode.DST_IN));
+            rim.setStrokeWidth(Math.max(1f, density / 2f));
         }
 
         @Override
@@ -1362,69 +888,31 @@ public final class GlassTopBar {
                 drawPill(canvas, bounds);
                 return;
             }
+            if (glass.bare) {
+                // A chat's header: Instagram's own band is gone, and what's behind it shows through.
+                sheened = false;
+                return;
+            }
             int base = glass.base;
             // Past the header's edges over the status bar: nothing clips a background's own node there.
-            boolean hollow = glass.hollow;
-            if (hollow) {
-                area.set(bounds.left, bounds.top + glass.stripTop, bounds.right, bounds.top + glass.stripBottom + glass.fade);
-            } else {
-                area.set(bounds.left, bounds.top - glass.above, bounds.right, bounds.bottom + glass.below + glass.softEdge);
-            }
-            // The strip fades out under the status bar and Home's glass below its header, so each is drawn in a
-            // layer the fade can thin (#450, #462).
-            boolean fades = hollow || glass.softEdge > 0;
-            // Over Home's stories row the sheen runs on to the row's bottom, whole through the fade, so the row and
-            // the header, or the strip left of it once it slid away, read as one pane of glass (#800).
-            int sheenTo = glass.sheenTo <= 0 ? Integer.MIN_VALUE : bounds.top + glass.sheenTo;
-            boolean runsOn = sheenTo > area.bottom && GlassTabBar.onNow();
-            int layer = fades ? canvas.saveLayer(area.left, area.top, area.right, area.bottom, null) : -1;
-            try {
-                drawGlass(canvas, bounds, base, !runsOn);
-                if (fades) fadeOut(canvas, area.bottom - glass.fade);
-            } finally {
-                if (layer >= 0) canvas.restoreToCount(layer);
-            }
-            if (runsOn) {
-                sheened = true;
-                keepSheen(GlassTabBar.isDark(base), area.top, sheenTo);
-                canvas.drawRect(area.left, area.top, area.right, sheenTo, sheen);
-            }
-            // Soft fade leaves the hairline off too, so nothing marks where the bar ends (#912).
-            if (!glass.lined || fades || softFade()) return;
-            paint.setColor(hairline(base));
-            canvas.drawRect(area.left, area.bottom - hairline, area.right, area.bottom, paint);
-        }
-
-        /** The blur over [area], its rim bend and the tint over it, and the sheen too when [withSheen]. */
-        private void drawGlass(Canvas canvas, Rect bounds, int base, boolean withSheen) {
+            if (glass.hollow) area.set(bounds.left, bounds.top + glass.stripTop, bounds.right, bounds.top + glass.stripBottom);
+            else area.set(bounds.left, bounds.top - glass.above, bounds.right, bounds.bottom + glass.below);
             boolean blurred = glass.drawBackdrop(canvas, area);
             // Every header follows the glass tab bar's pill: its rim bend, measured on the header, and its sheen.
             boolean likeTabBar = GlassTabBar.onNow();
-            // Not where a chat's glass runs on over the messages: drawn whole along the header's bottom edge, right
-            // where the soft edge starts, the bend showed as a sharp line across the fade (D#966). Home's header
-            // bends inside the layer its fade thins, so it keeps it.
-            if (blurred && likeTabBar && GlassTabBar.bendsNow() && glass.banded == null) {
+            if (blurred && likeTabBar && GlassTabBar.bendsNow()) {
                 glass.bend(canvas, area, Math.min(area.height(), bounds.height()));
             }
-            paint.setColor(GlassTabBar.tint(base, blurred, glass.tintScale()));
+            paint.setColor(GlassTabBar.tint(base, blurred, GlassTabBar.opacityScale()));
             canvas.drawRect(area, paint);
             sheened = likeTabBar;
-            if (likeTabBar && withSheen) {
-                keepSheen(GlassTabBar.isDark(base), area.top, area.bottom);
+            if (likeTabBar) {
+                keepSheen(GlassTabBar.isDark(base));
                 canvas.drawRect(area, sheen);
             }
-        }
-
-        /** Thins what's drawn in [area] from whole at [from] to nothing at its bottom. */
-        private void fadeOut(Canvas canvas, int from) {
-            boolean soft = softFade();
-            if (fadeFrom != from || fadeTo != area.bottom || fadeSoft != soft) {
-                fadeFrom = from;
-                fadeTo = area.bottom;
-                fadeSoft = soft;
-                fader.setShader(fadeShader(from, area.bottom, soft));
-            }
-            canvas.drawRect(area.left, from, area.right, area.bottom, fader);
+            if (!glass.lined) return;
+            paint.setColor(hairline(base));
+            canvas.drawRect(area.left, area.bottom - hairline, area.right, area.bottom, paint);
         }
 
         /**
@@ -1433,7 +921,7 @@ public final class GlassTopBar {
          * it, so an outline Instagram draws on it stays.
          */
         private void drawPill(Canvas canvas, Rect bounds) {
-            float radius = glass.pillRadius(bounds);
+            float radius = bounds.height() / 2f;
             pillBox.set(bounds);
             pill.rewind();
             pill.addRoundRect(pillBox, radius, radius, Path.Direction.CW);
@@ -1443,21 +931,20 @@ public final class GlassTopBar {
                 boolean blurred = glass.drawBackdrop(canvas, bounds);
                 boolean likeTabBar = GlassTabBar.onNow();
                 if (blurred && likeTabBar && GlassTabBar.bendsNow()) glass.bendPill(canvas, bounds);
-                paint.setColor(GlassTabBar.tint(glass.base, blurred, glass.tintScale()));
+                paint.setColor(GlassTabBar.tint(glass.base, blurred, GlassTabBar.opacityScale()));
                 canvas.drawRect(bounds, paint);
                 sheened = likeTabBar;
                 if (likeTabBar) {
-                    keepSheen(GlassTabBar.isDark(glass.base), bounds.top, bounds.bottom);
+                    area.set(bounds);
+                    keepSheen(GlassTabBar.isDark(glass.base));
                     canvas.drawRect(bounds, sheen);
                 }
             } finally {
                 canvas.restoreToCount(saved);
             }
-            boolean clear = glass.clearRim();
-            rim.setStrokeWidth(clear ? clearWidth : thinWidth);
             float inset = rim.getStrokeWidth() / 2f;
             pillBox.inset(inset, inset);
-            rim.setColor(clear ? boxRim(glass.base) : hairline(glass.base));
+            rim.setColor(hairline(glass.base));
             canvas.drawRoundRect(pillBox, radius - inset, radius - inset, rim);
             Drawable kept = glass.kept();
             if (kept == null) return;
@@ -1465,19 +952,14 @@ public final class GlassTopBar {
             kept.draw(canvas);
         }
 
-        /**
-         * Makes the sheen's gradient again when its [top], [bottom], shade or tint changed. It thins with the tint, as
-         * the tab bar's does, so glass with the tint taken to 0 is even from top to bottom (#875).
-         */
-        private void keepSheen(boolean dark, int top, int bottom) {
-            float scale = glass.tintScale();
-            if (sheenTop == top && sheenBottom == bottom && sheenDark == dark && sheenScale == scale) return;
-            sheenTop = top;
-            sheenBottom = bottom;
+        /** Makes the sheen's gradient again when the glass's top, bottom or shade changed. */
+        private void keepSheen(boolean dark) {
+            if (sheenTop == area.top && sheenBottom == area.bottom && sheenDark == dark) return;
+            sheenTop = area.top;
+            sheenBottom = area.bottom;
             sheenDark = dark;
-            sheenScale = scale;
-            sheen.setShader(new LinearGradient(0, top, 0, bottom,
-                    GlassTabBar.sheenTop(dark, scale), 0x00ffffff, Shader.TileMode.CLAMP));
+            sheen.setShader(new LinearGradient(0, area.top, 0, area.bottom,
+                    GlassTabBar.sheenTop(dark), 0x00ffffff, Shader.TileMode.CLAMP));
         }
 
         @Override public void setAlpha(int alpha) { }
@@ -1485,87 +967,10 @@ public final class GlassTopBar {
         @Override public int getOpacity() {
             return PixelFormat.TRANSLUCENT;
         }
-    }
-
-    /**
-     * The soft edge under a chat's header (#684), the foreground of the view holding the messages: the header's
-     * glass carried on over the top of the messages and faded out over {@link #STRIP_FADE}, so they come out of
-     * the blur and don't meet it at a hard line. Instagram draws the messages after the header, so only a
-     * foreground of theirs gets over them.
-     */
-    static final class Edge extends Drawable {
-        private final Glass glass;
-        private final Paint paint = new Paint();
-        private final Paint fader = new Paint();
-        private final Rect strip = new Rect();
-        private int fadeFor = -1;
-        private boolean fadeSoft;
-        /** How many times the edge drew. Read by tests. */
-        int draws;
-
-        Edge(Glass glass) {
-            this.glass = glass;
-            fader.setXfermode(new PorterDuffXfermode(PorterDuff.Mode.DST_IN));
-        }
-
-        @Override
-        public void draw(Canvas canvas) {
-            Glass owner = glass;
-            View messages = owner.banded;
-            // Drawn into the backdrop, the edge would draw the backdrop into itself.
-            if (owner.drawingBackdrop || !owner.on || !owner.recorded || messages == null || Float.isNaN(owner.lastX)) return;
-            Rect bounds = getBounds();
-            int fade = Math.min(owner.edgeFade(), bounds.height());
-            if (bounds.isEmpty() || fade <= 0) return;
-            // Where the messages' top is under the header, in the header's own coordinates the backdrop is drawn in.
-            int dx = Math.round(messages.getX() - owner.lastX);
-            int dy = Math.round(messages.getY() - owner.lastY);
-            int layer = canvas.saveLayer(bounds.left, bounds.top, bounds.right, bounds.top + fade, null);
-            try {
-                int saved = canvas.save();
-                try {
-                    canvas.translate(bounds.left - dx, bounds.top - dy);
-                    strip.set(dx, dy, dx + bounds.width(), dy + fade);
-                    boolean blurred = owner.drawBackdrop(canvas, strip);
-                    paint.setColor(GlassTabBar.tint(owner.base, blurred, owner.tintScale()));
-                    canvas.drawRect(strip, paint);
-                } finally {
-                    canvas.restoreToCount(saved);
-                }
-                boolean soft = softFade();
-                if (fadeFor != fade || fadeSoft != soft) {
-                    fadeFor = fade;
-                    fadeSoft = soft;
-                    fader.setShader(fadeShader(0, fade, soft));
-                }
-                canvas.translate(bounds.left, bounds.top);
-                canvas.drawRect(0, 0, bounds.width(), fade, fader);
-            } finally {
-                canvas.restoreToCount(layer);
-            }
-            draws++;
-        }
-
-        @Override public void setAlpha(int alpha) { }
-        @Override public void setColorFilter(@Nullable ColorFilter colorFilter) { }
-        @Override public int getOpacity() {
-            return PixelFormat.TRANSLUCENT;
-        }
-    }
-
-    /** How many times the soft edge over [messages] drew, or -1 when it has none (#684). */
-    static int edgeDraws(View messages) {
-        Drawable foreground = messages.getForeground();
-        return foreground instanceof Edge ? ((Edge) foreground).draws : -1;
     }
 
     /** The hairline's colour along the bottom of a bar tinted from [base]. */
     static int hairline(int base) {
         return GlassTabBar.isDark(base) ? HAIRLINE_DARK : HAIRLINE_LIGHT;
-    }
-
-    /** The clear rim round a chat's message bar on glass of [base] (D#966): light on dark glass, dark on light. */
-    static int boxRim(int base) {
-        return GlassTabBar.isDark(base) ? BOX_RIM_DARK : BOX_RIM_LIGHT;
     }
 }

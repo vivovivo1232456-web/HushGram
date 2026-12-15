@@ -17,7 +17,6 @@ import app.morphe.patches.instagram.misc.flags.findFlagLoads
 import app.morphe.patches.instagram.misc.settings.settingsPatch
 import app.morphe.patches.shared.compat.AppCompatibilities
 import app.morphe.util.ControlFlow
-import app.morphe.util.readOnly
 import com.android.tools.smali.dexlib2.AccessFlags
 import com.android.tools.smali.dexlib2.Opcode
 import com.android.tools.smali.dexlib2.iface.Method
@@ -38,11 +37,10 @@ internal const val PROMPT_OFF = "$PROFILE_NOTES->creationDisabled(I)Z"
  * which skips fetching the profile's Note when it's set, and by the builder of the profile header,
  * which drops the Note it was about to draw. Both answer a yes the same way, so a yes from the
  * extension leaves Instagram doing what it does for an account the server turned Notes off for.
- * Updates renumber the config, so this was 0x8115b700017011 on 451, 0x8115a300016fe2 on 452,
- * 0x811581000170d9 on 453, 0x811534000171f9 on 454 and 0x811519000172f6 on 455.
+ * Updates renumber the config, so this was 0x8115b700017011 on 451, 0x8115a300016fe2 on 452 and
+ * 0x811581000170d9 on 453.
  */
-// 459 moved it from 458's 0x81148900017467.
-internal const val CONSUMPTION_DISABLED_FLAG = 0x81145300017472L
+internal const val CONSUMPTION_DISABLED_FLAG = 0x811534000171f9L
 
 /**
  * The config's other parameter, `is_creation_disabled`. The header builder reads it once, for your
@@ -50,10 +48,9 @@ internal const val CONSUMPTION_DISABLED_FLAG = 0x81145300017472L
  * first note...") when there's no Note to draw. Nothing else holds that prompt back: a yes on
  * [CONSUMPTION_DISABLED_FLAG] drops a Note of your own and leaves the prompt in its place. With
  * both a yes, the builder has nothing for the bubble and leaves it out. 0x8115b700007010 on 451,
- * 0x8115a300006fe1 on 452, 0x811581000070d8 on 453, 0x811534000071f8 on 454, 0x811519000072f5 on 455.
+ * 0x8115a300006fe1 on 452, 0x811581000070d8 on 453.
  */
-// 459 moved it from 458's 0x81148900007466.
-internal const val CREATION_DISABLED_FLAG = 0x81145300007471L
+internal const val CREATION_DISABLED_FLAG = 0x811534000071f8L
 
 /** The profile screen, which keeps its name in Instagram's builds. */
 internal const val PROFILE_FRAGMENT = "Lcom/instagram/profile/fragment/UserDetailFragment;"
@@ -187,5 +184,5 @@ private fun Method.loads(literal: Long): Boolean = implementation?.instructions?
     it.opcode == Opcode.CONST_WIDE && (it as WideLiteralInstruction).wideLiteral == literal
 } == true
 
-private fun Method.strings(): Set<String> = readOnly().implementation?.instructions
+private fun Method.strings(): Set<String> = implementation?.instructions
     ?.mapNotNull { ((it as? ReferenceInstruction)?.reference as? StringReference)?.string }?.toSet() ?: emptySet()

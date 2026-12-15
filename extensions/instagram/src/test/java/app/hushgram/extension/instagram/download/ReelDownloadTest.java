@@ -32,13 +32,10 @@ import org.robolectric.annotation.Implements;
 import org.robolectric.shadows.ShadowAlertDialog;
 import org.robolectric.shadows.ShadowToast;
 
-import app.hushgram.extension.instagram.reels.ReelAutoScroll;
-import app.hushgram.extension.instagram.reels.ReelWholeTest;
 import app.hushgram.extension.instagram.settings.FamilyNames;
 import app.hushgram.extension.instagram.settings.Settings;
 import app.hushgram.extension.instagram.settings.SettingsStatus;
 import app.hushgram.extension.shared.SettingsContextRule;
-import app.hushgram.extension.shared.Utils;
 import app.hushgram.extension.shared.diagnostics.HookStatus;
 import app.hushgram.extension.shared.settings.preference.LogBufferManager;
 
@@ -66,7 +63,6 @@ public class ReelDownloadTest {
         Settings.DOWNLOAD_REELS.save(true);
         Settings.DOWNLOAD_REEL_COVER.resetToDefault();
         Settings.DOWNLOAD_REEL_AUDIO.resetToDefault();
-        Settings.DOWNLOAD_REEL_SONG.resetToDefault();
         Settings.POST_DETAILS.resetToDefault();
         Settings.SPEED_IN_REEL_MENU.resetToDefault();
         ReelSpeedButton.resetForTests();
@@ -76,12 +72,6 @@ public class ReelDownloadTest {
         Item.id = null;
         Settings.STOP_VIDEO_LOOPING.resetToDefault();
         Settings.REEL_AUTO_ADVANCE.resetToDefault();
-        Settings.AUTO_SCROLL_IN_REEL_MENU.resetToDefault();
-        Settings.WHOLE_REEL_IN_REEL_MENU.resetToDefault();
-        Settings.REEL_AUTO_SCROLL_HELD_OFF.resetToDefault();
-        Settings.REEL_AUTO_SCROLL_ON.resetToDefault();
-        ReelAutoScroll.forgetForTests();
-        Utils.setActivity(null);
     }
 
     /** With the switch on, every reel gets the row, whatever Instagram and its flag say. */
@@ -231,8 +221,7 @@ public class ReelDownloadTest {
     /** The two options a photo with music gets, by the names the extension gives them. */
     private enum Ours {
         HUSHGRAM_DOWNLOAD_AS_VIDEO, HUSHGRAM_DOWNLOAD_AS_PHOTO, HUSHGRAM_DOWNLOAD_REEL, HUSHGRAM_DOWNLOAD_COVER, HUSHGRAM_DOWNLOAD_AUDIO,
-        HUSHGRAM_DOWNLOAD_SONG, HUSHGRAM_REEL_DETAILS, HUSHGRAM_REEL_SPEED, HUSHGRAM_VIDEO_LOOP, HUSHGRAM_REEL_AUTO_SCROLL,
-        HUSHGRAM_REEL_WHOLE
+        HUSHGRAM_REEL_DETAILS, HUSHGRAM_REEL_SPEED, HUSHGRAM_VIDEO_LOOP
     }
 
     /** A photo the Reels viewer shows with music that has a track to fetch. */
@@ -430,70 +419,6 @@ public class ReelDownloadTest {
         Shadows.shadowOf(Looper.getMainLooper()).idle();
         assertEquals("Download failed", String.valueOf(ShadowToast.getTextOfLatestToast()));
         assertFalse(String.valueOf(HookStatus.report()), String.valueOf(HookStatus.report()).contains("saved audio 2"));
-    }
-
-    /**
-     * With Download full song on, a reel playing a song from Instagram's music gets Download full
-     * song after Download audio, and a photo with music after its two rows (#735). Off, or with a
-     * song that has no file of its own, there's nothing whole to save.
-     */
-    @Test
-    @Config(shadows = Item.class)
-    public void aReelPlayingASongGetsDownloadFullSongWithItsSwitch() {
-        Item.manifest = WITH_SOUND;
-        Item.music = true;
-        Item.trackUrl = "https://scontent.cdninstagram.com/o1/v/t2/f2/m69/track.mp4";
-        assertFalse("Download full song starts off", Settings.DOWNLOAD_REEL_SONG.get());
-        assertFalse(ReelDownload.rows(null, new Object(), null, null, null));
-        assertTrue(Item.rows.isEmpty());
-
-        Settings.DOWNLOAD_REEL_SONG.save(true);
-        assertTrue(ReelDownload.rows(null, new Object(), null, null, null));
-        assertEquals(List.of("HUSHGRAM_DOWNLOAD_REEL=Download", "HUSHGRAM_DOWNLOAD_SONG=Download full song"), Item.rows);
-        assertTrue(String.valueOf(HookStatus.report()), String.valueOf(HookStatus.report()).contains("has full song 1"));
-
-        Item.rows.clear();
-        Settings.DOWNLOAD_REEL_AUDIO.save(true);
-        assertTrue(ReelDownload.rows(null, new Object(), null, null, null));
-        assertEquals(List.of("HUSHGRAM_DOWNLOAD_REEL=Download", "HUSHGRAM_DOWNLOAD_AUDIO=Download audio",
-                "HUSHGRAM_DOWNLOAD_SONG=Download full song"), Item.rows);
-
-        Item.rows.clear();
-        Settings.DOWNLOAD_REEL_AUDIO.save(false);
-        Item.trackUrl = null;
-        assertFalse("a song with no file", ReelDownload.rows(null, new Object(), null, null, null));
-        Item.music = false;
-        assertFalse("the reel's own sound", ReelDownload.rows(null, new Object(), null, null, null));
-        assertTrue(Item.rows.isEmpty());
-
-        Item.manifest = null;
-        photoWithMusic();
-        assertTrue(ReelDownload.rows(null, new Object(), null, null, null));
-        assertEquals(List.of("HUSHGRAM_DOWNLOAD_AS_VIDEO=Download as video", "HUSHGRAM_DOWNLOAD_AS_PHOTO=Download as photo",
-                "HUSHGRAM_DOWNLOAD_SONG=Download full song"), Item.rows);
-    }
-
-    /** Download full song saves the song's own file, and a reel whose song has none saves nothing and says so. */
-    @Test
-    @Config(shadows = Item.class)
-    public void downloadFullSongSavesTheSongsOwnFile() {
-        Item.manifest = WITH_SOUND;
-        Item.music = true;
-        Item.trackUrl = "https://scontent.cdninstagram.com/o1/v/t2/f2/m69/track.mp4";
-        refuseEveryFetch();
-        Activity activity = Robolectric.buildActivity(Activity.class).setup().get();
-        HookStatus.clear();
-
-        assertTrue(ReelDownload.ours(Ours.HUSHGRAM_DOWNLOAD_SONG));
-        assertTrue(ReelDownload.save(Ours.HUSHGRAM_DOWNLOAD_SONG, new Object(), activity));
-        assertTrue(String.valueOf(HookStatus.report()), String.valueOf(HookStatus.report()).contains("saved full song 1"));
-
-        ShadowToast.reset();
-        Item.trackUrl = null;
-        assertTrue(ReelDownload.save(Ours.HUSHGRAM_DOWNLOAD_SONG, new Object(), activity));
-        Shadows.shadowOf(Looper.getMainLooper()).idle();
-        assertEquals("Download failed", String.valueOf(ShadowToast.getTextOfLatestToast()));
-        assertFalse(String.valueOf(HookStatus.report()), String.valueOf(HookStatus.report()).contains("saved full song 2"));
     }
 
     /** [WITH_SOUND] with its sound tracks swapped for [sounds], each "codecs bandwidth name". */
@@ -796,107 +721,6 @@ public class ReelDownloadTest {
     }
 
     /**
-     * With Auto scroll in the reel menu on, a video reel gets Turn on auto scroll last of ours
-     * (#768), and a tap turns it on, says so and turns the label to Turn off auto scroll. A second
-     * tap turns it off and holds it off. Download on reels off, the row still lets Instagram's
-     * Download row in. A photo gets none, and neither does a build without Keep Reels auto scroll on.
-     */
-    @Test
-    @Config(shadows = {Item.class, Built.class})
-    public void aVideoReelGetsAutoScrollWithItsSwitch() {
-        Activity activity = Robolectric.buildActivity(Activity.class).setup().get();
-        Item.videos = List.of(new MediaSave.Rendition(META + "720.mp4", 720, 1280, 0));
-        Object reel = new Object();
-        Built.autoScroll = true;
-        assertFalse("Auto scroll in the reel menu starts off", ReelDownload.rows(null, reel, null, null, null));
-        assertTrue(Item.rows.isEmpty());
-
-        Settings.AUTO_SCROLL_IN_REEL_MENU.save(true);
-        assertTrue(ReelDownload.rows(null, reel, null, null, null));
-        assertEquals(List.of("HUSHGRAM_DOWNLOAD_REEL=Download", "HUSHGRAM_REEL_AUTO_SCROLL=Turn on auto scroll"), Item.rows);
-
-        assertTrue("the tap is ours", ReelDownload.save(Ours.HUSHGRAM_REEL_AUTO_SCROLL, reel, activity));
-        Shadows.shadowOf(Looper.getMainLooper()).idle();
-        assertEquals("Auto scroll on", String.valueOf(ShadowToast.getTextOfLatestToast()));
-        assertTrue(Settings.REEL_AUTO_ADVANCE.get());
-        Item.rows.clear();
-        assertTrue(ReelDownload.rows(null, reel, null, null, null));
-        assertEquals(List.of("HUSHGRAM_DOWNLOAD_REEL=Download", "HUSHGRAM_REEL_AUTO_SCROLL=Turn off auto scroll"), Item.rows);
-        assertTrue(ReelDownload.save(Ours.HUSHGRAM_REEL_AUTO_SCROLL, reel, activity));
-        Shadows.shadowOf(Looper.getMainLooper()).idle();
-        assertEquals("Auto scroll off", String.valueOf(ShadowToast.getTextOfLatestToast()));
-        assertFalse(Settings.REEL_AUTO_ADVANCE.get());
-        assertTrue("held off over Instagram's own switch", Settings.REEL_AUTO_SCROLL_HELD_OFF.savedValue());
-
-        Settings.DOWNLOAD_REELS.save(false);
-        Item.rows.clear();
-        assertTrue(ReelDownload.offerRow(0, reel));
-        assertTrue(ReelDownload.rows(null, reel, null, null, null));
-        assertEquals(List.of("HUSHGRAM_REEL_AUTO_SCROLL=Turn on auto scroll"), Item.rows);
-        List<Object> reduced = options(Option.PLAYBACK_CONTROLS, Option.REPORT);
-        ReelDownload.addTo(reduced, Option.DOWNLOAD);
-        assertEquals(options(Option.DOWNLOAD, Option.PLAYBACK_CONTROLS, Option.REPORT), reduced);
-        assertEquals(Arrays.asList(ReelDownload.AUTO_SCROLL_ICONS),
-                Arrays.asList(ReelDownload.iconsOf(ReelDownload.AUTO_SCROLL_OPTION)));
-
-        Item.videos = null;
-        Item.rows.clear();
-        assertFalse("a photo doesn't scroll on by itself", ReelDownload.offerRow(0, reel));
-        assertFalse(ReelDownload.rows(null, reel, null, null, null));
-        assertTrue(Item.rows.isEmpty());
-
-        Item.videos = List.of(new MediaSave.Rendition(META + "720.mp4", 720, 1280, 0));
-        Built.autoScroll = false;
-        assertFalse("a build without the patch", ReelDownload.offerRow(0, reel));
-        assertFalse(ReelDownload.rows(null, reel, null, null, null));
-        assertTrue(Item.rows.isEmpty());
-    }
-
-    /**
-     * With Whole reel in the reel menu on and the reel on screen cut at its sides, a video reel gets
-     * Show the whole reel last of ours (#845). Its tap fits that reel inside the screen and turns the
-     * label to Fill the screen, whose tap crops it again. Download on reels off, the row still lets
-     * Instagram's Download row in. A photo gets none.
-     */
-    @Test
-    @Config(shadows = {Item.class, Built.class})
-    public void aCutReelGetsShowTheWholeReelWithItsSwitch() {
-        org.robolectric.android.controller.ActivityController<Activity> controller = Robolectric.buildActivity(Activity.class);
-        ReelWholeTest.Page shown = ReelWholeTest.screen(controller, 500, 400, -100f)[0];
-        Activity activity = controller.get();
-        Utils.setActivity(activity);
-        Item.videos = List.of(new MediaSave.Rendition(META + "720.mp4", 720, 1280, 0));
-        Object reel = new Object();
-        assertFalse("Whole reel in the reel menu starts off", ReelDownload.rows(null, reel, null, null, null));
-        assertTrue(Item.rows.isEmpty());
-
-        Settings.WHOLE_REEL_IN_REEL_MENU.save(true);
-        assertTrue(ReelDownload.rows(null, reel, null, null, null));
-        assertEquals(List.of("HUSHGRAM_DOWNLOAD_REEL=Download", "HUSHGRAM_REEL_WHOLE=Show the whole reel"), Item.rows);
-
-        assertTrue("the tap is ours", ReelDownload.save(Ours.HUSHGRAM_REEL_WHOLE, reel, activity));
-        assertEquals(0.6f, shown.texture.getScaleX(), 0.0001f);
-        Item.rows.clear();
-        assertTrue(ReelDownload.rows(null, reel, null, null, null));
-        assertEquals(List.of("HUSHGRAM_DOWNLOAD_REEL=Download", "HUSHGRAM_REEL_WHOLE=Fill the screen"), Item.rows);
-        assertTrue(ReelDownload.save(Ours.HUSHGRAM_REEL_WHOLE, reel, activity));
-        assertEquals(1f, shown.texture.getScaleX(), 0f);
-
-        Settings.DOWNLOAD_REELS.save(false);
-        Item.rows.clear();
-        assertTrue(ReelDownload.offerRow(0, reel));
-        assertTrue(ReelDownload.rows(null, reel, null, null, null));
-        assertEquals(List.of("HUSHGRAM_REEL_WHOLE=Show the whole reel"), Item.rows);
-        assertEquals(Arrays.asList(ReelDownload.WHOLE_ICONS), Arrays.asList(ReelDownload.iconsOf(ReelDownload.WHOLE_OPTION)));
-
-        Item.videos = null;
-        Item.rows.clear();
-        assertFalse("a photo has nothing to fit", ReelDownload.offerRow(0, reel));
-        assertFalse(ReelDownload.rows(null, reel, null, null, null));
-        assertTrue(Item.rows.isEmpty());
-    }
-
-    /**
      * With Speed in the reel menu on, a reel with a video file or a manifest gets Playback speed
      * after Download, and after Details when that's on too (#553). A photo gets none, and neither
      * does a build without Keep the reel speed, whose player setter a pick goes through.
@@ -1060,20 +884,5 @@ public class ReelDownloadTest {
             assertTrue(icon + " is a 24dp glyph", icon.endsWith("_24"));
             assertFalse(icon + " is the speed icon's", List.of(ReelSpeedButton.ICON_NAMES).subList(0, 2).contains(icon));
         }
-    }
-
-    /** Playback speed and Block in a feed post's menu (#743) draw their own glyphs, not Download's arrow. */
-    @Test
-    public void theFeedPostRowsTakeTheirOwnGlyphs() {
-        android.content.Context context = org.robolectric.RuntimeEnvironment.getApplication();
-        int download = android.R.drawable.ic_menu_save;
-
-        for (String row : new String[]{FeedPostRows.SPEED_OPTION, FeedPostRows.BLOCK_OPTION}) {
-            assertEquals(row, android.R.drawable.ic_media_ff, ReelDownload.rowIcon(row, download, context, "no_such_icon", "ic_media_ff"));
-            assertEquals(row + " in a build without the glyph", download, ReelDownload.rowIcon(row, download, context, "no_such_icon"));
-        }
-        assertEquals(Arrays.asList(ReelDownload.SPEED_ICONS), Arrays.asList(ReelDownload.iconsOf(FeedPostRows.SPEED_OPTION)));
-        assertEquals(Arrays.asList(ReelBlockButton.ICON_NAMES), Arrays.asList(ReelDownload.iconsOf(FeedPostRows.BLOCK_OPTION)));
-        assertEquals(Arrays.asList(ReelDownload.DETAILS_ICONS), Arrays.asList(ReelDownload.iconsOf(PostInfo.OPTION)));
     }
 }

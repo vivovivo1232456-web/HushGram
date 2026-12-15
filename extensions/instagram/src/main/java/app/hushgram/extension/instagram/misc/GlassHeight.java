@@ -11,11 +11,7 @@ package app.hushgram.extension.instagram.misc;
  * {@link GlassTabBar#pillInsetPx} and {@link GlassTabBar#barHeightPx} so the icons and badges always fit.
  */
 public enum GlassHeight {
-    /** Slimmer than Compact (#875), as slim as an icon and its capsule allow. */
-    SLIM,
     COMPACT,
     STANDARD,
-    TALL,
-    /** Twice Tall's extra height (#875). */
-    EXTRA_TALL
+    TALL
 }

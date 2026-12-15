@@ -44,7 +44,7 @@ public class StoryPrioritySettingsTest {
         BaseSettings.PAUSED.save(false);
         PauseForTests.resume();
         BaseSettings.SAFE_MODE.save(false);
-        HushgramPreferenceFragment.riskNoticeOffForTests = true;
+        Settings.SIGN_IN_NOTICE_HIDDEN.save(true);
     }
     @After public void close() throws Exception {
         if (controller != null) controller.close();
@@ -52,7 +52,7 @@ public class StoryPrioritySettingsTest {
         PatchFamily.inBuildForTests = null;
         Settings.STORY_PRIORITY.resetToDefault();
         Settings.STORY_PRIORITY_ACCOUNTS.resetToDefault();
-        HushgramPreferenceFragment.riskNoticeOffForTests = false;
+        Settings.SIGN_IN_NOTICE_HIDDEN.resetToDefault();
     }
     private void open(boolean installed) throws Exception {
         PatchFamily.inBuildForTests = installed

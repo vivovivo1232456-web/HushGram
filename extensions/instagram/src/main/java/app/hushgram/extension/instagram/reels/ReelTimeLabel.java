@@ -406,7 +406,6 @@ final class ReelTimeLabel {
             if (!(parent instanceof ViewGroup) || !ordinaryReel(bar)) {
                 // An ad's bar, a bar on another screen, or one taken out of its container.
                 if (label != null) remove(bar, label);
-                ReelSeekLineUp.apply(bar, false, false);
                 ease(bar, false);
                 SeekShapes.restore(bar);
                 return;
@@ -425,9 +424,6 @@ final class ReelTimeLabel {
                 if (state.bound == null) state.bound = reelOf(bar);
                 updateThumb(bar, state, thumbOn);
             }
-            // After the bigger bar takes its track or gives Instagram's back, before a shape keeps Instagram's.
-            ReelSeekLineUp.apply(bar, ReelSeekLineUp.on(),
-                    shape == SeekShape.STANDARD && !(thumbOn && ReelSeekBar.bigOn()));
             if (shape != SeekShape.STANDARD) SeekShapes.apply(bar, shape, OverlayLook.SOLID, true);
             if (bar.isPressed() && SeekPreview.on()) {
                 SeekPreview.dragged(bar, progress, SeekSheet.ofMedia(ReelSeekBar.mediaOf(reelOf(bar))), ReelSpeed.playing(), FamilyNames.REEL_SEEK_BAR);
@@ -558,7 +554,7 @@ final class ReelTimeLabel {
             if (before != null && bar.getProgressDrawable() == before) bar.setProgressDrawable(state.bigTrack);
         }
         if (bar.getProgressDrawable() != state.bigTrack) {
-            state.originalProgress = ReelSeekLineUp.instagrams(bar, bar.getProgressDrawable());
+            state.originalProgress = bar.getProgressDrawable();
             bar.setProgressDrawable(state.bigTrack);
         }
         if (dm) {
@@ -638,13 +634,9 @@ final class ReelTimeLabel {
      * layer as well: once a reel had loaded, the line was white from end to end. The empty layer takes it.
      */
     private static LayerDrawable track(float density, float thicknessDp, int color) {
-        return track(thicknessDp * density, color, Color.WHITE);
-    }
-
-    /** The same track [thickness] pixels thick, with the progress in [played]. */
-    static LayerDrawable track(float thickness, int color, int played) {
+        float thickness = thicknessDp * density;
         LayerDrawable track = new LayerDrawable(new Drawable[] {new Pill(color, thickness, false),
-                new ColorDrawable(Color.TRANSPARENT), new Pill(played, thickness, true)});
+                new ColorDrawable(Color.TRANSPARENT), new Pill(Color.WHITE, thickness, true)});
         track.setId(0, android.R.id.background);
         track.setId(1, android.R.id.secondaryProgress);
         track.setId(2, android.R.id.progress);
@@ -664,11 +656,6 @@ final class ReelTimeLabel {
      * off again otherwise. A track of ours, or one with no separate played part, is left alone. Costs a
      * look at the track's layers with each update; the wrapper goes on once, and on again only if
      * Instagram swaps the track.
-     * <p>
-     * #10: the first reel bar's track shares its layers with Android's resource cache, which builds every
-     * later bar's track from them. A line put in there unmutated went to each new bar as the same object,
-     * which then followed the newest bar while the playing one stood still. Mutating first gives this
-     * bar layers of its own, with copies of Instagram's.
      */
     private static void ease(SeekBar bar, boolean wanted) {
         Drawable track = bar.getProgressDrawable();
@@ -678,9 +665,6 @@ final class ReelTimeLabel {
         if (line == null || line instanceof Pill) return;
         if (wanted == (line instanceof EasedLine)) return;
         if (wanted) {
-            layers.mutate();
-            line = layers.findDrawableByLayerId(android.R.id.progress);
-            if (line == null) return;
             // In this order: the layer hands its bounds to what comes next, and a wrapper resets what it's given.
             int level = line.getLevel();
             EasedLine eased = new EasedLine();
@@ -1259,16 +1243,14 @@ final class ReelTimeLabel {
     private static void place(SeekBar bar, Host host, TextView label, State state) {
         int gap = Math.round(GAP_DP * bar.getResources().getDisplayMetrics().density);
         boolean rtl = bar.getLayoutDirection() == View.LAYOUT_DIRECTION_RTL;
-        // On a lined up bar the time's last digit ends where the track does (#914), past the label's own padding.
-        int past = ReelSeekLineUp.lined(bar) ? label.getPaddingRight() : 0;
         if (host.child) {
             ViewGroup parent = host.view;
             FrameLayout.LayoutParams params = (FrameLayout.LayoutParams) label.getLayoutParams();
             int bottom = (parent.getHeight() - parent.getPaddingBottom() - bar.getBottom())
                     + bar.getHeight() - bar.getPaddingTop() + gap;
-            int end = (rtl
+            int end = rtl
                     ? bar.getLeft() + bar.getPaddingLeft() - parent.getPaddingLeft()
-                    : parent.getWidth() - parent.getPaddingRight() - bar.getRight() + bar.getPaddingRight()) - past;
+                    : parent.getWidth() - parent.getPaddingRight() - bar.getRight() + bar.getPaddingRight();
             end = Math.max(0, end);
             bottom = Math.max(0, bottom);
             if (params.width != state.width || params.bottomMargin != bottom || params.getMarginEnd() != end
@@ -1290,8 +1272,8 @@ final class ReelTimeLabel {
                 View.MeasureSpec.makeMeasureSpec(0, View.MeasureSpec.UNSPECIFIED));
         int height = label.getMeasuredHeight();
         int left = rtl
-                ? host.barLeft + bar.getPaddingLeft() - past
-                : host.barLeft + bar.getWidth() - bar.getPaddingRight() - state.width + past;
+                ? host.barLeft + bar.getPaddingLeft()
+                : host.barLeft + bar.getWidth() - bar.getPaddingRight() - state.width;
         int top = Math.max(0, host.barTop + bar.getPaddingTop() - gap - height);
         label.layout(left, top, left + state.width, top + height);
     }

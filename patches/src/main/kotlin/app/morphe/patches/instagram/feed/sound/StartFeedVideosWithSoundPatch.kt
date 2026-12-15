@@ -4,10 +4,8 @@
  */
 package app.morphe.patches.instagram.feed.sound
 
-import app.morphe.patcher.extensions.InstructionExtensions.addInstruction
 import app.morphe.patcher.extensions.InstructionExtensions.addInstructionsWithLabels
 import app.morphe.patcher.extensions.InstructionExtensions.getInstruction
-import app.morphe.patcher.extensions.InstructionExtensions.removeInstruction
 import app.morphe.patcher.patch.BytecodePatchContext
 import app.morphe.patcher.patch.PatchException
 import app.morphe.patcher.patch.bytecodePatch
@@ -18,6 +16,7 @@ import app.morphe.patches.instagram.misc.extension.classesLoadingString
 import app.morphe.patches.instagram.misc.extension.enableStatus
 import app.morphe.patches.instagram.misc.extension.freeLocalsAt
 import app.morphe.patches.instagram.misc.extension.instagramExtensionPatch
+import app.morphe.patches.instagram.misc.extension.jumpTargets
 import app.morphe.patches.instagram.misc.extension.localRegisterCount
 import app.morphe.patches.instagram.misc.extension.requireStatusMethod
 import app.morphe.patches.instagram.misc.extension.requireThisIntact
@@ -25,7 +24,6 @@ import app.morphe.patches.instagram.misc.settings.settingsPatch
 import app.morphe.patches.instagram.stories.sound.findAudioState
 import app.morphe.patches.shared.compat.AppCompatibilities
 import app.morphe.util.ControlFlow
-import app.morphe.util.readOnly
 import com.android.tools.smali.dexlib2.AccessFlags
 import com.android.tools.smali.dexlib2.Opcode
 import com.android.tools.smali.dexlib2.iface.Method
@@ -34,21 +32,18 @@ import com.android.tools.smali.dexlib2.iface.instruction.Instruction
 import com.android.tools.smali.dexlib2.iface.instruction.NarrowLiteralInstruction
 import com.android.tools.smali.dexlib2.iface.instruction.OneRegisterInstruction
 import com.android.tools.smali.dexlib2.iface.instruction.ReferenceInstruction
-import com.android.tools.smali.dexlib2.iface.instruction.TwoRegisterInstruction
 import com.android.tools.smali.dexlib2.iface.reference.FieldReference
 import com.android.tools.smali.dexlib2.iface.reference.MethodReference
 import com.android.tools.smali.dexlib2.immutable.reference.ImmutableFieldReference
-import app.morphe.patches.instagram.misc.extension.modelMedia
 
 private const val PATCH = "Start feed videos with sound"
 internal const val FEED_SOUND = "$EXTENSION_PACKAGE/feed/FeedSound;"
 internal const val FEED_START_WITH_SOUND = "$FEED_SOUND->startWithSound(Ljava/lang/Object;)I"
-internal const val FEED_KEEPS_MUTED = "$FEED_SOUND->keepsMuted()I"
 
 /** A string only the feed video controller loads, in its volume key handler. */
 internal const val FEED_CONTROLLER_STRING = "feed_video_crash_when_adjusting_volume"
 
-private val BytecodePatchContext.MEDIA: String get() = modelMedia
+private const val MEDIA = "Lcom/instagram/feed/media/Media;"
 private const val USER_SESSION = "Lcom/instagram/common/session/UserSession;"
 
 private fun refuse(detail: String): Nothing = throw PatchException("$PATCH: $detail")
@@ -72,31 +67,14 @@ private fun refuse(detail: String): Nothing = throw PatchException("$PATCH: $det
  * ready all leave Instagram's code exactly as it was. Stories don't pass through this method; Reels
  * read the same audio state, as they do after a tap on a feed video's speaker.
  *
- * The same hook serves Start feed videos muted (#718): when the boolean comes out true, from an audio
- * state a reel turned on, the patch asks the extension again, and a yes sets it to false. The video
- * starts muted and the account's state, the one Reels play by, is left on.
- *
- * A photo post with a song plays it through the feed's music controller, and only while that same
- * account state is on, so a song that came before any video stayed silent (#762). A second hook
- * ([applyFeedSong]) asks the extension when such a post comes into view with the state never set.
- *
- * Instagram forgets the account state after ten minutes in the background, or on a foreground its server
- * asks for, by handing the state's own setter a null. Home's controller is the same object afterwards and
- * had its turn, so its next video started muted (#762). A third hook ([applyAudioStateReset]) tells the
- * extension what the setter is handed, and a null gives every feed its turn again, as a cold start does.
- * So does the off the feed's audio focus listener stores when another app takes the sound for good (#820),
- * which the extension tells from a tap's off by the focus callback on the stack.
- *
  * Found and checked before anything changes: a build that differs stops the patch naming what it
  * couldn't find.
  */
 @Suppress("unused")
 val startFeedVideosWithSoundPatch = bytecodePatch(
     name = "Start feed videos with sound",
-    description = "Starts videos on Home with their sound on, the same as tapping a video's speaker, and a photo " +
-        "post's song too, or keeps videos muted while reels play with sound. Your phone's ringer and volume still " +
-        "count, unless `Even on silent` under it is on. Starts off. Turn it on in " +
-        "HushGram settings > Feed.",
+    description = "Starts videos on Home with their sound on, the same as tapping a video's speaker. Your phone's " +
+        "ringer and volume still count. Starts off. Turn it on in HushGram settings > Feed.",
 ) {
     category("Playback")
     dependsOn(settingsPatch, instagramExtensionPatch)
@@ -104,13 +82,7 @@ val startFeedVideosWithSoundPatch = bytecodePatch(
 
     execute {
         requireStatusMethod("feedSound")
-        // Every site is found before any changes, so a build missing one is left as it was.
-        val video = findFeedSoundSite()
-        val song = findFeedSongSite(video.factory)
-        val reset = findAudioStateReset(video.factory)
-        applyFeedSound(video)
-        applyFeedSong(song)
-        applyAudioStateReset(reset)
+        applyFeedSound(findFeedSoundSite())
         enableStatus("feedSound")
     }
 }
@@ -157,6 +129,7 @@ internal fun BytecodePatchContext.findFeedSoundSite(): FeedSoundSite {
         ?: refuse("expected ${controller.type} to hold one video start that sets a sound flag on the state it makes, found ${found.size}")
     val where = "${controller.type}->${start.name}"
     val index = call.index
+    if (index in start.jumpTargets()) refuse("something in $where jumps to the sound flag call")
     start.requireThisIntact(PATCH, listOf(index))
     if (call.flag >= start.localRegisterCount()) refuse("$where keeps the sound flag in a parameter register")
 
@@ -218,55 +191,21 @@ private fun BytecodePatchContext.flagCall(method: Method): FlagCall? {
             call.registerC == register
     }
     val at = calls.singleOrNull() ?: return null
-    // Every way to the call makes the object first (457 branches onto the call from after it's made).
-    if (!passesFirst(method, at, newAt)) return null
     val flag = (code[at] as FiveRegisterInstruction).registerD
     // Nothing rewrites the made object's register between making it and the call.
     for (k in newAt + 1 until at) {
         val written = (code[k] as? OneRegisterInstruction)?.registerA ?: continue
         if (code[k].opcode.setsRegister() && written == register) return null
     }
-    // Every write that reaches the call is a plain 0 or 1, so the flag is a real boolean there. 459's v7a
-    // build keeps it high and copies it down for the call (const/16 v21, then move/from16 v0, v21 in
-    // 386513438's LX/04hT;->A0T), so a copy's own source is read the same way.
-    fun booleanAt(at: Int, register: Int, depth: Int): Boolean {
-        val writes = writesReaching(method, at, register)
-        return writes.isNotEmpty() && writes.all { k ->
-            when (code[k].opcode) {
-                in FLAG_CONSTANTS -> (code[k] as NarrowLiteralInstruction).narrowLiteral in 0..1
-                in FLAG_COPIES -> depth < 2 && booleanAt(k, (code[k] as TwoRegisterInstruction).registerB, depth + 1)
-                else -> false
-            }
+    // Every write that reaches the call is a plain 0 or 1, so the flag is a real boolean there.
+    val writes = writesReaching(method, at, flag)
+    if (writes.isEmpty() || writes.any { k ->
+            code[k].opcode != Opcode.CONST_4 || (code[k] as NarrowLiteralInstruction).narrowLiteral !in 0..1
         }
+    ) {
+        return null
     }
-    if (!booleanAt(at, flag, 0)) return null
     return FlagCall(at, flag)
-}
-
-private val FLAG_CONSTANTS = setOf(Opcode.CONST_4, Opcode.CONST_16)
-private val FLAG_COPIES = setOf(Opcode.MOVE, Opcode.MOVE_FROM16, Opcode.MOVE_16)
-
-/** Whether every way into instruction [at] from the method's start, exception edges included, passes instruction [through]. */
-private fun passesFirst(method: Method, at: Int, through: Int): Boolean {
-    val flow = ControlFlow.of(method)
-    val count = flow.instructions.size
-    val before = Array(count) { mutableListOf<Int>() }
-    for (from in 0 until count) {
-        (flow.normal[from] + flow.exceptional[from]).filter { it < count }.forEach { before[it] += from }
-    }
-    val seen = java.util.BitSet(count)
-    val pending = ArrayDeque<Int>().apply { addLast(at) }
-    while (pending.isNotEmpty()) {
-        val next = pending.removeFirst()
-        if (next == 0) return false
-        for (k in before[next]) {
-            if (k != through && !seen[k]) {
-                seen.set(k)
-                pending.addLast(k)
-            }
-        }
-    }
-    return true
 }
 
 /**
@@ -316,12 +255,8 @@ internal fun writesReaching(method: Method, at: Int, register: Int): Set<Int> {
  * In front of the call that gives the video's state object its sound flag: when the flag is false, ask
  * [FEED_START_WITH_SOUND] with the controller, and on a yes make the flag true, take the account's
  * audio state from the controller's session and set it to on, with false for the setter's second
- * boolean where it takes one, as the story hook does. No session goes straight on. When the flag is
- * already true, ask [FEED_KEEPS_MUTED], and on a yes make it false, leaving the account's state alone.
- *
- * The hook takes the call's own label, so a branch to the call goes through the hook too (457's video
- * start has five, `06mS.A0D` on 386314341): the call goes in again right after itself, the hook in
- * front of that copy, and the original comes out, handing its label to the hook's first instruction.
+ * boolean where it takes one, as the story hook does. A flag that is already true, or no session,
+ * goes straight on.
  */
 internal fun BytecodePatchContext.applyFeedSound(site: FeedSoundSite) {
     val (answer, state, extra) = site.scratch
@@ -331,15 +266,10 @@ internal fun BytecodePatchContext.applyFeedSound(site: FeedSoundSite) {
         "invoke-virtual { v$state, v${site.flag} }, ${site.setter}"
     }
     mutable(site.start).apply {
-        val call = getInstruction<FiveRegisterInstruction>(site.index)
-        addInstruction(
-            site.index + 1,
-            "invoke-virtual { v${call.registerC}, v${call.registerD} }, ${(call as ReferenceInstruction).reference}",
-        )
         addInstructionsWithLabels(
-            site.index + 1,
+            site.index,
             """
-                if-nez v${site.flag}, :loud
+                if-nez v${site.flag}, :stock
                 invoke-static/range { p0 .. p0 }, $FEED_START_WITH_SOUND
                 move-result v$answer
                 if-eqz v$answer, :stock
@@ -350,16 +280,9 @@ internal fun BytecodePatchContext.applyFeedSound(site: FeedSoundSite) {
                 invoke-static { v$state }, ${site.factory}
                 move-result-object v$state
                 $setter
-                goto :stock
-                :loud
-                invoke-static { }, $FEED_KEEPS_MUTED
-                move-result v$answer
-                if-eqz v$answer, :stock
-                const/4 v${site.flag}, 0
             """,
-            ExternalLabel("stock", getInstruction(site.index + 1)),
+            ExternalLabel("stock", getInstruction(site.index)),
         )
-        removeInstruction(site.index)
     }
 }
 
@@ -369,6 +292,6 @@ private fun BytecodePatchContext.mutable(method: Method): MutableMethod =
             it.returnType == method.returnType
     }
 
-private fun Method.code(): List<Instruction> = readOnly().implementation?.instructions?.toList().orEmpty()
+private fun Method.code(): List<Instruction> = implementation?.instructions?.toList().orEmpty()
 
 private fun Instruction.methodReference(): MethodReference? = (this as? ReferenceInstruction)?.reference as? MethodReference

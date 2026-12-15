@@ -113,7 +113,7 @@ public class FavoritesTabLongPressTest {
         Settings.SAVED_PROFILES.resetToDefault();
         Settings.FAVORITES_TAB_TARGET.resetToDefault();
         Settings.FAVORITES_TAB_BAR.resetToDefault();
-        HushgramPreferenceFragment.riskNoticeOffForTests = false;
+        Settings.SIGN_IN_NOTICE_HIDDEN.resetToDefault();
         Utils.awaitBackgroundTasksForTests();
         SavedProfilesRows.clear(RuntimeEnvironment.getApplication());
         SavedProfilesRows.forget();
@@ -232,7 +232,7 @@ public class FavoritesTabLongPressTest {
     }
 
     private HushgramPreferenceFragment page() throws Exception {
-        HushgramPreferenceFragment.riskNoticeOffForTests = true;
+        Settings.SIGN_IN_NOTICE_HIDDEN.save(true);
         HushgramPreferenceFragment page = new HushgramPreferenceFragment();
         controller.get().getFragmentManager().beginTransaction().add(android.R.id.content, page).commitNow();
         Utils.awaitBackgroundTasksForTests();
