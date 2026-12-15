@@ -40,7 +40,7 @@ public class ReelsTopBarScrollSettingsTest {
         BaseSettings.PAUSED.save(false);
         PauseForTests.resume();
         BaseSettings.SAFE_MODE.save(false);
-        Settings.SIGN_IN_NOTICE_HIDDEN.save(true);
+        HushgramPreferenceFragment.riskNoticeOffForTests = true;
     }
     @After public void close() throws Exception {
         if (controller != null) controller.close();
@@ -49,7 +49,7 @@ public class ReelsTopBarScrollSettingsTest {
         Settings.KEEP_REELS_TOP_BAR.resetToDefault();
         BaseSettings.PAUSED.save(false);
         PauseForTests.resume();
-        Settings.SIGN_IN_NOTICE_HIDDEN.resetToDefault();
+        HushgramPreferenceFragment.riskNoticeOffForTests = false;
     }
     private void open(EnumSet<PatchFamily> build) throws Exception {
         PatchFamily.inBuildForTests = build;
@@ -79,7 +79,7 @@ public class ReelsTopBarScrollSettingsTest {
                 + "swipe through reels, instead of sliding them away.", row.getSummary().toString());
         PreferenceGroup reels = row.getParent();
         assertEquals("Reels", reels.getTitle().toString());
-        assertEquals("right after Always show seek bar in clear mode", Settings.CLEAR_MODE_SEEK_BAR.key,
+        assertEquals("right after Hide the exit button in clear mode", Settings.HIDE_CLEAR_MODE_EXIT_BUTTON.key,
                 reels.getPreference(indexOf(reels, row) - 1).getKey());
         assertEquals("before Don't send reel watch history", Settings.DONT_SEND_REEL_WATCH_HISTORY.key,
                 reels.getPreference(indexOf(reels, row) + 1).getKey());

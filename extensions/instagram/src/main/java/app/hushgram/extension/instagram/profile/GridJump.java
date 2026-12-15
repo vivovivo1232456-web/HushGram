@@ -4,6 +4,7 @@
  */
 package app.hushgram.extension.instagram.profile;
 
+import android.app.Activity;
 import android.app.DatePickerDialog;
 import android.content.Context;
 import android.graphics.Canvas;
@@ -33,6 +34,7 @@ import java.util.WeakHashMap;
 import app.hushgram.extension.instagram.download.FeedDownloadButton;
 import app.hushgram.extension.instagram.download.ProfileExtras;
 import app.hushgram.extension.instagram.reels.HomeHeader;
+import app.hushgram.extension.instagram.reels.ReelsJump;
 import app.hushgram.extension.instagram.settings.FamilyNames;
 import app.hushgram.extension.instagram.settings.Settings;
 import app.hushgram.extension.shared.L10n;
@@ -56,6 +58,9 @@ import app.hushgram.extension.shared.diagnostics.HookStatus;
  * it. Instagram clears the grid when the answer comes. The grid's next pages stay on that route with
  * the cursor Instagram kept from the answer. Pull to refresh goes back to the newest posts through
  * Instagram's own route.
+ *
+ * <p>With a profile's Reels tab up, the same calendar takes that tab's grid to the day instead. Its
+ * paging can't start at a date, so {@link ReelsJump} drags it on as a finger would (#1007).
  *
  * <p>The hooks fail open: with the switch off, HushGram paused, the settings not read yet, a member
  * missing or anything thrown, the request and the grid stay as Instagram has them.
@@ -85,6 +90,9 @@ public final class GridJump {
     /** The posts tab showing now, told by {@link #resumed}. */
     static volatile WeakReference<Object> postsTab = new WeakReference<>(null);
 
+    /** The Reels tab last resumed, told by {@link #reelsResumed}, which the jump drags instead when its grid shows (#1007). */
+    static volatile WeakReference<Object> reelsTab = new WeakReference<>(null);
+
     /** Reloads the tab's posts. A test swaps it. */
     interface Reloader {
         void reload(Object tab);
@@ -98,6 +106,11 @@ public final class GridJump {
     /** The id of something made at [millis]: older than whatever was made after it. */
     static long mediaId(long millis) {
         return Math.max(0, millis - MEDIA_EPOCH_MS) << TIME_SHIFT;
+    }
+
+    /** When something with the id [number] was made, the other way from {@link #mediaId}. */
+    public static long madeAt(long number) {
+        return (number >>> TIME_SHIFT) + MEDIA_EPOCH_MS;
     }
 
     /** The last moment of the given local day, or [now] when that's sooner. */
@@ -169,6 +182,17 @@ public final class GridJump {
         }
     }
 
+    /** Injected in the Reels tab's onResume, right after its super call. Never throws. */
+    public static void reelsResumed(Object tab) {
+        try {
+            HookStatus.invoked(FamilyNames.PROFILE_GRID_JUMP);
+            if (tab == null || !on()) return;
+            reelsTab = new WeakReference<>(tab);
+        } catch (Throwable failure) {
+            HookStatus.threw(FamilyNames.PROFILE_GRID_JUMP, "reels tab", failure);
+        }
+    }
+
     /**
      * Injected right after the profile bar's bind fills its rows, with the right row. Queued because
      * Profile extras queues its own buttons the same way, which keeps them next to each other. Never
@@ -184,11 +208,14 @@ public final class GridJump {
         }
     }
 
-    /** Puts the button first in the row, leaves the one there where it is, or takes it out. */
+    /**
+     * Puts the button first in the row, leaves the one there where it is, or takes it out. A bar
+     * whose username had too little room keeps it in Profile extras' menu instead (#850).
+     */
     static void place(ViewGroup row) {
         try {
             JumpButton existing = find(row);
-            if (!on()) {
+            if (!on() || ProfileExtras.folded(row)) {
                 if (existing != null) row.removeView(existing);
                 return;
             }
@@ -215,6 +242,17 @@ public final class GridJump {
             if (row.getChildAt(i) instanceof JumpButton) return (JumpButton) row.getChildAt(i);
         }
         return null;
+    }
+
+    /** The calendar in a profile bar's [row], or null, for Profile extras to fold into its menu (#850). */
+    @Nullable
+    public static View calendarIn(ViewGroup row) {
+        return find(row);
+    }
+
+    /** Whether the calendar is wanted: the switch on, read off while paused or before the settings are read. */
+    public static boolean wanted() {
+        return on();
     }
 
     private static JumpButton create(Context context, @Nullable View neighbor) {
@@ -246,24 +284,54 @@ public final class GridJump {
         return new ViewGroup.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
     }
 
-    /** The tap: asks for a day, as far back as ids count. Older posts follow by scrolling from there. Never throws. */
-    static void press(View button) {
+    /**
+     * The tap, on the calendar or on Jump to a date in Profile extras' menu: asks for a day, as far
+     * back as ids count. Older posts follow by scrolling from there. With the Reels tab's grid on
+     * screen the day goes to the Reels tab instead (#1007). Never throws.
+     */
+    public static void press(View button) {
         try {
             if (!on()) return;
             Context context = ProfileExtras.activityOf(button);
-            if (!showing(postsTab.get())) {
-                Utils.showToastShort(L10n.t(context, "Open the profile's posts first"));
+            Object reels = reelsTab.get();
+            if (ReelsJump.showing(reels)) {
+                ask(context, (picker, year, month, day) -> chosenReels(context, reels, year, month, day));
                 return;
             }
-            Calendar now = Calendar.getInstance();
-            DatePickerDialog dialog = new DatePickerDialog(context, (picker, year, month, day) -> chosen(context, year, month, day),
-                    now.get(Calendar.YEAR), now.get(Calendar.MONTH), now.get(Calendar.DAY_OF_MONTH));
-            dialog.getDatePicker().setMinDate(MEDIA_EPOCH_MS);
-            dialog.getDatePicker().setMaxDate(now.getTimeInMillis());
-            dialog.show();
+            if (!showing(postsTab.get())) {
+                Utils.showToastShort(L10n.t(context, "Open the profile's posts or reels first"));
+                return;
+            }
+            ask(context, (picker, year, month, day) -> chosen(context, year, month, day));
         } catch (Throwable failure) {
             HookStatus.threw(FamilyNames.PROFILE_GRID_JUMP, "calendar tap", failure);
             Logger.printException(() -> "Jump to a date: the button's tap failed", failure);
+        }
+    }
+
+    /** Asks for a day from today back as far as ids count, handing it to [picked]. */
+    private static void ask(Context context, DatePickerDialog.OnDateSetListener picked) {
+        Calendar now = Calendar.getInstance();
+        DatePickerDialog dialog = new DatePickerDialog(context, picked,
+                now.get(Calendar.YEAR), now.get(Calendar.MONTH), now.get(Calendar.DAY_OF_MONTH));
+        dialog.getDatePicker().setMinDate(MEDIA_EPOCH_MS);
+        dialog.getDatePicker().setMaxDate(now.getTimeInMillis());
+        dialog.show();
+    }
+
+    /**
+     * The day picked with the Reels tab up: the tab's grid is dragged on to the first reel made on or
+     * before the day's end (#1007). Never throws.
+     */
+    static void chosenReels(Context context, Object tab, int year, int month, int day) {
+        try {
+            if (!on() || !ReelsJump.showing(tab)) return;
+            Activity screen = context instanceof Activity ? (Activity) context : null;
+            Utils.showToastShort(L10n.t(context, "Going to that date"));
+            ReelsJump.start(tab, screen, endOfDay(year, month, day, System.currentTimeMillis()), GridJump::on);
+        } catch (Throwable failure) {
+            HookStatus.threw(FamilyNames.PROFILE_GRID_JUMP, "reels jump", failure);
+            Logger.printException(() -> "Jump to a date: the Reels tab's jump failed", failure);
         }
     }
 

@@ -15,8 +15,6 @@ import android.app.Activity;
 import android.graphics.Bitmap;
 import android.graphics.Canvas;
 import android.graphics.Color;
-import android.graphics.Rect;
-import android.graphics.RenderNode;
 import android.graphics.drawable.ColorDrawable;
 import android.graphics.drawable.Drawable;
 import android.graphics.drawable.GradientDrawable;
@@ -27,6 +25,7 @@ import android.view.ViewTreeObserver;
 import android.widget.FrameLayout;
 import android.widget.ImageView;
 import android.widget.LinearLayout;
+import android.widget.TextView;
 
 import org.junit.After;
 import org.junit.Before;
@@ -84,6 +83,8 @@ public class GlassChatTest {
     private ImageView video;
     private LinearLayout textArea;
     private View sendButton;
+    /** The message bar's row laid over its pill picture. */
+    private LinearLayout pillRow;
 
     @Before
     public void prepare() {
@@ -135,6 +136,9 @@ public class GlassChatTest {
         Settings.GLASS_CHAT.resetToDefault();
         Settings.GLASS_CHAT_TOP_BAR.resetToDefault();
         Settings.GLASS_STORY_REPLY_BOX.resetToDefault();
+        Settings.GLASS_CHAT_TOP_BAR_OPACITY.resetToDefault();
+        Settings.GLASS_CHAT_BOX_OPACITY.resetToDefault();
+        Settings.GLASS_CHAT_BUTTONS.resetToDefault();
         BaseSettings.PAUSED.save(false);
         PauseForTests.resume();
         HookStatus.clear();
@@ -169,6 +173,7 @@ public class GlassChatTest {
         pill.setId(PILL_ID);
         pill.setBackgroundColor(Color.GRAY);
         LinearLayout row = new LinearLayout(activity);
+        pillRow = row;
         textArea = new LinearLayout(activity);
         textArea.setBackground(greyFill());
         sendButton = new View(activity);
@@ -229,6 +234,8 @@ public class GlassChatTest {
         assertEquals(Boolean.FALSE, Settings.GLASS_CHAT.defaultValue);
         assertEquals(Boolean.FALSE, Settings.GLASS_STORY_REPLY_BOX.defaultValue);
         assertEquals("the top bar's glass comes with Glass in chats", Boolean.TRUE, Settings.GLASS_CHAT_TOP_BAR.defaultValue);
+        assertEquals("the round buttons come with Glass in chats", Boolean.TRUE, Settings.GLASS_CHAT_BUTTONS.defaultValue);
+        assertEquals(Boolean.FALSE, Settings.HELD_MESSAGE_BLUR.defaultValue);
     }
 
     /**
@@ -264,6 +271,34 @@ public class GlassChatTest {
     }
 
     /**
+     * #684: with Glass buttons in chats off, the buttons give their discs back on the next frame and keep the
+     * backgrounds they had, while the top bar and the message bar keep their glass. On again, the discs come back.
+     */
+    @Test
+    public void theButtonsSwitchLeavesAPlainBlur() {
+        Drawable under = back.getBackground();
+        Settings.GLASS_CHAT.save(true);
+        ImageView pill = messageBar();
+        frame();
+        assertTrue(hasDisc(back));
+        assertTrue(hasDisc(call));
+
+        Settings.GLASS_CHAT_BUTTONS.save(false);
+        frame();
+        assertFalse(hasDisc(back));
+        assertFalse(hasDisc(call));
+        assertFalse(hasDisc(video));
+        assertSame("the back button's own background is back", under, back.getBackground());
+        assertTrue("the top bar keeps its blur", GlassTopBar.showing(header));
+        assertTrue(GlassTopBar.boxShowing(pill));
+
+        Settings.GLASS_CHAT_BUTTONS.save(true);
+        frame();
+        assertTrue(hasDisc(back));
+        assertTrue(hasDisc(video));
+    }
+
+    /**
      * #391: the message bar takes the glass over Instagram's grey pill, which is a picture with nothing in it, and
      * the text area in the row laid over the whole pill loses its grey fill, which hid the glass on a Galaxy S25.
      */
@@ -295,6 +330,134 @@ public class GlassChatTest {
         assertNull(pill.getForeground());
         assertEquals(Color.GRAY, ((ColorDrawable) pill.getBackground()).getColor());
         assertSame("the text area has its fill back", fill, textArea.getBackground());
+    }
+
+    /**
+     * #759: Instagram 456's message bar with its pill picture hidden draws the pill on the row after it. The glass
+     * goes on that row in place of its fill, the hidden picture gets none, and the row has its fill back when off.
+     */
+    @Test
+    public void aHiddenPillPictureLeavesTheGlassToTheRowDrawingThePill() {
+        Settings.GLASS_CHAT.save(true);
+        ImageView pill = messageBar();
+        Drawable rowFill = greyFill();
+        pillRow.setBackground(rowFill);
+        Drawable textFill = textArea.getBackground();
+        pill.setVisibility(View.GONE);
+        layout();
+        frame();
+
+        assertFalse("nothing on the hidden picture", GlassTopBar.boxShowing(pill));
+        assertNull(pill.getForeground());
+        assertTrue("the glass is on the row", GlassTopBar.boxShowing(pillRow));
+        assertNull("the text area's fill is off the glass", textArea.getBackground());
+
+        Settings.GLASS_CHAT.save(false);
+        frame();
+
+        assertFalse(GlassTopBar.boxShowing(pillRow));
+        assertSame("the row has its pill back", rowFill, pillRow.getBackground());
+        assertSame(textFill, textArea.getBackground());
+    }
+
+    /**
+     * #759: a pill picture Instagram hides once it has the glass gives back the fills it took off, the row takes
+     * the glass, and the picture has it again when Instagram shows it again.
+     */
+    @Test
+    public void thePillsGlassFollowsThePictureAsInstagramHidesAndShowsIt() {
+        Settings.GLASS_CHAT.save(true);
+        ImageView pill = messageBar();
+        Drawable rowFill = greyFill();
+        pillRow.setBackground(rowFill);
+        Drawable textFill = textArea.getBackground();
+        layout();
+        frame();
+        assertTrue(GlassTopBar.boxShowing(pill));
+        assertNull(pillRow.getBackground());
+
+        pill.setVisibility(View.GONE);
+        layout();
+        frame();
+        assertNull("the glass is off the hidden picture", pill.getForeground());
+        assertSame("the row has its fill back", rowFill, pillRow.getBackground());
+        assertSame(textFill, textArea.getBackground());
+
+        ShadowLooper.idleMainLooper(GlassChat.SEARCH_EVERY_MS + 100, TimeUnit.MILLISECONDS);
+        frame();
+        assertTrue("the row takes the glass", GlassTopBar.boxShowing(pillRow));
+        assertNull(textArea.getBackground());
+
+        pill.setVisibility(View.VISIBLE);
+        layout();
+        ShadowLooper.idleMainLooper(GlassChat.SEARCH_EVERY_MS + 100, TimeUnit.MILLISECONDS);
+        frame();
+        frame();
+        assertTrue("the picture has it back", GlassTopBar.boxShowing(pill));
+        assertFalse("and the row gives it up", GlassTopBar.boxShowing(pillRow));
+        assertNull(pillRow.getBackground());
+
+        Settings.GLASS_CHAT.save(false);
+        frame();
+        assertNull(pill.getForeground());
+        assertSame(rowFill, pillRow.getBackground());
+        assertSame(textFill, textArea.getBackground());
+    }
+
+    /** #759: a hidden picture by the pill's name ahead of the one showing doesn't take the glass from it. */
+    @Test
+    public void theShowingPillPictureTakesTheGlassOverAHiddenOne() {
+        Settings.GLASS_CHAT.save(true);
+        ImageView pill = messageBar();
+        ImageView stale = new ImageView(activity);
+        stale.setId(PILL_ID);
+        stale.setVisibility(View.GONE);
+        ((ViewGroup) pill.getParent()).addView(stale, 0, new FrameLayout.LayoutParams(MATCH, BAR));
+        layout();
+        frame();
+
+        assertFalse(GlassTopBar.boxShowing(stale));
+        assertTrue(GlassTopBar.boxShowing(pill));
+    }
+
+    /** #759: a hidden chat's messages ahead of the ones showing keep their pill, and the showing bar gets the glass. */
+    @Test
+    public void aHiddenChatsMessageBarIsPassedOverForTheOneShowing() {
+        Settings.GLASS_CHAT.save(true);
+        ImageView pill = messageBar();
+        FrameLayout gone = new FrameLayout(activity);
+        gone.setId(MESSAGES_ID);
+        gone.setVisibility(View.GONE);
+        ImageView stale = new ImageView(activity);
+        stale.setId(PILL_ID);
+        gone.addView(stale, new FrameLayout.LayoutParams(MATCH, BAR));
+        root.addView(gone, 1, new FrameLayout.LayoutParams(MATCH, MATCH));
+        layout();
+        frame();
+
+        assertFalse(GlassTopBar.boxShowing(stale));
+        assertTrue(GlassTopBar.boxShowing(pill));
+    }
+
+    /**
+     * #759: the row's glass follows the message bar's tint slider down to clear, with the row's own grey fill
+     * nowhere over it.
+     */
+    @Test
+    @GraphicsMode(GraphicsMode.Mode.NATIVE)
+    @Config(sdk = 33)
+    public void theRowsGlassFollowsTheMessageBarsTintSlider() {
+        Settings.GLASS_CHAT.save(true);
+        ImageView pill = messageBar();
+        pillRow.setBackground(greyFill());
+        pill.setVisibility(View.GONE);
+        layout();
+        frame();
+        assertTrue(GlassTopBar.boxShowing(pillRow));
+        assertTrue(middleAlpha(pillRow.getBackground()) > 0);
+
+        Settings.GLASS_CHAT_BOX_OPACITY.save(0);
+        assertEquals("the row is clear", 0, middleAlpha(pillRow.getBackground()));
     }
 
     /** A view by the pill's name that isn't in the chat's messages isn't the message bar, and is left alone. */
@@ -370,6 +533,44 @@ public class GlassChatTest {
         int edge = bitmap.getPixel(150, 1);
         assertTrue("the outline over the glass: " + Integer.toHexString(edge) + " against " + Integer.toHexString(middle),
                 Color.red(edge) > Color.red(middle) + 60);
+    }
+
+    /**
+     * #688: a chat's top bar and message bar each follow their own tint slider, down to clear at 0%, and a
+     * story's reply box, which has no slider, keeps the standard look.
+     */
+    @Test
+    @GraphicsMode(GraphicsMode.Mode.NATIVE)
+    @Config(sdk = 33)
+    public void theTintSlidersReachTheChatsTopBarAndMessageBarOnly() {
+        Settings.GLASS_CHAT.save(true);
+        Settings.GLASS_STORY_REPLY_BOX.save(true);
+        ImageView pill = messageBar();
+        FrameLayout box = storyBox(storyViewer());
+        layout();
+        frame();
+        assertTrue(GlassTopBar.showing(header));
+        assertTrue(GlassTopBar.boxShowing(pill));
+        assertTrue(GlassTopBar.boxShowing(box));
+        int story = middleAlpha(box.getBackground());
+        assertTrue(middleAlpha(header.getBackground()) > 0);
+        assertTrue(middleAlpha(pill.getForeground()) > 0);
+        assertTrue(story > 0);
+
+        Settings.GLASS_CHAT_TOP_BAR_OPACITY.save(0);
+        assertEquals("the top bar is clear", 0, middleAlpha(header.getBackground()));
+        assertTrue("the message bar keeps its tint", middleAlpha(pill.getForeground()) > 0);
+
+        Settings.GLASS_CHAT_BOX_OPACITY.save(0);
+        assertEquals("the message bar is clear", 0, middleAlpha(pill.getForeground()));
+        assertEquals("a story's reply box has no slider of its own", story, middleAlpha(box.getBackground()));
+    }
+
+    private static int middleAlpha(Drawable glass) {
+        Bitmap bitmap = Bitmap.createBitmap(300, 100, Bitmap.Config.ARGB_8888);
+        glass.setBounds(0, 0, 300, 100);
+        glass.draw(new Canvas(bitmap));
+        return Color.alpha(bitmap.getPixel(150, 50));
     }
 
     @Test
@@ -499,90 +700,10 @@ public class GlassChatTest {
         assertEquals("the bottom row is the glass, not a line", bitmap.getPixel(50, 20), bitmap.getPixel(50, 49));
     }
 
-    /** A chat's header draws no band: what is behind it shows through, so the round glass buttons can reflect it. */
-    @Test
-    @GraphicsMode(GraphicsMode.Mode.NATIVE)
-    @Config(sdk = 33)
-    public void aChatsHeaderIsClearAndTheChatShowsThroughIt() {
-        Settings.GLASS_CHAT.save(true);
-        frame();
-        assertTrue("Instagram's black band is off the header", GlassTopBar.showing(header));
-
-        Bitmap bitmap = Bitmap.createBitmap(100, 50, Bitmap.Config.ARGB_8888);
-        Drawable frost = header.getBackground();
-        frost.setBounds(0, 0, 100, 50);
-        frost.draw(new Canvas(bitmap));
-
-        for (int y = 0; y < 50; y++) {
-            for (int x = 0; x < 100; x++) {
-                assertEquals("nothing drawn at " + x + "," + y, 0, Color.alpha(bitmap.getPixel(x, y)));
-            }
-        }
-    }
-
-    /**
-     * Each round button is given the header's blurred backdrop, behind its glass and inside its circle only, so
-     * it shows the chat behind it, not the dark band the header was.
-     */
-    @Test
-    @GraphicsMode(GraphicsMode.Mode.NATIVE)
-    @Config(sdk = 33)
-    public void aDiscShowsTheBlurredChatBehindTheHeaderInsideItsCircleOnly() {
-        Settings.GLASS_CHAT.save(true);
-        frame();
-        assertTrue(hasDisc(back));
-        assertTrue(hasDisc(call));
-
-        for (View button : new View[] {back, call, video}) {
-            Recording canvas = new Recording();
-            button.getBackground().setBounds(0, 0, button.getWidth(), button.getHeight());
-            button.getBackground().draw(canvas);
-            assertEquals("the backdrop is drawn once behind the glass", 1, canvas.nodes);
-            assertTrue("only inside the disc's circle: " + canvas.clip, canvas.clip.width() < 50 && canvas.clip.height() < 50);
-            assertTrue(canvas.clip.contains(button.getWidth() / 2, button.getHeight() / 2));
-        }
-    }
-
-    /** With the top bar's glass off the header is Instagram's, there's nothing behind it to show, and the discs draw none. */
-    @Test
-    @GraphicsMode(GraphicsMode.Mode.NATIVE)
-    @Config(sdk = 33)
-    public void aDiscShowsNoBackdropWhileTheTopBarsGlassIsOff() {
-        Settings.GLASS_CHAT.save(true);
-        Settings.GLASS_CHAT_TOP_BAR.save(false);
-        frame();
-        assertFalse(GlassTopBar.showing(header));
-        assertTrue(hasDisc(back));
-
-        Recording canvas = new Recording();
-        back.getBackground().setBounds(0, 0, back.getWidth(), back.getHeight());
-        back.getBackground().draw(canvas);
-        assertEquals(0, canvas.nodes);
-    }
-
-    /** A canvas that says it's the phone's, counting the render nodes drawn on it and the clip each was drawn in. */
-    private static final class Recording extends Canvas {
-        int nodes;
-        final Rect clip = new Rect();
-
-        Recording() {
-            super(Bitmap.createBitmap(300, 300, Bitmap.Config.ARGB_8888));
-        }
-
-        @Override public boolean isHardwareAccelerated() {
-            return true;
-        }
-
-        @Override public void drawRenderNode(RenderNode node) {
-            nodes++;
-            getClipBounds(clip);
-        }
-    }
-
     /**
      * The discs are glass like the tab bar's (#537, #542), not flat grey: on a dark screen the rim is lit at
-     * the top left and again, less, at the bottom right, and a glare lies near the top. 44 dp at a density of 3
-     * is 132 px across, a radius of 66 round (75, 75), with a rim 2.4 px wide just inside it.
+     * the top left and again, less, at the bottom right, and a sheen runs down from the top. 44 dp at a
+     * density of 3 is 132 px across, a radius of 66 round (75, 75), with a rim 3 px wide just inside it.
      */
     @Test
     @GraphicsMode(GraphicsMode.Mode.NATIVE)
@@ -602,53 +723,8 @@ public class GlassChatTest {
         assertTrue("lit again at the bottom right: " + bottomRight + " against " + topRight, bottomRight > topRight + 20);
         int high = Color.red(bitmap.getPixel(75, 30));
         int low = Color.red(bitmap.getPixel(75, 110));
-        assertTrue("the glare at the top: " + high + " against " + low, high > low + 15);
+        assertTrue("the sheen at the top: " + high + " against " + low, high > low + 15);
         assertEquals("nothing past the disc", Color.BLACK, bitmap.getPixel(2, 2));
-    }
-
-    /**
-     * The rim is not a border all the way round (a disc with one looked like plastic): the light lies on it at the
-     * top left and fades out well before the sides, so at the left and at the top it is far dimmer than where it is lit.
-     */
-    @Test
-    @GraphicsMode(GraphicsMode.Mode.NATIVE)
-    @Config(sdk = 33)
-    public void aDiscsRimFadesOutRoundTheSidesInsteadOfRunningAllTheWayRound() {
-        Bitmap bitmap = Bitmap.createBitmap(150, 150, Bitmap.Config.ARGB_8888);
-        Canvas canvas = new Canvas(bitmap);
-        canvas.drawColor(Color.BLACK);
-        GlassChat.Disc disc = new GlassChat.Disc(true, 3f);
-        disc.setBounds(0, 0, 150, 150);
-        disc.draw(canvas);
-
-        int lit = Color.red(bitmap.getPixel(29, 29));
-        int left = Color.red(bitmap.getPixel(10, 75));
-        int top = Color.red(bitmap.getPixel(75, 10));
-        int right = Color.red(bitmap.getPixel(140, 75));
-        assertTrue("faint at the left: " + left + " against " + lit, left < lit - 100);
-        assertTrue("faint at the top: " + top + " against " + lit, top < lit - 80);
-        assertTrue("faint at the right: " + right + " against " + lit, right < lit - 100);
-    }
-
-    /**
-     * The glass is nearly clear in the middle and thickens toward its edge, as a lens does, instead of one flat fill
-     * over the whole disc: on a dark header the middle is barely lighter than the header, the edge clearly lighter.
-     */
-    @Test
-    @GraphicsMode(GraphicsMode.Mode.NATIVE)
-    @Config(sdk = 33)
-    public void aDiscIsNearlyClearInTheMiddleAndThickerAtItsEdge() {
-        Bitmap bitmap = Bitmap.createBitmap(150, 150, Bitmap.Config.ARGB_8888);
-        Canvas canvas = new Canvas(bitmap);
-        canvas.drawColor(Color.BLACK);
-        GlassChat.Disc disc = new GlassChat.Disc(true, 3f);
-        disc.setBounds(0, 0, 150, 150);
-        disc.draw(canvas);
-
-        int middle = Color.red(bitmap.getPixel(75, 85));
-        int edge = Color.red(bitmap.getPixel(138, 90));
-        assertTrue("barely lighter in the middle: " + middle, middle < 30);
-        assertTrue("thicker at the edge: " + edge + " against " + middle, edge > middle + 15);
     }
 
     /** On a light screen the glass is frosted white over the header, with a soft shadow just under it. */
@@ -708,6 +784,79 @@ public class GlassChatTest {
         frames.dispatchOnPreDraw();
 
         assertTrue(GlassTopBar.boxShowing(pill));
+    }
+
+    /**
+     * #966: with Shadow behind a chat's name on, the name and the line under it, found by their ids in the header,
+     * take a soft shadow: dark behind light text, a light glow behind dark text. With the top bar's glass off, the
+     * switch off or the glass off, each gets back the shadow it had.
+     */
+    @Test
+    public void theNameShadowLiftsTheChatsNameOffTheGlass() {
+        int titleId = 0x7f000009;
+        int subtitleId = 0x7f00000a;
+        LinearLayout names = new LinearLayout(activity);
+        TextView name = new TextView(activity);
+        name.setId(titleId);
+        name.setTextColor(Color.WHITE);
+        name.setShadowLayer(1f, 2f, 3f, Color.RED);
+        // Instagram can hold the line's text in a view of its own: it's looked for inside.
+        FrameLayout line = new FrameLayout(activity);
+        line.setId(subtitleId);
+        TextView lineText = new TextView(activity);
+        lineText.setTextColor(0xff262626);
+        line.addView(lineText);
+        names.addView(name);
+        names.addView(line);
+        header.addView(names, new FrameLayout.LayoutParams(400, 100));
+        layout();
+        Map<String, Integer> ids = new HashMap<>(GlassChat.idsForTests);
+        ids.put(GlassChat.TITLE, titleId);
+        ids.put(GlassChat.SUBTITLE, subtitleId);
+        GlassChat.idsForTests = ids;
+        float density = activity.getResources().getDisplayMetrics().density;
+        try {
+            Settings.GLASS_CHAT.save(true);
+            frame();
+            assertTrue("the glass is on", GlassTopBar.showing(header));
+            assertEquals("off to start, the name keeps its own shadow", 1f, name.getShadowRadius(), 0f);
+
+            Settings.GLASS_CHAT_NAME_SHADOW.save(true);
+            frame();
+            assertEquals(GlassChat.NAME_SHADOW_DP * density, name.getShadowRadius(), 0.001f);
+            assertEquals(0f, name.getShadowDx(), 0f);
+            assertEquals(GlassChat.NAME_SHADOW_DROP_DP * density, name.getShadowDy(), 0.001f);
+            assertEquals("dark behind white text", GlassChat.NAME_SHADOW_DARK, name.getShadowColor());
+            assertEquals("a light glow behind dark text", GlassChat.NAME_SHADOW_LIGHT, lineText.getShadowColor());
+            assertEquals(GlassChat.NAME_SHADOW_DP * density, lineText.getShadowRadius(), 0.001f);
+
+            Settings.GLASS_CHAT_TOP_BAR.save(false);
+            frame();
+            assertEquals("no glass behind the name, its own shadow back", 1f, name.getShadowRadius(), 0f);
+            assertEquals(2f, name.getShadowDx(), 0f);
+            assertEquals(3f, name.getShadowDy(), 0f);
+            assertEquals(Color.RED, name.getShadowColor());
+            assertEquals(0f, lineText.getShadowRadius(), 0f);
+
+            Settings.GLASS_CHAT_TOP_BAR.save(true);
+            frame();
+            assertEquals(GlassChat.NAME_SHADOW_DARK, name.getShadowColor());
+
+            Settings.GLASS_CHAT_NAME_SHADOW.save(false);
+            frame();
+            assertEquals(Color.RED, name.getShadowColor());
+            assertEquals(1f, name.getShadowRadius(), 0f);
+
+            Settings.GLASS_CHAT_NAME_SHADOW.save(true);
+            frame();
+            assertEquals(GlassChat.NAME_SHADOW_DARK, name.getShadowColor());
+            Settings.GLASS_CHAT.save(false);
+            frame();
+            assertEquals("the glass off takes it off too", Color.RED, name.getShadowColor());
+            assertEquals(0f, lineText.getShadowRadius(), 0f);
+        } finally {
+            Settings.GLASS_CHAT_NAME_SHADOW.resetToDefault();
+        }
     }
 
     @Test

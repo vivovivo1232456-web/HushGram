@@ -4,6 +4,9 @@
  */
 package app.morphe.patches.instagram.download.story
 
+import app.morphe.patches.instagram.misc.extension.heldField
+import app.morphe.patches.instagram.misc.extension.HeldField
+import app.morphe.patches.instagram.misc.extension.HELD_GETTER_PREFIX
 import app.morphe.ExtensionDex
 import app.morphe.Fixtures
 import app.morphe.PatchContexts
@@ -15,10 +18,10 @@ import app.morphe.patches.instagram.FixtureDex
 import app.morphe.patches.instagram.download.IMAGE_INFO
 import app.morphe.patches.instagram.download.IMAGE_URL
 import app.morphe.patches.instagram.download.INSTAGRAM_MEDIA
-import app.morphe.patches.instagram.download.MEDIA
+import app.morphe.patches.instagram.misc.extension.NAMED_MEDIA as MEDIA
 import app.morphe.patches.instagram.download.PANDO_IMAGE_INFO
 import app.morphe.patches.instagram.download.PANDO_VIDEO_VERSION
-import app.morphe.patches.instagram.download.USER
+import app.morphe.patches.instagram.misc.extension.NAMED_USER as USER
 import app.morphe.patches.instagram.download.mediaBridges
 import app.morphe.patches.instagram.download.VIDEO_VERSION
 import app.morphe.patches.shared.compat.AppCompatibilities
@@ -273,6 +276,7 @@ class DownloadStoryHookTest {
             "candidateHeight" to ("$IMAGE_URL->getHeight()I" to Opcode.MOVE_RESULT),
             "storyImageWithMusic" to ("$MEDIA->A5d()Ljava/lang/Boolean;" to Opcode.MOVE_RESULT_OBJECT),
             "originalMediaType" to ("$MEDIA->A6P()Ljava/lang/Integer;" to Opcode.MOVE_RESULT_OBJECT),
+            "accessibilityCaption" to ("$MEDIA->A72()Ljava/lang/String;" to Opcode.MOVE_RESULT_OBJECT),
         )
         expected.forEach { (bridge, call) ->
             val code = context.method(INSTAGRAM_MEDIA, bridge).code()
@@ -332,6 +336,22 @@ class DownloadStoryHookTest {
         val failure = assertThrows(PatchException::class.java) { context.offerDownloadOnEveryStory() }
         assertTrue(failure.message!!, failure.message!!.contains("original_media_type"))
         assertUntouched(context)
+    }
+
+    /**
+     * #789: without the getter for Instagram's description of a story, only Copy text in the story
+     * menu loses it, so the patch goes on, Download still offered, and the description's bridge stays
+     * as built, answering null, which sends every story to Lens.
+     */
+    @Test
+    fun aMissingAltTextGetterLeavesTheRestOfThePatch() {
+        val context = PatchContexts.of(classes(leaveOutAltText = true))
+
+        context.offerDownloadOnEveryStory()
+
+        assertEquals("the posted type bridge", Opcode.CHECK_CAST, context.method(INSTAGRAM_MEDIA, "originalMediaType").code().first().opcode)
+        val unwritten = context.method(INSTAGRAM_MEDIA, "accessibilityCaption").code()
+        assertEquals("the description's bridge was written", listOf(Opcode.CONST_4, Opcode.RETURN_OBJECT), unwritten.map { it.opcode })
     }
 
     @Test
@@ -448,6 +468,7 @@ class DownloadStoryHookTest {
         val declared = versions.flatMap { version -> Fixtures.files { it.extension == "apks" && it.name.contains("-$version-") } }
         val photo = ExtensionDex.intConstant(LABELS.substringBefore("->"), "POSTED_PHOTO")
         for (bundle in declared + Fixtures.otherBuilds()) {
+            val MEDIA = FixtureDex.models(bundle).media
             val build = if (bundle.name == "base.apk") bundle.parentFile.name else bundle.name
             val context = PatchContexts.of(storyClasses(bundle))
 
@@ -461,11 +482,14 @@ class DownloadStoryHookTest {
             // The hash the getter asks the Media's tree for, which 454's viewer asks for itself.
             val hash = context.method(MEDIA, getter.substringAfter("->").substringBefore("(")).code()
                 .firstNotNullOfOrNull { (it as? NarrowLiteralInstruction)?.takeIf { load -> load.opcode == Opcode.CONST }?.narrowLiteral }
+            // 458's viewer reads the type off the Media's holder straight, as the getter HushGram writes does.
+            val held = getter.substringAfter("->").substringBefore("(").takeIf { it.startsWith(HELD_GETTER_PREFIX) }
+                ?.let { context.heldField(MEDIA, it.removePrefix(HELD_GETTER_PREFIX)) }
             val viewers = FixtureDex.methodsWhere(bundle, { dex -> dex.fieldSection.any { it.toString() == story } }) { method ->
                 method.implementation?.instructions?.any { (it as? ReferenceInstruction)?.reference?.toString() == story } == true &&
-                    method.postedTypeChecks(story, getter, hash).isNotEmpty()
+                    method.postedTypeChecks(story, getter, hash, held).isNotEmpty()
             }
-            val compared = viewers.flatMap { it.postedTypeChecks(story, getter, hash) }.toSet()
+            val compared = viewers.flatMap { it.postedTypeChecks(story, getter, hash, held) }.toSet()
             assertTrue("$build: nothing reads $getter on $story and compares it with a media type", compared.isNotEmpty())
             val types = FixtureDex.classes(bundle, compared.mapTo(HashSet()) { it.substringBefore("->") })
             compared.forEach { constant ->
@@ -518,6 +542,8 @@ class DownloadStoryHookTest {
 
     /** The classes Download any story reads in [bundle], with the extension's bridges. */
     private fun storyClasses(bundle: File): List<ClassDef> {
+        val MEDIA = FixtureDex.models(bundle).media
+        val USER = FixtureDex.models(bundle).user
         val types = setOf(MEDIA, USER, VIDEO_VERSION, PANDO_VIDEO_VERSION, IMAGE_INFO, PANDO_IMAGE_INFO, IMAGE_URL)
         val classes = mutableListOf<ClassDef>(ExtensionDex.classDef(INSTAGRAM_MEDIA))
         FixtureDex.forEach(bundle) { dex ->
@@ -540,20 +566,27 @@ class DownloadStoryHookTest {
      * [hash] itself, the number the getter asks for, and looks the answer up in the media type's own
      * map of numbers instead of calling a static method.
      */
-    private fun Method.postedTypeChecks(story: String, getter: String, hash: Int? = null): List<String> {
+    private fun Method.postedTypeChecks(story: String, getter: String, hash: Int? = null, held: HeldField? = null): List<String> {
         val code = code()
         val entered = entries()
         fun writer(register: Int, from: Int, run: Int) = (from downTo run).firstOrNull { at ->
             code[at].opcode.setsRegister() && (code[at] as? OneRegisterInstruction)?.registerA == register
         }
         return code.indices.mapNotNull { call ->
-            if (code[call].opcode != Opcode.INVOKE_VIRTUAL) return@mapNotNull null
-            val asked = code[call].referenceText() == getter
-            val inlined = hash != null && code[call].referenceText() == TREE_INT
+            val viaHeld = held != null && code[call].opcode == Opcode.IGET_OBJECT && code[call].referenceText() == held.value.toString()
+            if (code[call].opcode != Opcode.INVOKE_VIRTUAL && !viaHeld) return@mapNotNull null
+            val asked = viaHeld || code[call].referenceText() == getter
+            val inlined = !viaHeld && hash != null && code[call].referenceText() == TREE_INT
             if (!asked && !inlined) return@mapNotNull null
             val run = (call downTo 0).firstOrNull { it in entered } ?: 0
-            var media = (code[call] as Instruction35c).registerC
+            var media = if (viaHeld) (code[call] as TwoRegisterInstruction).registerB else (code[call] as Instruction35c).registerC
             var before = call - 1
+            if (viaHeld) {
+                val box = writer(media, call - 1, run) ?: return@mapNotNull null
+                if (code[box].opcode != Opcode.IGET_OBJECT || code[box].referenceText() != held!!.holder.toString()) return@mapNotNull null
+                media = (code[box] as TwoRegisterInstruction).registerB
+                before = box - 1
+            }
             if (inlined) {
                 val key = writer((code[call] as Instruction35c).registerD, call - 1, run)?.let { code[it] as? NarrowLiteralInstruction }
                 if (key?.narrowLiteral != hash) return@mapNotNull null
@@ -636,7 +669,7 @@ class DownloadStoryHookTest {
     private val storyBridges = setOf(
         "videoVersions", "dashManifest", "mediaId", "owner", "takenAt", "username", "versionUrl", "versionWidth", "versionHeight",
         "imageVersions", "imageCandidates", "candidateUrl", "candidateWidth", "candidateHeight", "storyMedia", "storyImageWithMusic",
-        "originalMediaType",
+        "originalMediaType", "accessibilityCaption",
     )
 
     /** A dialog click listener that calls a static method answering labels. */
@@ -682,6 +715,7 @@ class DownloadStoryHookTest {
         handlerLocals: Int = 11,
         leaveOutMusic: Boolean = false,
         leaveOutPostedType: Boolean = false,
+        leaveOutAltText: Boolean = false,
         arrayReadAgain: Boolean = false,
         jumpToLookup: Boolean = false,
     ): List<ClassDef> {
@@ -767,6 +801,7 @@ class DownloadStoryHookTest {
             "A3F" to ("image_versions2" to IMAGE_INFO),
         ).plus(if (leaveOutMusic) emptyList() else listOf("A5d" to ("is_story_image_with_music" to "Ljava/lang/Boolean;")))
             .plus(if (leaveOutPostedType) emptyList() else listOf("A6P" to ("original_media_type" to "Ljava/lang/Integer;")))
+            .plus(if (leaveOutAltText) emptyList() else listOf("A72" to ("accessibility_caption" to "Ljava/lang/String;")))
             .map { (name, field) -> getter(MEDIA, name, field.first, field.second) } +
             method(MEDIA, "getId", emptyList(), "Ljava/lang/String;", 1, static = false, body = """
                 const/4 v0, 0x0

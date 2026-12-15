@@ -8,6 +8,7 @@ import android.app.Activity;
 import android.app.Application;
 import android.content.ComponentCallbacks2;
 import android.content.Context;
+import android.content.SharedPreferences;
 import android.content.res.Configuration;
 import android.os.Bundle;
 import android.view.View;
@@ -22,8 +23,11 @@ import java.util.Map;
 import java.util.Set;
 import java.util.WeakHashMap;
 import java.util.function.BooleanSupplier;
+import java.util.function.Function;
+import java.util.function.LongSupplier;
 import java.util.function.Predicate;
 
+import app.hushgram.extension.instagram.direct.ViewerChat;
 import app.hushgram.extension.instagram.settings.FamilyNames;
 import app.hushgram.extension.instagram.settings.Settings;
 import app.hushgram.extension.shared.L10n;
@@ -56,10 +60,13 @@ import app.hushgram.extension.shared.diagnostics.HookStatus;
  * a suggested reels unit on Home ({@link #FROM_SUGGESTED}) is held the same way, its pager's input
  * off and its pull-down layout out of the way, whether or not Stop Reels scrolling is on, while the
  * Reels tab and every other viewer scroll as Instagram has them. A chat's viewer is left out while
- * Swipe through a chat's reels is on, since that switch is there to swipe through them. Instagram's
+ * Swipe through a chat's reels is on, since that switch is there to swipe through them. A reel tapped
+ * in a chat that has a Blend opens as the Blend's once Instagram has loaded it, so a viewer whose
+ * config holds the chat counts as the chat's too (#804), read off what the viewer keeps through the
+ * patch's bridges, {@link #pagerConfig(Object)} and {@link #scrollerConfig(Object)}. Instagram's
  * auto scroll moves the pager itself, so its check of whether to move on from a reel asks
- * {@link #autoScroll} first with the viewer's source, and a 0 keeps it on the reel, which then
- * loops. That check is the one every move on runs through, Move on when a reel ends included.
+ * {@link #autoScroll} first with the viewer's source and the scroller, and a 0 keeps it on the reel,
+ * which then loops. That check is the one every move on runs through, Move on when a reel ends included.
  *
  * <p>Stop after a set number of reels: each store of a Reels pager's current page reaches
  * {@link #page}. The first page a pager stores this session is where it starts, and each page past
@@ -68,7 +75,8 @@ import app.hushgram.extension.shared.diagnostics.HookStatus;
  * ({@link #cap}, {@link #CAP} to start) the pager's input goes off and stays off, in this viewer and
  * any that opens, the same as with the first switch on, until Instagram has been in the background
  * for the minutes picked ({@link #breakMillis}, {@link #BREAK_MINUTES} to start, #405). A reel you
- * open still plays.
+ * open still plays. The count and the cap are saved as Instagram goes to the background, so a run
+ * that starts before the break is up carries on with them ({@link #restore}).
  * Turning the switch off, or pausing HushGram, gives the swipes back at the next touch in Reels
  * ({@link #settle}).
  *
@@ -83,6 +91,7 @@ public final class ReelScrolling {
     static final String PULL = "pull to refresh";
     static final String PAGE = "page change";
     static final String AUTO_SCROLL = "auto scroll";
+    static final String VIEWER_CONFIG = "viewer config";
 
     /** What's counted each time a session reaches the cap. */
     static final String CAPPED = "stopped after the cap";
@@ -103,6 +112,16 @@ public final class ReelScrolling {
     private static volatile boolean capped;
     private static volatile long hiddenAt;
     private static volatile boolean watching;
+    private static volatile boolean restored;
+
+    /** The clock a saved session is read back on, the one {@link #hidden} is given. */
+    static volatile LongSupplier wall = System::currentTimeMillis;
+
+    /** Where the session is kept as Instagram goes to the background, for the next run to read. */
+    static final String STORE = "hushgram_reel_cap_state";
+    static final String PLAYED = "played";
+    static final String SESSION_CAPPED = "capped";
+    static final String HIDDEN_AT = "hidden_at";
 
     /**
      * The Reels pagers handed over so far, each with its viewer's source by name (null when it couldn't
@@ -148,24 +167,28 @@ public final class ReelScrolling {
             "CLIPS_MUSIC_DROPS_NETEGO", "CLIPS_QUICK_PROMOTION_IN_FEED_UNIT", "CLIPS_BASEL_NETEGO",
             "QUEST_AQP_NETEGO", "RBM_AQP_NETEGO", "WEARABLES_RETENTION_RIFU_NETEGO"));
 
+    /** How a viewer's config is read off the object its pager goes into and off its auto scroller: the patch's bridges, or a test's. */
+    private static volatile Function<Object, Object> pagerConfigs = ReelScrolling::pagerConfig;
+    private static volatile Function<Object, Object> scrollerConfigs = ReelScrolling::scrollerConfig;
+
     private ReelScrolling() {
     }
 
     /**
-     * Injected right after the Reels viewer keeps its pager, with the viewer's source. Remembers the
-     * pager and answers 0, turn its input off now, while the switch is on and that source isn't let
-     * through or Play only the reel you opened covers it, and 1, leave it, otherwise or when anything
-     * goes wrong. Never throws.
+     * Injected right after the Reels viewer keeps its pager, with the viewer's source and [holder], the
+     * object the pager went into, which keeps the viewer's config. Remembers the pager and answers 0,
+     * turn its input off now, while the switch is on and that source isn't let through or Play only the
+     * reel you opened covers it, and 1, leave it, otherwise or when anything goes wrong. Never throws.
      */
-    public static int pager(Object pager, Object source) {
-        return pager(pager, source, () -> switchedOn(pager));
+    public static int pager(Object pager, Object source, Object holder) {
+        return pager(pager, source, holder, () -> switchedOn(pager));
     }
 
-    static int pager(Object pager, Object source, BooleanSupplier on) {
+    static int pager(Object pager, Object source, Object holder, BooleanSupplier on) {
         try {
             HookStatus.invoked(FamilyNames.REEL_SCROLLING);
             if (pager == null) return 1;
-            PAGERS.put(pager, nameOf(source));
+            PAGERS.put(pager, kindOf(source, pagerConfigs, holder));
             settle(ReelScrolling::capOn);
             if (!on.getAsBoolean()) return 1;
             Logger.printDebug(() -> "Reels scrolling: a Reels pager's swipes are off");
@@ -220,15 +243,16 @@ public final class ReelScrolling {
 
     /**
      * Injected first thing in the Reels auto scroller's check of whether to move on from the reel on
-     * screen, with the source of the viewer it scrolls. Answers 0, stay on this reel, while Play only
-     * the reel you opened covers that viewer, and 1, let Instagram decide, otherwise or when anything
-     * goes wrong. Never throws.
+     * screen, with the source of the viewer it scrolls and the scroller, which keeps the viewer's
+     * config. Answers 0, stay on this reel, while Play only the reel you opened covers that viewer, and
+     * 1, let Instagram decide, otherwise or when anything goes wrong. Never throws.
      */
-    public static int autoScroll(Object source) {
-        return autoScroll(source, () -> Utils.settingsReady() && single(nameOf(source)));
+    public static int autoScroll(Object source, Object scroller) {
+        return autoScroll(source, scroller, () -> Utils.settingsReady()
+                && single(kindOf(source, scrollerConfigs, scroller)));
     }
 
-    static int autoScroll(Object source, BooleanSupplier held) {
+    static int autoScroll(Object source, Object scroller, BooleanSupplier held) {
         try {
             HookStatus.invoked(FamilyNames.REEL_SCROLLING);
             return held.getAsBoolean() ? 0 : 1;
@@ -276,9 +300,55 @@ public final class ReelScrolling {
         }
     }
 
-    /** Instagram's screens went to the background at [now]. */
+    /** Instagram's screens went to the background at [now]. The session is saved for a run that starts after this one. */
     static void hidden(long now) {
         hiddenAt = now;
+        save(now);
+    }
+
+    private static void save(long now) {
+        try {
+            SharedPreferences store = store();
+            if (store == null) return;
+            int count;
+            boolean stop;
+            synchronized (ReelScrolling.class) {
+                count = played;
+                stop = capped;
+            }
+            store.edit().putInt(PLAYED, count).putBoolean(SESSION_CAPPED, stop).putLong(HIDDEN_AT, now).apply();
+        } catch (Throwable failure) {
+            HookStatus.threw(FamilyNames.REEL_SCROLLING, PAGE, failure);
+        }
+    }
+
+    /**
+     * Reads back the session an earlier run of Instagram saved as it went to the background (#297):
+     * back before the break was up, the count goes on where it was, the cap included. Android ending
+     * Instagram in the background, or swiping it away, used to start a fresh session.
+     */
+    private static void restore() {
+        restored = true;
+        try {
+            SharedPreferences store = store();
+            if (store == null) return;
+            long hidden = store.getLong(HIDDEN_AT, 0);
+            if (hidden == 0 || wall.getAsLong() - hidden >= breakMillis()) return;
+            boolean wasCapped = store.getBoolean(SESSION_CAPPED, false);
+            synchronized (ReelScrolling.class) {
+                played = Math.max(played, store.getInt(PLAYED, 0));
+                if (wasCapped) capped = true;
+            }
+            // A capped pager stores no pages, so nothing else would start listening for the break.
+            if (wasCapped) watch();
+        } catch (Throwable failure) {
+            HookStatus.threw(FamilyNames.REEL_SCROLLING, PAGE, failure);
+        }
+    }
+
+    private static SharedPreferences store() {
+        Context context = Utils.getContext();
+        return context == null ? null : context.getSharedPreferences(STORE, Context.MODE_PRIVATE);
     }
 
     /**
@@ -301,6 +371,7 @@ public final class ReelScrolling {
      * after the switch goes off gives the swipes back.
      */
     private static void settle(BooleanSupplier capOn) {
+        if (!restored && Utils.settingsReady()) restore();
         if (capped && !capOn.getAsBoolean()) release();
     }
 
@@ -370,8 +441,16 @@ public final class ReelScrolling {
         watching = true;
     }
 
-    /** Forgets every pager handed over and the session's count, for tests. */
+    /** Forgets every pager handed over and the session's count, the saved one too, for tests. */
     static void forget() {
+        restartForTests();
+        SharedPreferences store = store();
+        if (store != null) store.edit().clear().commit();
+        wall = System::currentTimeMillis;
+    }
+
+    /** Forgets what this run held but keeps what it saved, the way Android ending Instagram does. For tests. */
+    static void restartForTests() {
         PAGERS.clear();
         FURTHEST.clear();
         synchronized (ReelScrolling.class) {
@@ -379,6 +458,7 @@ public final class ReelScrolling {
             capped = false;
         }
         hiddenAt = 0;
+        restored = false;
     }
 
     private static boolean switchedOn(Object pager) {
@@ -409,6 +489,44 @@ public final class ReelScrolling {
     /** The name of a viewer's source, whose constants keep their names through the build, or null. */
     private static String nameOf(Object source) {
         return source instanceof Enum ? ((Enum<?>) source).name() : null;
+    }
+
+    /**
+     * What a viewer opened from [source] counts as, its ClipsViewerConfig read off [keeper], or null,
+     * with [configs]: {@link #FROM_CHAT} for a chat's, opened as the chat's or as its Blend's (#804),
+     * and the source's name otherwise. A config that can't be read is counted, and the source decides.
+     */
+    private static String kindOf(Object source, Function<Object, Object> configs, Object keeper) {
+        if (keeper != null) {
+            try {
+                if (ViewerChat.holdsChat(configs.apply(keeper), FamilyNames.REEL_SCROLLING)) return FROM_CHAT;
+            } catch (Throwable failure) {
+                HookStatus.threw(FamilyNames.REEL_SCROLLING, VIEWER_CONFIG, failure);
+            }
+        }
+        return nameOf(source);
+    }
+
+    /**
+     * Stub: the patch writes this, answering the ClipsViewerConfig the object a Reels viewer stores
+     * its pager in keeps. A build the patch can't read keeps the stub, and the viewer goes by its source.
+     */
+    public static Object pagerConfig(Object holder) {
+        return null;
+    }
+
+    /**
+     * Stub: the patch writes this, answering the ClipsViewerConfig the Reels auto scroller keeps one
+     * object away, or null when that object isn't there. A build the patch can't read keeps the stub.
+     */
+    public static Object scrollerConfig(Object scroller) {
+        return null;
+    }
+
+    /** Reads viewer configs with [pagers] and [scrollers] in place of the patch's bridges, for tests; nulls put the bridges back. */
+    static void readConfigsWith(Function<Object, Object> pagers, Function<Object, Object> scrollers) {
+        pagerConfigs = pagers == null ? ReelScrolling::pagerConfig : pagers;
+        scrollerConfigs = scrollers == null ? ReelScrolling::scrollerConfig : scrollers;
     }
 
     private static boolean letThrough(String source) {

@@ -12,6 +12,7 @@ import app.morphe.patcher.patch.BytecodePatchContext
 import app.morphe.patcher.patch.PatchException
 import app.morphe.patcher.util.proxy.mutableTypes.MutableMethod
 import app.morphe.patches.instagram.FixtureDex
+import app.morphe.patches.instagram.media.taptoplay.CLIPS_VIEWER_CONFIG
 import app.morphe.patches.instagram.media.taptoplay.PLAY_INTERNAL
 import app.morphe.patches.shared.compat.AppCompatibilities
 import com.android.tools.smali.dexlib2.AccessFlags
@@ -21,6 +22,7 @@ import com.android.tools.smali.dexlib2.iface.Method
 import com.android.tools.smali.dexlib2.iface.instruction.Instruction
 import com.android.tools.smali.dexlib2.iface.instruction.ReferenceInstruction
 import com.android.tools.smali.dexlib2.iface.instruction.RegisterRangeInstruction
+import com.android.tools.smali.dexlib2.iface.reference.FieldReference
 import com.android.tools.smali.dexlib2.iface.reference.MethodReference
 import com.android.tools.smali.dexlib2.iface.reference.StringReference
 import com.android.tools.smali.dexlib2.immutable.ImmutableClassDef
@@ -39,7 +41,12 @@ class ResumeLongVideosHookTest {
     private val holder = "Lfixture/PlayerVideo;"
     private val source = "Lfixture/VideoSource;"
     private val dumper = "Lfixture/SourceLogger;"
+    private val request = "Lfixture/HeroRequest;"
+    private val prefetch = "Lfixture/PrefetchLogger;"
+    private val builder = "Lfixture/RequestBuilder;"
     private val manager = "Lfixture/SessionManager;"
+    private val logger = "Lfixture/VideoLogger;"
+    private val clipsLogger = "Lfixture/ClipsVideoLogger;"
     private val string = "Ljava/lang/String;"
     private val hooks = setOf(STARTED, STOPPED, REBOUND, ENDED, SEEKING, SESSION_ENDED)
 
@@ -55,6 +62,7 @@ class ResumeLongVideosHookTest {
             "productType(Ljava/lang/Object;)Ljava/lang/Object;", "sponsored(Ljava/lang/Object;)Z",
             "seekPlayer(Ljava/lang/Object;IZZ)Z", "playerSession(Ljava/lang/Object;)Ljava/lang/Object;",
             "sessionUserId(Ljava/lang/Object;)Ljava/lang/String;", "sessionLoggedOut(Ljava/lang/Object;)Z",
+            "reelsViewer(Ljava/lang/Object;)I",
         )
         for (member in hooks.map { it.substringAfter("->") } + stubs) {
             assertTrue("$member is not in the extension: $declared", member in declared)
@@ -88,10 +96,7 @@ class ResumeLongVideosHookTest {
         assertTrue("the seek's other (String) call", context.method(player, "A0K").code().none { it.referenceText() in hooks })
         assertTrue("a start with another log line", context.method(player, "GMp").code().none { it.referenceText() in hooks })
 
-        // What the filled stub does before its first return; its own body stays behind it, unreached.
-        fun stub(name: String) = context.method(RESUME_PLAYBACK, name).code()
-            .let { code -> code.take(code.indexOfFirst { it.opcode.name.startsWith("return") } + 1) }
-            .mapNotNull { it.referenceText() }
+        fun stub(name: String) = context.stub(name)
         assertEquals(listOf(player, "$player->BrK()I"), stub("position"))
         assertEquals(listOf(player, "$player->A0N()I"), stub("duration"))
         assertEquals(listOf(player, "$player->A0K:$holder", "$holder->A0A:$source"), stub("videoSource"))
@@ -102,6 +107,8 @@ class ResumeLongVideosHookTest {
         assertEquals(listOf(player, "$player->A0t:$RESUME_SESSION"), stub("playerSession"))
         assertEquals(listOf(RESUME_SESSION, "$RESUME_SESSION->userId:$string"), stub("sessionUserId"))
         assertEquals(listOf(RESUME_SESSION, "$RESUME_SESSION->isLoggedOut:Z"), stub("sessionLoggedOut"))
+        // Keep your place in feed videos tells the Reels viewer's players by their video logger.
+        assertEquals(listOf(player, "$player->A0r:$logger", clipsLogger), stub("reelsViewer"))
 
         // The session's end tells the extension first, with the session alone.
         val ending = context.method(RESUME_SESSION, RESUME_END_SESSION).code()
@@ -112,9 +119,41 @@ class ResumeLongVideosHookTest {
             .none { it.referenceText() in hooks })
     }
 
+    /**
+     * Without the Reels viewer's logger, Resume long videos still goes in whole, and the
+     * reelsViewer stub keeps its own answer, which leaves Keep your place in feed videos inert.
+     */
+    @Test
+    fun noReelsLoggerStillHooksAndLeavesTheReelsStubAlone() {
+        val context = PatchContexts.of(classes(reelsLogger = false))
+
+        context.resumeLongVideos()
+
+        assertEquals(STARTED, context.method(player, "GMo").code()[0].referenceText())
+        assertEquals(listOf(player, "$player->BrK()I"), context.stub("position"))
+        assertEquals("the stub's own answer", emptyList<String>(), context.stub("reelsViewer"))
+    }
+
+    /** A logger field the extension can't read leaves the reelsViewer stub alone too. */
+    @Test
+    fun aHiddenLoggerFieldLeavesTheReelsStubAlone() {
+        val context = PatchContexts.of(classes(privateLogger = true))
+
+        context.resumeLongVideos()
+
+        assertEquals(STARTED, context.method(player, "GMo").code()[0].referenceText())
+        assertEquals("the stub's own answer", emptyList<String>(), context.stub("reelsViewer"))
+    }
+
     @Test
     fun twoFieldsReadBeforeALabelFailBeforeAnythingChanges() {
-        assertFailsUntouched(classes(sponsoredReadTwice = true), "before \"$IS_SPONSORED\"")
+        assertFailsUntouched(classes(productReadTwice = true), "before \"$PRODUCT_TYPE_LABEL\"")
+    }
+
+    /** Two of the source's flags reaching the request's sponsored copy leave the flag unknown. */
+    @Test
+    fun twoSourceFlagsHandedToTheSponsoredCopyFailBeforeAnythingChanges() {
+        assertFailsUntouched(classes(secondFlag = true), "flag handed to $request's $request->A0c:Z, found 2")
     }
 
     @Test
@@ -201,12 +240,28 @@ class ResumeLongVideosHookTest {
 
     private fun builds(bundle: File, label: String) {
         val players = FixtureDex.classesHolding(bundle, PLAY_INTERNAL)
-        val dumps = FixtureDex.classesHolding(bundle, IS_SPONSORED)
+        val dumps = FixtureDex.classesHolding(bundle, SOURCE_TYPE)
         val sources = dumps.flatMap { it.methods }
-            .filter { method -> method.implementation?.instructions?.any { it.stringText() == MEDIA_ID } == true }
-            .mapNotNull { it.parameterTypes.firstOrNull()?.toString() }
+            .filter { method -> SOURCE_DUMP.all { label -> method.code().any { it.stringText() == label } } }
+            .mapNotNull { it.parameterTypes.singleOrNull()?.toString() }
+        // The hero player's request, whose sponsored copy its prefetch log labels, and the classes making one.
+        val prefetch = FixtureDex.classesHolding(bundle, IS_SPONSORED)
+        val requests = prefetch.flatMap { it.methods }.flatMap { method ->
+            val code = method.code()
+            code.indices.filter { code[it].stringText() == IS_SPONSORED }.mapNotNull { at ->
+                code.subList(maxOf(0, at - 3), at).lastOrNull { it.opcode == Opcode.IGET_BOOLEAN }
+            }
+        }.map { ((it as ReferenceInstruction).reference as FieldReference).definingClass }.toSet()
+        val builders = FixtureDex.classesCreating(bundle, requests)
         val fieldTypes = players.flatMap { it.fields }.map { it.type }
-        val extra = FixtureDex.classes(bundle, (sources + fieldTypes).toSet()).values
+        val extra = FixtureDex.classes(bundle, (sources + fieldTypes + requests).toSet()).values
+        // The Reels viewer's video logger, made with its config, for Keep your place in feed videos.
+        val madeWithConfig = mutableListOf<ClassDef>()
+        FixtureDex.forEach(bundle) { dex ->
+            dex.classes.filterTo(madeWithConfig) { classDef ->
+                classDef.methods.any { it.name == "<init>" && it.parameterTypes.firstOrNull()?.toString() == CLIPS_VIEWER_CONFIG }
+            }
+        }
         // Where a build inlined the session's end: the classes handing listeners the sign-out flag.
         val enders = mutableListOf<ClassDef>()
         FixtureDex.forEach(bundle) { dex ->
@@ -216,13 +271,18 @@ class ResumeLongVideosHookTest {
             }
         }
         val context = PatchContexts.of(
-            (players + dumps + extra + enders.map(ImmutableClassDef::of) + ExtensionDex.classDef(RESUME_PLAYBACK))
-                .distinctBy { it.type },
+            (players + dumps + prefetch + builders + extra + madeWithConfig.map(ImmutableClassDef::of) +
+                enders.map(ImmutableClassDef::of) + ExtensionDex.classDef(RESUME_PLAYBACK)).distinctBy { it.type },
         )
         val found = context.findResumePlayer()
         assertEquals("$label: the holder is the player's", found.player.type, found.holder.definingClass)
         assertEquals("$label: the source is the holder's", found.holder.type, found.source.definingClass)
         assertEquals("$label: the product type", PRODUCT_TYPE, found.productType.type)
+        for (field in listOf(found.mediaId, found.productType, found.sponsored)) {
+            assertEquals("$label: $field is the source's", found.source.type, field.definingClass)
+        }
+        assertEquals("$label: the media ID", "Ljava/lang/String;", found.mediaId.type)
+        assertEquals("$label: the sponsored flag", "Z", found.sponsored.type)
         assertTrue("$label: the position and length readers differ", found.position != found.length)
         assertEquals("$label: the player's session", found.player.type, found.session.definingClass)
         assertEquals("$label: the session's user ID", "$RESUME_SESSION->userId:$string", found.userId.toString())
@@ -231,6 +291,9 @@ class ResumeLongVideosHookTest {
         assertEquals("$label: the session's end reads its state", "$RESUME_SESSION->$RESUME_SESSION_STATE",
             stock[end.index].referenceText()?.substringBefore(":"))
         assertEquals("$label: the sign-out flag", "$RESUME_SESSION->isLoggedOut:Z", found.loggedOut.toString())
+        val reels = found.reelsLogger
+        assertTrue("$label: the Reels viewer's video logger", reels != null)
+        assertEquals("$label: the logger field is the player's", found.player.type, reels!!.field.definingClass)
 
         context.resumeLongVideos()
 
@@ -241,6 +304,7 @@ class ResumeLongVideosHookTest {
             found.bind to REBOUND, found.seek to SEEKING, found.completed to ENDED, found.looping to ENDED)) {
             assertEquals("$label: ${method.name}", hook, after(method)[0].referenceText())
         }
+        assertEquals("$label: the reels stub", listOf(found.player.type, reels.field.toString(), reels.type), context.stub("reelsViewer"))
         val ending = after(end.method)
         assertEquals("$label: the session's end", SESSION_ENDED, ending[end.index].referenceText())
         assertEquals("$label: Instagram's own end follows", stock[end.index].referenceText(), ending[end.index + 1].referenceText())
@@ -266,6 +330,11 @@ class ResumeLongVideosHookTest {
 
     private fun BytecodePatchContext.method(type: String, name: String): Method = classDefBy(type).methods.first { it.name == name }
 
+    /** What a filled stub does before its first return; its own body stays behind it, unreached. */
+    private fun BytecodePatchContext.stub(name: String): List<String> = method(RESUME_PLAYBACK, name).code()
+        .let { code -> code.take(code.indexOfFirst { it.opcode.name.startsWith("return") } + 1) }
+        .mapNotNull { it.referenceText() }
+
     private fun Method.code(): List<Instruction> = implementation?.instructions?.toList().orEmpty()
 
     private fun Instruction.referenceText(): String? = (this as? ReferenceInstruction)?.reference?.toString()
@@ -275,7 +344,8 @@ class ResumeLongVideosHookTest {
     // ---- stand-ins shaped like Instagram 449's -------------------------------------------------
 
     private fun classes(
-        sponsoredReadTwice: Boolean = false,
+        productReadTwice: Boolean = false,
+        secondFlag: Boolean = false,
         privateSponsored: Boolean = false,
         secondPath: Boolean = false,
         seekPauses: Boolean = true,
@@ -285,6 +355,8 @@ class ResumeLongVideosHookTest {
         loggedOut: Boolean = true,
         inlinedEnd: Boolean = false,
         endJumpedOnto: Boolean = false,
+        reelsLogger: Boolean = true,
+        privateLogger: Boolean = false,
     ): List<ClassDef> {
         val open = AccessFlags.PUBLIC.value
         val videoPlayer = classDef(
@@ -343,6 +415,8 @@ class ResumeLongVideosHookTest {
                 ImmutableField(player, "A0K", holder, open, null, null, null),
                 if (secondPath) ImmutableField(player, "A0L", holder, open, null, null, null) else null,
                 ImmutableField(player, "A0t", RESUME_SESSION, open or AccessFlags.FINAL.value, null, null, null),
+                ImmutableField(player, "A0r", logger, (if (privateLogger) AccessFlags.PRIVATE.value else open) or AccessFlags.FINAL.value,
+                    null, null, null),
                 if (secondSession) ImmutableField(player, "A0u", RESUME_SESSION, open, null, null, null) else null,
             ),
         )
@@ -378,26 +452,109 @@ class ResumeLongVideosHookTest {
             emptyList(),
             listOf(
                 ImmutableField(source, "A0J", string, open, null, null, null),
+                ImmutableField(source, "A0C", string, open, null, null, null),
                 ImmutableField(source, "A0A", PRODUCT_TYPE, open, null, null, null),
                 ImmutableField(source, "A0e", "Z", if (privateSponsored) AccessFlags.PRIVATE.value else open, null, null, null),
                 ImmutableField(source, "A0f", "Z", open, null, null, null),
             ),
         )
+        // Shaped like 459's: the log takes the source alone, and an empty string stands in for a
+        // missing product type between its read and its label.
         val sourceLogger = classDef(
             dumper,
             listOf(
-                method(dumper, "Ggr", listOf(source, string), "V", 4, body = """
+                method(dumper, "Gw4", listOf(source), "V", 4, body = """
                     const-string v0, "unrelated"
                     iget-object v1, p1, $source->A0J:$string
-                    const-string v0, "$MEDIA_ID"
+                    const-string v0, "$VIDEO_ID"
+                    iget-object v1, p1, $source->A0C:$string
+                    const-string v0, "$SOURCE_TYPE"
                     iget-object v1, p1, $source->A0A:$PRODUCT_TYPE
+                    ${if (productReadTwice) "iget-object v1, p1, $source->A0J:$string" else ""}
+                    const-string v1, ""
                     const-string v0, "$PRODUCT_TYPE_LABEL"
-                    const-string v0, "LOOPING"
-                    ${if (sponsoredReadTwice) "iget-boolean v1, p1, $source->A0f:Z" else ""}
-                    iget-boolean v1, p1, $source->A0e:Z
+                    const-string v0, "IS_DASH"
+                    return-void
+                """),
+            ),
+        )
+        // The hero player's request: its constructor stores the sponsored flag from its last
+        // parameter, the copy constructor from another request, and the prefetch log labels it.
+        val heroRequest = classDef(
+            request,
+            listOf(
+                method(request, "<init>", listOf(string, "Z", "Z"), "V", 5, body = """
+                    invoke-direct { p0 }, Ljava/lang/Object;-><init>()V
+                    move v0, p3
+                    iput-boolean v0, p0, $request->A0c:Z
+                    iput-boolean p2, p0, $request->A0d:Z
+                    return-void
+                """),
+                method(request, "<init>", listOf(request), "V", 3, body = """
+                    invoke-direct { p0 }, Ljava/lang/Object;-><init>()V
+                    iget-boolean v0, p1, $request->A0c:Z
+                    iput-boolean v0, p0, $request->A0c:Z
+                    return-void
+                """),
+            ),
+            listOf(
+                ImmutableField(request, "A0c", "Z", open, null, null, null),
+                ImmutableField(request, "A0d", "Z", open, null, null, null),
+            ),
+        )
+        val prefetchLogger = classDef(
+            prefetch,
+            listOf(
+                method(prefetch, "A0P", listOf(request), "V", 4, body = """
+                    iget-boolean v0, p1, $request->A0d:Z
+                    invoke-static { v0 }, Ljava/lang/Boolean;->valueOf(Z)Ljava/lang/Boolean;
+                    move-result-object v1
+                    const-string v0, "FORMAT_TYPE"
+                    iget-boolean v0, p1, $request->A0c:Z
+                    invoke-static { v0 }, Ljava/lang/Boolean;->valueOf(Z)Ljava/lang/Boolean;
+                    move-result-object v1
                     const-string v0, "$IS_SPONSORED"
                     return-void
                 """),
+                // Another log labels a flag it was handed, before boxing it.
+                method(prefetch, "A04", listOf("Z"), "V", 3, body = """
+                    const-string v0, "$IS_SPONSORED"
+                    invoke-static { p1 }, Ljava/lang/Boolean;->valueOf(Z)Ljava/lang/Boolean;
+                    move-result-object v1
+                    return-void
+                """),
+            ),
+        )
+        // Shaped like 459's LX/06vk;->A03: the source's flag is read, moved along and handed over in
+        // the range form. The other caller hands on flags it was given.
+        val requestBuilder = classDef(
+            builder,
+            listOfNotNull(
+                method(builder, "A03", listOf(source), request, 9, static = true, body = """
+                    iget-boolean v0, p0, $source->A0e:Z
+                    move/from16 v7, v0
+                    iget-boolean v6, p0, $source->A0f:Z
+                    iget-object v5, p0, $source->A0J:$string
+                    new-instance v4, $request
+                    invoke-direct/range { v4 .. v7 }, $request-><init>(Ljava/lang/String;ZZ)V
+                    return-object v4
+                """),
+                method(builder, "A0e", listOf(string, "Z", "Z"), "V", 5, body = """
+                    new-instance v0, $request
+                    invoke-direct { v0, p1, p2, p3 }, $request-><init>(Ljava/lang/String;ZZ)V
+                    return-void
+                """),
+                if (secondFlag) {
+                    method(builder, "A05", listOf(source), request, 4, static = true, body = """
+                        iget-boolean v0, p0, $source->A0f:Z
+                        iget-object v2, p0, $source->A0J:$string
+                        new-instance v1, $request
+                        invoke-direct { v1, v2, v0, v0 }, $request-><init>(Ljava/lang/String;ZZ)V
+                        return-object v1
+                    """)
+                } else {
+                    null
+                },
             ),
         )
         // Shaped like 454's: the manager's end checks the state once, then reads it again where
@@ -420,8 +577,22 @@ class ResumeLongVideosHookTest {
                 """),
             ),
         )
-        return listOfNotNull(videoPlayer, playerVideo, videoSource, sourceLogger, session,
-            if (inlinedEnd) sessionManager else null, ExtensionDex.classDef(RESUME_PLAYBACK))
+        // The feed's video logger and the Reels viewer's, made with the viewer's config.
+        val videoLogger = classDef(logger, emptyList())
+        val reelsViewerLogger = ImmutableClassDef(
+            clipsLogger, open, logger, null, null, null,
+            listOf(ImmutableField(clipsLogger, "config", CLIPS_VIEWER_CONFIG, open or AccessFlags.FINAL.value, null, null, null)),
+            listOf(
+                method(clipsLogger, "<init>", listOf(CLIPS_VIEWER_CONFIG, RESUME_SESSION), "V", 3, body = """
+                    invoke-direct { p0 }, $logger-><init>()V
+                    iput-object p1, p0, $clipsLogger->config:$CLIPS_VIEWER_CONFIG
+                    return-void
+                """),
+            ),
+        )
+        return listOfNotNull(videoPlayer, playerVideo, videoSource, sourceLogger, heroRequest, prefetchLogger, requestBuilder, session,
+            if (inlinedEnd) sessionManager else null, videoLogger, if (reelsLogger) reelsViewerLogger else null,
+            ExtensionDex.classDef(RESUME_PLAYBACK))
     }
 
     /** A media ID reader: the player's field, its IgVideoSource, the ID, each checked for null. */

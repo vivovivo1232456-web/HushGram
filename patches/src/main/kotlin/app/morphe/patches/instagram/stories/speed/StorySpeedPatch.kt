@@ -27,6 +27,7 @@ import app.morphe.patches.instagram.stories.mentions.findStoryPages
 import app.morphe.patches.instagram.stories.time.STORY_ITEM
 import app.morphe.patches.shared.compat.AppCompatibilities
 import app.morphe.util.addInstructionsAtControlFlowLabel
+import app.morphe.util.readOnly
 import com.android.tools.smali.dexlib2.AccessFlags
 import com.android.tools.smali.dexlib2.Opcode
 import com.android.tools.smali.dexlib2.iface.ClassDef
@@ -79,7 +80,13 @@ val storySpeedPatch = bytecodePatch(
 
     execute {
         requireStatusMethod("storySpeed")
+        requireStatusMethod(HOLD_SPEED_STATUS)
         hookStorySpeed(findStorySpeed())
+        // Hold for 2x on video stories (#967) goes in when the viewer's hold handler matches, else it's left out.
+        findHoldSpeedOrWarn()?.let {
+            hookHoldSpeed(it)
+            enableStatus(HOLD_SPEED_STATUS)
+        }
         enableStatus("storySpeed")
     }
 }
@@ -167,7 +174,6 @@ internal fun BytecodePatchContext.findStorySpeed(): StorySpeedSites {
     callback.requireParameterIntact(PATCH, 1, returns)
 
     val pages = findStoryPages(PATCH)
-    val adDetails = adDetailsGetter(PATCH)
     val closed = listOfNotNull(
         STORY_ITEM.takeUnless { AccessFlags.PUBLIC.isSet(classDefBy(STORY_ITEM).accessFlags) },
         MEDIA.takeUnless { AccessFlags.PUBLIC.isSet(classDefBy(MEDIA).accessFlags) },
@@ -179,6 +185,8 @@ internal fun BytecodePatchContext.findStorySpeed(): StorySpeedSites {
         reader.methods.singleOrNull { it.name == name && AccessFlags.STATIC.isSet(it.accessFlags) && it.shape() == shape }
             ?: refuse("$STORY_SPEED_READER has no static $name$shape")
     }
+    // Last, since on 458 Media holds its ad details and this writes Media a getter for them.
+    val adDetails = adDetailsGetter(PATCH)
     return StorySpeedSites(
         viewer.type, where, setter, callback.name, callback.parameters(), pages, adDetails.name, adDetails.returnType,
     )
@@ -277,7 +285,7 @@ private fun Method.parameters(): List<String> = parameterTypes.map(Any::toString
 
 private fun Method.shape(): String = "(${parameters().joinToString("")})$returnType"
 
-private fun Method.code(): List<Instruction> = implementation?.instructions?.toList().orEmpty()
+private fun Method.code(): List<Instruction> = readOnly().implementation?.instructions?.toList().orEmpty()
 
 private fun Method.returns(): List<Int> = code().let { code -> code.indices.filter { code[it].opcode == Opcode.RETURN_VOID } }
 

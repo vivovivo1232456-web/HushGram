@@ -96,9 +96,9 @@ public final class ReelTextButton {
             if (drawable != null) {
                 // The last icon over More is the one that makes up the margin More takes back.
                 long under = aboveMore && !ReelSoundButton.shows(column) && !ReelBlockButton.shows(column)
-                        && !ReelNotInterestedButton.shows(column) && !ReelDownloadButton.shows(column)
+                        && !ReelInterestedButton.shows(column) && !ReelNotInterestedButton.shows(column) && !ReelDownloadButton.shows(column)
                         ? ReelDownloadButton.underAboveMore(column, context, margin) : margin;
-                icon = ReelDownloadButton.bridge.icon(drawable, L10n.t(context, "Copy text"), new Click(), size, under);
+                icon = ReelColumnFit.icon(drawable, L10n.t(context, "Copy text"), new Click(), size, under);
             }
             if (icon == null) {
                 HookStatus.counted(FamilyNames.REEL_DOWNLOAD, COUNT_REFUSED);

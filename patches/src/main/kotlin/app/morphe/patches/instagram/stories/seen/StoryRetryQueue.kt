@@ -19,6 +19,7 @@ import app.morphe.patches.instagram.misc.extension.requireThisIntact
 import app.morphe.patches.instagram.misc.settings.EXTENSION_ROOT
 import app.morphe.util.ControlFlow
 import app.morphe.util.namedRegisters
+import app.morphe.util.readOnly
 import com.android.tools.smali.dexlib2.AccessFlags
 import com.android.tools.smali.dexlib2.Opcode
 import com.android.tools.smali.dexlib2.dexbacked.DexBackedClassDef
@@ -46,7 +47,10 @@ import com.android.tools.smali.dexlib2.iface.value.MethodEncodedValue
 import com.android.tools.smali.dexlib2.iface.value.MethodHandleEncodedValue
 import java.util.IdentityHashMap
 
-/** The native queue location before ownership changes, proved before any patch is written. */
+/**
+ * The native queue location before ownership changes, proved before any patch is written. The hook
+ * goes in [run] before its claim at [beforeClaim], and a held story jumps to [loop].
+ */
 internal class StoryRetryQueue(
     val owner: String,
     val run: String,
@@ -54,6 +58,29 @@ internal class StoryRetryQueue(
     val loop: Int,
     val batch: Int,
     val scratch: Int,
+    /** [run]'s parameters: none for the loop itself, the key and the item for 456's outlined step. */
+    val parameters: List<String> = emptyList(),
+    /** The synchronized loop the disk reader runs: [run] itself, or the loop calling 456's step. */
+    val sweep: String = run,
+)
+
+/** What the queue's loop calls and where the hook goes, read from the whole loop or from 456's loop and its step. */
+private class QueueLoop(
+    val run: Method,
+    val count: MethodReference,
+    /** The owner's key snapshot the loop calls, or null where the loop copies the keys itself ([ownSnapshot]). */
+    val snapshot: MethodReference?,
+    val lookup: MethodReference,
+    val claim: MethodReference,
+    val account: MethodReference,
+    val hooked: Method,
+    val beforeClaim: Int,
+    val next: Int,
+    val batch: Int,
+    /** The step's own non-null check of its key, which must be the claim's parameter check. */
+    val keyCheck: MethodReference? = null,
+    /** The lock and the pending map 458's loop reads to copy the keys under that lock itself. */
+    val ownSnapshot: Pair<FieldReference, FieldReference>? = null,
 )
 
 private const val OBJECT = "Ljava/lang/Object;"
@@ -63,6 +90,8 @@ private const val HASH_MAP = "Ljava/util/HashMap;"
 private const val LINKED_MAP = "Ljava/util/LinkedHashMap;"
 private const val ARRAY_LIST = "Ljava/util/ArrayList;"
 private const val CLAIM_TAG = "null cannot be cast to non-null type T of com.instagram.store.PendingActionStore"
+/** How a claim loads the number it asks the string pool for its marker by. */
+private val POOL_NUMBER_LOADS = setOf(Opcode.CONST_4, Opcode.CONST_16, Opcode.CONST)
 private const val DISK_PREFIX = "pending_reel_seen_states_"
 
 private fun refuseQueue(detail: String): Nothing = throw PatchException("$PATCH: story retry queue $detail")
@@ -132,11 +161,110 @@ internal fun BytecodePatchContext.findStoryRetryQueue(store: ClassDef, retry: St
             }
         }
     }
-    val (run, at) = callers.singleOrNull() ?: refuseQueue("expected one request-builder call, found ${callers.size}")
-    if (run.definingClass != base.type || run.parameterTypes.isNotEmpty() || run.returnType != "V" ||
-        AccessFlags.STATIC.isSet(run.accessFlags) || !AccessFlags.DECLARED_SYNCHRONIZED.isSet(run.accessFlags)) {
+    val (caller, at) = callers.singleOrNull() ?: refuseQueue("expected one request-builder call, found ${callers.size}")
+    if (caller.definingClass != base.type || caller.returnType != "V" || AccessFlags.STATIC.isSet(caller.accessFlags)) {
         refuseQueue("request builder isn't called by its owner's synchronized loop")
     }
+    val loop = if (caller.parameterTypes.isEmpty()) wholeLoop(caller, at) else splitLoop(base, store, caller, at)
+    val account = loop.account
+    if (account.definingClass != base.type || account.parameterTypes.isNotEmpty() || account.returnType != USER_SESSION) {
+        refuseQueue("loop uses a foreign account getter")
+    }
+    if (!account.same(accountGetter) || store.methods.any { it.name == accountGetter.name &&
+            it.parameterTypes.map(Any::toString) == accountGetter.parameterTypes.map(Any::toString) && it.returnType == USER_SESSION }) {
+        refuseQueue("story selection doesn't use the loop's native account getter")
+    }
+    val accountField = base.requireAccountGetter(accountGetter)
+    requireNativeUserId()
+    val beforeBuild = bridge.code().take(retry.build).filter { it.opcode != Opcode.NOP }
+    if (beforeBuild.map { it.opcode } != listOf(Opcode.CHECK_CAST, Opcode.INVOKE_STATIC, Opcode.INVOKE_VIRTUAL, Opcode.MOVE_RESULT_OBJECT) ||
+        beforeBuild[2].call()?.same(accountGetter) != true || beforeBuild[2].namedRegisters() != listOf(bridge.localRegisterCount()) ||
+        beforeBuild[0].namedRegisters() != listOf(retry.batch) ||
+        beforeBuild[1].namedRegisters() != listOf(retry.batch) ||
+        bridge.code()[retry.build].namedRegisters() != listOf(retry.batch, beforeBuild[3].namedRegisters().single())) {
+        refuseQueue("bridge doesn't build for its native account")
+    }
+
+    val claim = base.method(loop.claim)
+    // 458 asks a string pool for the store's marker (a number, the pool's call and its result) where
+    // 457 loaded it with const-string. Past the marker, every index moves by the two extra lines.
+    val pooledTag = claim.code().getOrNull(13)?.opcode in POOL_NUMBER_LOADS
+    val tagLoad = if (pooledTag) arrayOf(claim.code()[13].opcode, Opcode.INVOKE_STATIC, Opcode.MOVE_RESULT_OBJECT) else arrayOf(Opcode.CONST_STRING)
+    fun at(index: Int) = if (pooledTag && index > 13) index + 2 else index
+    val move = Shape(claim,
+        Opcode.CONST_4, Opcode.INVOKE_STATIC, Opcode.IGET_OBJECT, Opcode.MONITOR_ENTER, Opcode.IGET_OBJECT,
+        Opcode.INVOKE_VIRTUAL, Opcode.MOVE_RESULT, Opcode.IF_NEZ, Opcode.MONITOR_EXIT, Opcode.RETURN,
+        Opcode.IGET_OBJECT, Opcode.INVOKE_VIRTUAL, Opcode.MOVE_RESULT_OBJECT, *tagLoad, Opcode.INVOKE_STATIC,
+        Opcode.INVOKE_INTERFACE, Opcode.MONITOR_EXIT, Opcode.CONST_4, Opcode.RETURN, Opcode.MOVE_EXCEPTION,
+        Opcode.MONITOR_EXIT, Opcode.THROW,
+    )
+    claim.nativeMethod(listOf(STRING), "Z")
+    val pending = move.field(4, LINKED_MAP, base.type)
+    val inFlight = move.field(10, MAP, base.type)
+    val monitor = move.field(2, OBJECT, base.type)
+    val claimSelf = claim.localRegisterCount()
+    val claimKey = claim.parameterRegisterNumber(0)
+    // The register holding the marker when the assertion takes it: the const-string's, or the pool's result.
+    val tagRegister = move.reg(if (pooledTag) 15 else 13)
+    if (pooledTag && (move.reg(13) != tagRegister || claim.code()[14].namedRegisters() != listOf(tagRegister))) {
+        refuseQueue("claim asks the string pool for its marker in another register")
+    }
+    if (setOf(move.reg(0), move.reg(2), move.reg(4), move.reg(6), claimSelf, claimKey).size != 6 ||
+        move.reg(10) in setOf(move.reg(2), move.reg(4), move.reg(6), claimSelf, claimKey) ||
+        move.reg(12) in setOf(move.reg(2), move.reg(10), tagRegister, claimSelf, claimKey) ||
+        tagRegister in setOf(move.reg(2), move.reg(10), claimSelf, claimKey)) refuseQueue("claim aliases its live ownership registers")
+    move.registers(2, move.reg(2), claimSelf)
+    move.registers(3, move.reg(2))
+    move.registers(4, move.reg(4), claimSelf)
+    move.registers(5, move.reg(4), claimKey)
+    move.javaCall(5, "containsKey", listOf(OBJECT), "Z")
+    move.registers(7, move.reg(6))
+    move.branch(7, 10)
+    move.literal(0, 0)
+    move.registers(1, claimKey, move.reg(0))
+    requireClaimAssertions(move.call(1), move.call(at(14)))
+    requireNonNullCheck(beforeBuild[1].call()!!, move.call(1))
+    // 456's step checks its key with a wrapper of the claim's own parameter check.
+    loop.keyCheck?.let { requireNonNullCheck(it, move.call(1)) }
+    move.registers(9, move.reg(0))
+    move.registers(10, move.reg(10), claimSelf)
+    move.registers(11, move.reg(4), claimKey)
+    move.javaCall(11, "remove", listOf(OBJECT), OBJECT)
+    move.registers(at(14), move.reg(12), tagRegister)
+    move.registers(at(15), move.reg(10), claimKey, move.reg(12))
+    move.javaCall(at(15), "put", listOf(OBJECT, OBJECT), OBJECT)
+    move.literal(at(17), 1)
+    move.registers(at(18), move.reg(at(17)))
+    move.monitor(3, listOf(8, at(16), at(20)), at(19), listOf(4, 5, 10, 11, at(14), at(15)) + if (pooledTag) listOf(14, 15) else emptyList())
+    val tag = if (!pooledTag) (move.reference(13) as? StringReference)?.string else {
+        val pool = move.call(14)
+        if (pool.parameterTypes.map(Any::toString) != listOf("I") || pool.returnType != STRING) refuseQueue("claim changed its native string pool")
+        pooledString(pool, (claim.code()[13] as NarrowLiteralInstruction).narrowLiteral)
+    }
+    if (tag != CLAIM_TAG) refuseQueue("claim lacks its native store marker")
+    claim.requireParameterIntact(PATCH, 0, listOf(1, 5, 11, 15))
+    claim.requireThisIntact(PATCH, listOf(2, 4, 10))
+    base.requireOwnedMaps(pending, inFlight, monitor, accountField)
+    base.requireCount(loop.count, pending, inFlight, monitor)
+
+    loop.snapshot?.let { base.requireSnapshot(it, pending, monitor) }
+    loop.ownSnapshot?.let { (lock, map) ->
+        if (lock.toString() != monitor.toString() || map.toString() != pending.toString()) refuseQueue("iteration isn't over an owned key snapshot")
+    }
+    base.requireLookup(loop.lookup, pending, inFlight, monitor)
+    requireDiskCleanup(store, reader, loop.run, move.call(1), accountGetter)
+    val scratch = loop.hooked.freeLocalsAt(PATCH, loop.beforeClaim, 1, targets = listOf(loop.next)).single()
+    return StoryRetryQueue(base.type, loop.hooked.name, loop.beforeClaim, loop.next, loop.batch, scratch,
+        loop.hooked.parameterTypes.map(Any::toString), loop.run.name)
+}
+
+/**
+ * The loop through 455: one synchronized method that takes the snapshot, claims each pending key,
+ * builds its request and sends it. The hook goes before the claim, and a held story takes the
+ * loop's own backedge to the next key.
+ */
+private fun BytecodePatchContext.wholeLoop(run: Method, at: Int): QueueLoop {
+    if (!AccessFlags.DECLARED_SYNCHRONIZED.isSet(run.accessFlags)) refuseQueue("request builder isn't called by its owner's synchronized loop")
     // 454 asserts the snapshot key non-null with the iterator's own assertion before its cast (07Gf.A0O on 386014758).
     val code = Shape(run,
         Opcode.MOVE_OBJECT, Opcode.MONITOR_ENTER, Opcode.INVOKE_VIRTUAL, Opcode.INVOKE_VIRTUAL, Opcode.MOVE_RESULT_OBJECT,
@@ -184,23 +312,6 @@ internal fun BytecodePatchContext.findStoryRetryQueue(store: ClassDef, retry: St
     code.registers(21, self, item)
     code.registers(28, request, code.reg(26))
     code.registers(29, self)
-    if (code.call(29).definingClass != base.type || code.call(29).parameterTypes.isNotEmpty() || code.call(29).returnType != USER_SESSION) {
-        refuseQueue("loop uses a foreign account getter")
-    }
-    if (!code.call(29).same(accountGetter) || store.methods.any { it.name == accountGetter.name &&
-            it.parameterTypes.map(Any::toString) == accountGetter.parameterTypes.map(Any::toString) && it.returnType == USER_SESSION }) {
-        refuseQueue("story selection doesn't use the loop's native account getter")
-    }
-    val account = base.requireAccountGetter(accountGetter)
-    requireNativeUserId()
-    val beforeBuild = bridge.code().take(retry.build).filter { it.opcode != Opcode.NOP }
-    if (beforeBuild.map { it.opcode } != listOf(Opcode.CHECK_CAST, Opcode.INVOKE_STATIC, Opcode.INVOKE_VIRTUAL, Opcode.MOVE_RESULT_OBJECT) ||
-        beforeBuild[2].call()?.same(accountGetter) != true || beforeBuild[2].namedRegisters() != listOf(bridge.localRegisterCount()) ||
-        beforeBuild[0].namedRegisters() != listOf(retry.batch) ||
-        beforeBuild[1].namedRegisters() != listOf(retry.batch) ||
-        bridge.code()[retry.build].namedRegisters() != listOf(retry.batch, beforeBuild[3].namedRegisters().single())) {
-        refuseQueue("bridge doesn't build for its native account")
-    }
     code.registers(33, code.reg(32), request)
     code.branch(34, 8)
     code.registers(35, lock)
@@ -210,63 +321,245 @@ internal fun BytecodePatchContext.findStoryRetryQueue(store: ClassDef, retry: St
     run.requireThisIntact(PATCH, listOf(0, 3, 15, 18, 21, 23, 29))
     if (18 in run.jumpTargets() || 21 in run.jumpTargets()) refuseQueue("a branch skips the cancellation site")
     if (self > 15 || key > 15 || item > 15) refuseQueue("operands exceed the cancellation instruction range")
+    return QueueLoop(run, code.call(2), code.call(3), code.call(15), code.call(18), code.call(29), run, 18, 8, item)
+}
 
-    val claim = base.method(code.call(18))
-    val move = Shape(claim,
-        Opcode.CONST_4, Opcode.INVOKE_STATIC, Opcode.IGET_OBJECT, Opcode.MONITOR_ENTER, Opcode.IGET_OBJECT,
-        Opcode.INVOKE_VIRTUAL, Opcode.MOVE_RESULT, Opcode.IF_NEZ, Opcode.MONITOR_EXIT, Opcode.RETURN,
-        Opcode.IGET_OBJECT, Opcode.INVOKE_VIRTUAL, Opcode.MOVE_RESULT_OBJECT, Opcode.CONST_STRING, Opcode.INVOKE_STATIC,
-        Opcode.INVOKE_INTERFACE, Opcode.MONITOR_EXIT, Opcode.CONST_4, Opcode.RETURN, Opcode.MOVE_EXCEPTION,
-        Opcode.MONITOR_EXIT, Opcode.THROW,
+/**
+ * 456's loop calls an outlined step for each pending item it looks up, still holding its lock: the
+ * step (00F8.A0Q(String, Object)V on 386214574) claims the key, builds the request and sends it. The
+ * hook goes in the step before its claim, and a held story returns from the step to the loop, which
+ * goes on to the next key. The step must have that loop as its one caller, other than another
+ * store's invoke-super, and the story store mustn't override it.
+ */
+private fun BytecodePatchContext.splitLoop(base: ClassDef, store: ClassDef, step: Method, at: Int): QueueLoop {
+    val parameters = step.parameterTypes.map(Any::toString)
+    if (parameters != listOf(STRING, OBJECT)) refuseQueue("request builder isn't called by its owner's synchronized loop")
+    if (store.methods.any { it.name == step.name && it.parameterTypes.map(Any::toString) == parameters }) {
+        refuseQueue("story store overrides the loop's request step")
+    }
+    val code = Shape(step,
+        Opcode.MOVE_OBJECT, Opcode.INVOKE_STATIC, Opcode.MOVE_OBJECT, Opcode.INVOKE_VIRTUAL, Opcode.MOVE_RESULT,
+        Opcode.IF_EQZ, Opcode.MOVE_OBJECT, Opcode.INVOKE_VIRTUAL, Opcode.MOVE_RESULT_OBJECT, Opcode.INVOKE_VIRTUAL,
+        Opcode.MOVE_RESULT_OBJECT, Opcode.CONST_4, Opcode.NEW_INSTANCE, Opcode.INVOKE_DIRECT_RANGE, Opcode.INVOKE_VIRTUAL,
+        Opcode.INVOKE_VIRTUAL, Opcode.MOVE_RESULT_OBJECT, Opcode.INVOKE_STATIC, Opcode.MOVE_RESULT_OBJECT, Opcode.INVOKE_VIRTUAL,
+        Opcode.RETURN_VOID,
     )
-    claim.nativeMethod(listOf(STRING), "Z")
-    val pending = move.field(4, LINKED_MAP, base.type)
-    val inFlight = move.field(10, MAP, base.type)
-    val monitor = move.field(2, OBJECT, base.type)
-    val claimSelf = claim.localRegisterCount()
-    val claimKey = claim.parameterRegisterNumber(0)
-    if (setOf(move.reg(0), move.reg(2), move.reg(4), move.reg(6), claimSelf, claimKey).size != 6 ||
-        move.reg(10) in setOf(move.reg(2), move.reg(4), move.reg(6), claimSelf, claimKey) ||
-        move.reg(12) in setOf(move.reg(2), move.reg(10), move.reg(13), claimSelf, claimKey) ||
-        move.reg(13) in setOf(move.reg(2), move.reg(10), claimSelf, claimKey)) refuseQueue("claim aliases its live ownership registers")
-    move.registers(2, move.reg(2), claimSelf)
-    move.registers(3, move.reg(2))
-    move.registers(4, move.reg(4), claimSelf)
-    move.registers(5, move.reg(4), claimKey)
-    move.javaCall(5, "containsKey", listOf(OBJECT), "Z")
-    move.registers(7, move.reg(6))
-    move.branch(7, 10)
-    move.literal(0, 0)
-    move.registers(1, claimKey, move.reg(0))
-    requireClaimAssertions(move.call(1), move.call(14))
-    requireNonNullCheck(beforeBuild[1].call()!!, move.call(1))
-    move.registers(9, move.reg(0))
-    move.registers(10, move.reg(10), claimSelf)
-    move.registers(11, move.reg(4), claimKey)
-    move.javaCall(11, "remove", listOf(OBJECT), OBJECT)
-    move.registers(14, move.reg(12), move.reg(13))
-    move.registers(15, move.reg(10), claimKey, move.reg(12))
-    move.javaCall(15, "put", listOf(OBJECT, OBJECT), OBJECT)
-    move.literal(17, 1)
-    move.registers(18, move.reg(17))
-    move.monitor(3, listOf(8, 16, 20), 19, listOf(4, 5, 10, 11, 14, 15))
-    if ((move.reference(13) as? StringReference)?.string != CLAIM_TAG) refuseQueue("claim lacks its native store marker")
-    claim.requireParameterIntact(PATCH, 0, listOf(1, 5, 11, 15))
-    claim.requireThisIntact(PATCH, listOf(2, 4, 10))
-    base.requireOwnedMaps(pending, inFlight, monitor, account)
-    base.requireCount(code.call(2), pending, inFlight, monitor)
+    if (at != 7) refuseQueue("request builder moved within the loop")
+    val self = step.localRegisterCount()
+    val key = step.parameterRegisterNumber(0)
+    val item = step.parameterRegisterNumber(1)
+    val request = code.reg(8)
+    if (setOf(self, key, item, request).size != 4 || listOf(0, 2, 4, 6).any { code.reg(it) in setOf(self, key, item) }) {
+        refuseQueue("loop aliases its live ownership registers")
+    }
+    code.registers(0, code.reg(0), key)
+    code.registers(1, key)
+    code.registers(2, code.reg(2), self)
+    code.registers(3, self, key)
+    code.registers(5, code.reg(4))
+    code.branch(5, 20)
+    code.registers(6, code.reg(6), item)
+    code.registers(7, self, item)
+    code.registers(14, request, code.reg(12))
+    code.registers(15, self)
+    code.registers(19, code.reg(18), request)
+    step.requireThisIntact(PATCH, listOf(2, 3, 7, 15))
+    step.requireParameterIntact(PATCH, 0, listOf(0, 1, 3))
+    step.requireParameterIntact(PATCH, 1, listOf(6, 7))
+    if ((3..7).any { it in step.jumpTargets() }) refuseQueue("a branch skips the cancellation site")
+    if (self > 15 || key > 15 || item > 15) refuseQueue("operands exceed the cancellation instruction range")
 
-    base.requireSnapshot(code.call(3), pending, monitor)
-    base.requireLookup(code.call(15), pending, inFlight, monitor)
-    requireDiskCleanup(store, reader, run, move.call(1))
-    val scratch = run.freeLocalsAt(PATCH, 18, 1, targets = listOf(8)).single()
-    return StoryRetryQueue(base.type, run.name, 18, 8, item, scratch)
+    // A sibling store may override the step and hand some items back to it with invoke-super (456's
+    // saved posts store, 02qD.A0V on 386214574). That call runs with the sibling as its receiver, so
+    // the hook's store check sends it down the native path, and only the loop's call can hold a story.
+    val calls = listOf(base.type, store.type).flatMap { owner -> classesCalling(owner, step.name, parameters, "V") }
+        .distinctBy { it.type }
+        .flatMap { type ->
+            type.methods.flatMap { method ->
+                method.code().indices.filter { index ->
+                    method.code()[index].call()?.let {
+                        it.name == step.name && it.definingClass in setOf(base.type, store.type) &&
+                            it.parameterTypes.map(Any::toString) == parameters && it.returnType == "V"
+                    } == true
+                }.map { Triple(type, method, it) }
+            }
+        }
+    val callers = calls.filterNot { (type, method, index) ->
+        method.code()[index].opcode in setOf(Opcode.INVOKE_SUPER, Opcode.INVOKE_SUPER_RANGE) &&
+            method.code()[index].call()!!.definingClass == base.type &&
+            type.superclass == base.type && type.type != store.type
+    }.map { (_, method, index) -> method to index }
+    val (run, stepAt) = callers.singleOrNull() ?: refuseQueue("expected one call of the request step, found ${callers.size}")
+    if (run.definingClass != base.type || run.parameterTypes.isNotEmpty() || run.returnType != "V" ||
+        AccessFlags.STATIC.isSet(run.accessFlags) || !AccessFlags.DECLARED_SYNCHRONIZED.isSet(run.accessFlags)) {
+        refuseQueue("request step isn't called by its owner's synchronized loop")
+    }
+    if (run.code().getOrNull(2)?.opcode == Opcode.IGET_OBJECT) {
+        val own = loopCopyingItsKeys(run, stepAt)
+        return QueueLoop(run, own.count, null, own.lookup, code.call(3), code.call(15), step, 3, 20, item, code.call(1), own.lock to own.pending)
+    }
+    val loop = Shape(run,
+        Opcode.MONITOR_ENTER, Opcode.INVOKE_VIRTUAL, Opcode.INVOKE_VIRTUAL, Opcode.MOVE_RESULT_OBJECT, Opcode.INVOKE_VIRTUAL,
+        Opcode.MOVE_RESULT_OBJECT, Opcode.INVOKE_STATIC, Opcode.INVOKE_INTERFACE, Opcode.MOVE_RESULT, Opcode.IF_EQZ,
+        Opcode.INVOKE_INTERFACE, Opcode.MOVE_RESULT_OBJECT, Opcode.INVOKE_STATIC, Opcode.CHECK_CAST, Opcode.INVOKE_VIRTUAL,
+        Opcode.MOVE_RESULT_OBJECT, Opcode.IF_EQZ, Opcode.INVOKE_VIRTUAL, Opcode.GOTO, Opcode.MONITOR_EXIT,
+        Opcode.RETURN_VOID, Opcode.MOVE_EXCEPTION, Opcode.MONITOR_EXIT, Opcode.THROW,
+    )
+    if (stepAt != 17) refuseQueue("request step moved within the loop")
+    val owner = run.localRegisterCount()
+    val iterator = loop.reg(5)
+    val loopKey = loop.reg(11)
+    val loopItem = loop.reg(15)
+    if (setOf(owner, iterator, loopKey, loopItem).size != 4 || loop.reg(8) == iterator) refuseQueue("loop aliases its live ownership registers")
+    loop.registers(0, owner)
+    loop.registers(1, owner)
+    loop.registers(2, owner)
+    loop.registers(4, loop.reg(3))
+    loop.javaCall(4, "iterator", emptyList(), "Ljava/util/Iterator;")
+    loop.registers(6, iterator)
+    requireIteratorCheck(loop.call(6))
+    loop.registers(7, iterator)
+    loop.javaCall(7, "hasNext", emptyList(), "Z")
+    loop.registers(9, loop.reg(8))
+    loop.branch(9, 19)
+    loop.registers(10, iterator)
+    loop.javaCall(10, "next", emptyList(), OBJECT)
+    loop.registers(12, loopKey)
+    if (!loop.call(12).same(loop.call(6))) refuseQueue("key check isn't the iterator's native assertion")
+    loop.registers(13, loopKey)
+    if (loop.reference(13)?.toString() != STRING) refuseQueue("key isn't a String")
+    loop.registers(14, owner, loopKey)
+    loop.registers(16, loopItem)
+    loop.branch(16, 7)
+    loop.registers(17, owner, loopKey, loopItem)
+    loop.branch(18, 7)
+    loop.registers(19, owner)
+    loop.registers(22, owner)
+    loop.registers(23, loop.reg(21))
+    // The lock is the loop's receiver, which nothing writes, and the step runs inside its catch-all.
+    loop.monitor(0, listOf(19, 22), 21, listOf(17))
+    run.requireThisIntact(PATCH, listOf(0, 1, 2, 14, 17))
+    return QueueLoop(run, loop.call(1), loop.call(2), loop.call(14), code.call(3), code.call(15), step, 3, 20, item, code.call(1))
+}
+
+/** What 458's loop calls besides its step, and the lock and pending map it copies the keys under. */
+private class KeyCopyLoop(val count: MethodReference, val lookup: MethodReference, val lock: FieldReference, val pending: FieldReference)
+
+/**
+ * 458's loop (018M.A0O on 386421780) copies the pending keys under the owner's lock itself where
+ * the loop before it called the snapshot, asserts its iterator inline with the key check's own calls
+ * and marker, and guards the copy with a second catch-all that releases that lock, inside the
+ * outer one. The rest is the loop before it: count, then each key looked up and handed to the step.
+ */
+private fun BytecodePatchContext.loopCopyingItsKeys(run: Method, stepAt: Int): KeyCopyLoop {
+    val loop = Shape(run,
+        Opcode.MONITOR_ENTER, Opcode.INVOKE_VIRTUAL, Opcode.IGET_OBJECT, Opcode.MONITOR_ENTER, Opcode.IGET_OBJECT,
+        Opcode.INVOKE_VIRTUAL, Opcode.MOVE_RESULT_OBJECT, Opcode.NEW_INSTANCE, Opcode.INVOKE_DIRECT, Opcode.MONITOR_EXIT,
+        Opcode.INVOKE_VIRTUAL, Opcode.MOVE_RESULT_OBJECT, Opcode.IF_NEZ, Opcode.CONST_STRING, Opcode.INVOKE_STATIC,
+        Opcode.INVOKE_STATIC, Opcode.MOVE_RESULT_OBJECT, Opcode.GOTO, Opcode.INVOKE_INTERFACE, Opcode.MOVE_RESULT,
+        Opcode.IF_EQZ, Opcode.INVOKE_INTERFACE, Opcode.MOVE_RESULT_OBJECT, Opcode.INVOKE_STATIC, Opcode.CHECK_CAST,
+        Opcode.INVOKE_VIRTUAL, Opcode.MOVE_RESULT_OBJECT, Opcode.IF_EQZ, Opcode.INVOKE_VIRTUAL, Opcode.GOTO,
+        Opcode.MONITOR_EXIT, Opcode.RETURN_VOID, Opcode.MOVE_EXCEPTION, Opcode.MONITOR_EXIT, Opcode.THROW,
+        Opcode.MOVE_EXCEPTION, Opcode.MONITOR_EXIT, Opcode.THROW,
+    )
+    if (stepAt != 28) refuseQueue("request step moved within the loop")
+    val owner = run.localRegisterCount()
+    val lock = loop.reg(2)
+    val map = loop.reg(4)
+    val keys = loop.reg(6)
+    val copy = loop.reg(7)
+    val iterator = loop.reg(11)
+    val loopKey = loop.reg(22)
+    val loopItem = loop.reg(26)
+    if (setOf(owner, iterator, loopKey, loopItem).size != 4 || loop.reg(19) == iterator) refuseQueue("loop aliases its live ownership registers")
+    if (lock == owner || lock in setOf(map, keys, copy) || keys == copy) refuseQueue("snapshot aliases its lock or the collection it copies")
+    val lockField = loop.field(2, OBJECT, run.definingClass)
+    val pendingField = loop.field(4, LINKED_MAP, run.definingClass)
+    loop.registers(0, owner)
+    loop.registers(1, owner)
+    loop.registers(2, lock, owner)
+    loop.registers(3, lock)
+    loop.registers(4, map, owner)
+    loop.registers(5, map)
+    loop.javaCall(5, "keySet", emptyList(), "Ljava/util/Set;")
+    loop.registers(6, keys)
+    loop.registers(7, copy)
+    if (loop.reference(7)?.toString() != ARRAY_LIST || loop.call(8).toString() != "$ARRAY_LIST-><init>(Ljava/util/Collection;)V") {
+        refuseQueue("iteration isn't over an owned key snapshot")
+    }
+    loop.registers(8, copy, keys)
+    loop.registers(9, lock)
+    loop.registers(10, copy)
+    loop.javaCall(10, "iterator", emptyList(), "Ljava/util/Iterator;")
+    loop.registers(11, iterator)
+    // The iterator's assertion, inlined: the key check's own calls and marker, then a throw.
+    loop.registers(12, iterator)
+    loop.branch(12, 18)
+    val keyCheck = loop.call(23)
+    requireIteratorCheck(keyCheck)
+    val assertion = (classDefByOrNull(keyCheck.definingClass) ?: refuseQueue("has no native non-null assertion")).method(keyCheck).code()
+    if ((loop.reference(13) as? StringReference)?.string != "INVOKE_RETURN" ||
+        assertion[2].call()?.let { loop.call(14).same(it) } != true || assertion[3].call()?.let { loop.call(15).same(it) } != true) {
+        refuseQueue("iterator check isn't the key's native assertion")
+    }
+    loop.registers(14, iterator, loop.reg(13))
+    loop.registers(16, loop.reg(32))
+    loop.branch(17, 34)
+    loop.registers(18, iterator)
+    loop.javaCall(18, "hasNext", emptyList(), "Z")
+    loop.registers(20, loop.reg(19))
+    loop.branch(20, 30)
+    loop.registers(21, iterator)
+    loop.javaCall(21, "next", emptyList(), OBJECT)
+    loop.registers(22, loopKey)
+    loop.registers(23, loopKey)
+    loop.registers(24, loopKey)
+    if (loop.reference(24)?.toString() != STRING) refuseQueue("key isn't a String")
+    loop.registers(25, owner, loopKey)
+    loop.registers(26, loopItem)
+    loop.registers(27, loopItem)
+    loop.branch(27, 18)
+    loop.registers(28, owner, loopKey, loopItem)
+    loop.branch(29, 18)
+    loop.registers(30, owner)
+    loop.registers(33, lock)
+    loop.registers(34, loop.reg(32))
+    loop.registers(36, owner)
+    loop.registers(37, loop.reg(35))
+
+    // Neither lock's register changes while it's held, and each catch-all releases its own lock:
+    // the copy's releases the inner one, and the outer one covers the loop and that release.
+    val code = run.code()
+    fun writes(at: Int, register: Int) = code[at].opcode.setsRegister() && (code[at] as? OneRegisterInstruction)?.registerA.let {
+        it == register || code[at].opcode.setsWideRegister() && it == register - 1
+    }
+    if (code.indices.any { writes(it, owner) } || (4..8).any { writes(it, lock) }) refuseQueue("${run.name} overwrites its monitor")
+    val addresses = code.runningFold(0) { address, instruction -> address + instruction.codeUnits }
+    val blocks = run.implementation!!.tryBlocks
+    if (blocks.isEmpty() || blocks.any { block ->
+            block.exceptionHandlers.size != 1 || block.exceptionHandlers.single().exceptionType != null ||
+                block.exceptionHandlers.single().handlerCodeAddress !in setOf(addresses[32], addresses[35])
+        }) refuseQueue("${run.name} lacks its native catch-all lock cleanup")
+    fun covered(index: Int, handler: Int) = blocks.any { block ->
+        addresses[index] >= block.startCodeAddress && addresses[index] < block.startCodeAddress + block.codeUnitCount &&
+            block.exceptionHandlers.single().handlerCodeAddress == addresses[handler]
+    }
+    if (blocks.any { block ->
+            block.exceptionHandlers.single().handlerCodeAddress == addresses[32] &&
+                (block.startCodeAddress < addresses[4] || block.startCodeAddress + block.codeUnitCount > addresses[10])
+        } || listOf(4, 5, 8).any { !covered(it, 32) } || listOf(1, 2, 9, 10, 14, 18, 21, 23, 25, 28, 33, 34).any { !covered(it, 35) }) {
+        refuseQueue("${run.name} lacks its native catch-all lock cleanup")
+    }
+    run.requireThisIntact(PATCH, listOf(0, 1, 2, 4, 25, 28))
+    return KeyCopyLoop(loop.call(1), loop.call(25), lockField, pendingField)
 }
 
 /** Selection happens before the native builder, so a stock null request is never a cancellation signal. */
 internal fun BytecodePatchContext.hookStoryRetryQueue(found: StorySeenTargets) {
     val queue = found.queue ?: return
-    val run = mutableClassDefBy(queue.owner).methods.single { it.name == queue.run && it.parameterTypes.isEmpty() && it.returnType == "V" }
+    val run = mutableClassDefBy(queue.owner).methods.single {
+        it.name == queue.run && it.parameterTypes.map(Any::toString) == queue.parameters && it.returnType == "V"
+    }
     val native = run.implementation!!.instructions[queue.beforeClaim]
     val next = run.implementation!!.instructions[queue.loop]
     run.addInstructionsWithLabels(queue.beforeClaim, """
@@ -485,7 +778,9 @@ private fun ClassDef.requireLookup(reference: MethodReference, pending: FieldRef
  * through the store's storage field with that key, runs the queue, then asks the helper again and
  * removes what it read. The receiver reaches both calls from its one field read.
  */
-private fun BytecodePatchContext.requireDiskCleanup(store: ClassDef, reader: Method, run: Method, parameterCheck: MethodReference) {
+private fun BytecodePatchContext.requireDiskCleanup(
+    store: ClassDef, reader: Method, run: Method, parameterCheck: MethodReference, accountGetter: MethodReference,
+) {
     val code = reader.code()
     val at = code.indices.singleOrNull { code[it].call()?.same(run) == true } ?: refuseQueue("disk reader doesn't run the queue once")
     val self = reader.localRegisterCount()
@@ -499,7 +794,7 @@ private fun BytecodePatchContext.requireDiskCleanup(store: ClassDef, reader: Met
     if (!cleanup.same(remove)) refuseQueue("disk reader no longer reaches its native cleanup after the loop")
     requireDiskRemoval(storage, remove, parameterCheck)
     val key = code.getOrNull(at + 1)?.call() ?: refuseQueue("disk cleanup has no native account key builder")
-    requireDiskKey(store, key, run.code()[29].call()!!)
+    requireDiskKey(store, key, accountGetter)
     val read = storage.methods.singleOrNull { method ->
         !AccessFlags.STATIC.isSet(method.accessFlags) && method.parameterTypes.map(Any::toString) == listOf(STRING, "Z") && method.returnType == OBJECT
     } ?: refuseQueue("disk cleanup has no unique native read")
@@ -687,8 +982,13 @@ private fun BytecodePatchContext.requireDiskRemoval(storage: ClassDef, method: M
     val keyField = init.field(5, STRING, task.type)
     init.registers(0, constructor.parameterRegisterNumber(0), constructor.localRegisterCount())
     init.registers(5, constructor.parameterRegisterNumber(1), constructor.localRegisterCount())
-    init.registers(4, constructor.localRegisterCount(), init.reg(1), init.reg(2), init.reg(3), init.reg(3))
-    if (init.call(4).toString() != "${task.superclass}-><init>(IIZZ)V") refuseQueue("disk cleanup changes its native task identity")
+    // 457's task base takes one flag where 456's took two, each false.
+    val flags = when (init.call(4).toString()) {
+        "${task.superclass}-><init>(IIZZ)V" -> 2
+        "${task.superclass}-><init>(IIZ)V" -> 1
+        else -> refuseQueue("disk cleanup changes its native task identity")
+    }
+    init.registers(4, constructor.localRegisterCount(), init.reg(1), init.reg(2), *IntArray(flags) { init.reg(3) })
     constructor.requireThisIntact(PATCH, listOf(0, 4, 5))
     constructor.requireParameterIntact(PATCH, 0, listOf(0))
     constructor.requireParameterIntact(PATCH, 1, listOf(5))
@@ -828,7 +1128,7 @@ private fun Method.code(): List<Instruction> = executableBody()?.instructions?.t
 
 /** This method's body, refusing one a native or abstract method carries, which never runs. */
 private fun Method.executableBody(): MethodImplementation? {
-    val body = implementation ?: return null
+    val body = readOnly().implementation ?: return null
     if (AccessFlags.NATIVE.isSet(accessFlags) || AccessFlags.ABSTRACT.isSet(accessFlags)) refuseQueue("$name has no executable DEX body")
     return body
 }

@@ -5,6 +5,8 @@
  *
  * Modified for Hushfacebook (Facebook), 2026.
  * Modified for HushGram (Instagram), 2026.
+ * The ranking of a manifest's pictures, the walk down them when a join fails and the AV1 join retry
+ * are Hiiva's, from PR #1058: https://github.com/SysAdminDoc/HushGram/pull/1058
  */
 package app.hushgram.extension.instagram.download;
 
@@ -13,13 +15,16 @@ import android.content.Context;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.Collections;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Locale;
+import java.util.Set;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.BooleanSupplier;
 import java.util.function.Consumer;
 import java.util.function.Predicate;
 
+import app.hushgram.extension.instagram.misc.BackgroundWork;
 import app.hushgram.extension.instagram.settings.FamilyNames;
 import app.hushgram.extension.instagram.settings.Settings;
 import app.hushgram.extension.shared.L10n;
@@ -69,24 +74,60 @@ public final class MediaSave {
         Logger.diagnosticError(DiagnosticCategory.DOWNLOADS, SOURCE, message, cause);
     }
 
-    /** A guard against a rapid tap, not a work queue. */
-    private static final int MAX_IN_FLIGHT = 3;
+    /** How many saves run at once. A tap past them waits its turn, in the order they were asked for (#792). */
+    static final int MAX_IN_FLIGHT = 3;
 
+    /**
+     * How many saves wait for a turn. A tap past this many says the line is full. It was twenty,
+     * and a hundred is more than a person taps in a row before the first ones end (#792). The
+     * fetch still starts with the address it was given on the tap. A wait is minutes
+     * at most, far inside the hours an address lives, and one that expired anyway fails like any
+     * other save (Link expired) and hands the turn on. A waiting save is a worker made but not
+     * started, a line in Downloads and a marker on {@link SaveLeftovers}'s list, and only the first
+     * {@link #MAX_WAITING_SHOWN} post a notification.
+     */
+    static final int MAX_QUEUED = 100;
+
+    /**
+     * How many waiting saves post a notification of their own: the whole line before it grew to
+     * {@link #MAX_QUEUED}. Android keeps at most 50 notifications for an app, Instagram's own
+     * included, and drops the rest, so a hundred waiting saves would have taken the room of
+     * Instagram's messages. A save further back is listed in Downloads in HushGram settings, with
+     * its Cancel, and its notification comes when its turn does.
+     */
+    static final int MAX_WAITING_SHOWN = 20;
+
+    /** Saves running now. Changed only while holding {@link #QUEUED}. */
     private static final AtomicInteger IN_FLIGHT = new AtomicInteger();
 
-    /** Saves still running, and Download all requests waiting their turn. A test waits on this for the ones it started. */
+    /** The workers of saves waiting for a turn, made but not started, oldest first. */
+    private static final ArrayDeque<Thread> QUEUED = new ArrayDeque<>();
+
+    /** Saves still running or waiting, and Download all requests waiting their turn. A test waits on this for the ones it started. */
     static int savesInFlight() {
         synchronized (WAITING) {
-            return IN_FLIGHT.get() + WAITING.size() + handingOver;
+            synchronized (QUEUED) {
+                return IN_FLIGHT.get() + QUEUED.size() + WAITING.size() + handingOver;
+            }
+        }
+    }
+
+    /** Saves waiting for a turn. */
+    static int savesQueued() {
+        synchronized (QUEUED) {
+            return QUEUED.size();
         }
     }
 
     /**
      * Download all requests waiting for the one saving now, in the order they were asked for
      * (#115). Each post's pages are all saved before the next post's first, instead of two posts
-     * running side by side and mixing in the gallery. At most this many wait.
+     * running side by side and mixing in the gallery. At most this many wait: ten filled for a
+     * person saving many posts in a row (#792), and sixty is more than one taps before the first
+     * ones end. A waiting request is its pages' addresses and a marker on {@link SaveLeftovers}'s list,
+     * with no worker and no notification until its turn.
      */
-    static final int MAX_WAITING = 10;
+    static final int MAX_WAITING = 60;
 
     private static final ArrayDeque<BooleanSupplier> WAITING = new ArrayDeque<>();
 
@@ -220,20 +261,27 @@ public final class MediaSave {
                         Feedback.show(application, L10n.f(application, "Not saved: %1$d posts are already waiting", MAX_WAITING), true);
                         return true;
                     }
+                    // Listed while it waits, so the next start says so if Android ends Instagram first.
+                    SaveLeftovers.Waiting line = SaveLeftovers.waiting(application);
                     WAITING.add(() -> {
                         // Whoever asked has moved on, so a waiting save that can't start says so itself.
-                        boolean started = startBatch(application, snapshot, owner, completion);
+                        boolean started = false;
+                        try {
+                            started = startBatch(application, snapshot, owner, completion, line);
+                        } finally {
+                            if (!started) line.leave();
+                        }
                         if (!started) Feedback.show(application, L10n.t(application, "Download failed"), true);
                         return started;
                     });
                     final int ahead = WAITING.size();
                     info(() -> "carousel queued, " + ahead + " waiting");
-                    Feedback.show(application, L10n.t(application, "Queued. It starts once the post before it is saved."), true);
+                    Feedback.note(application, L10n.t(application, "Queued. It starts once the post before it is saved."), true);
                     return true;
                 }
                 batchTurn = true;
             }
-            if (startBatch(application, snapshot, owner, completion)) return true;
+            if (startBatch(application, snapshot, owner, completion, null)) return true;
             nextBatch();
             return false;
         } catch (Throwable failure) {
@@ -276,9 +324,10 @@ public final class MediaSave {
      * Starts saving [snapshot] now and answers whether it started. [owner] is the account part of
      * the history's keys ({@link DownloadHistory#owner}) read when it was asked for, or null when
      * Skip what's already saved was off then: pages saved before are passed over only with it.
+     * [line] is its place on the list while it waited, or null for one that never waited.
      */
     private static boolean startBatch(Context application, List<Item> snapshot, String owner,
-            Consumer<BatchResult> completion) {
+            Consumer<BatchResult> completion, SaveLeftovers.Waiting line) {
         try {
             DownloadQuality quality = quality();
             boolean compatible = compatibleSaves();
@@ -287,7 +336,7 @@ public final class MediaSave {
             List<String> passedOver = new ArrayList<>();
             // The pages the check let through, each held until the carousel ends.
             List<String> held = new ArrayList<>();
-            boolean started = launch(application, false, snapshot.size(), save -> {
+            boolean started = launch(application, false, snapshot.size(), poster(snapshot), line, save -> {
                 int saved = 0, failed = 0, skipped = 0, lower = 0, lowStorage = 0, already = 0;
                 boolean cancelled = false;
                 for (int index = 0; index < snapshot.size(); index++) {
@@ -326,7 +375,7 @@ public final class MediaSave {
                                 : page.manifest == null
                                 ? singleJob(application, page.renditions, page.video, !page.video, quality)
                                 : (into, progress) -> saveDash(application, "the carousel page", page.manifest,
-                                        page.renditions, into, progress, quality, compatible, convert);
+                                        page.renditions, page.details, into, progress, quality, compatible, convert);
                         result = job == null ? Downloader.Result.fail(Downloader.Status.BUILD_ERROR, "nothing to save")
                                 : job.run(writer, save);
                     } catch (Throwable failure) {
@@ -341,7 +390,9 @@ public final class MediaSave {
                         if (result.lower) lower++;
                         if (result.lower && result.lowStorage) lowStorage++;
                         DownloadHistory.record(application, key, writer, page.details);
+                        PhotoScrub.scrub(application, writer);
                         PostMetadata.tag(application, writer, page.details);
+                        PostDate.apply(application, writer, page.details);
                     } else if (result.status == Downloader.Status.CANCELLED) {
                         skipped += snapshot.size() - index;
                         cancelled = true;
@@ -375,6 +426,14 @@ public final class MediaSave {
             failure(() -> "the carousel save could not start", failure);
             return false;
         }
+    }
+
+    /** The account that posted the first page that names one, for the messages, or null. */
+    static String poster(List<Item> pages) {
+        for (Item page : pages) {
+            if (page != null && page.details != null && page.details.owner != null) return page.details.owner;
+        }
+        return null;
     }
 
     /**
@@ -964,7 +1023,7 @@ public final class MediaSave {
      * some players can't play it.
      */
     private static String soundNote(DashManifest.Track audio) {
-        return audio != null && audio.codecs.trim().equals("mp4a.40.42")
+        return audio != null && DashManifest.isXheAac(audio.codecs.trim())
             ? ", the sound is xHE-AAC because the manifest offers no AAC-LC or HE-AAC, and some players can't play xHE-AAC"
             : "";
     }
@@ -1145,17 +1204,19 @@ public final class MediaSave {
         DownloadQuality quality = quality();
         boolean compatible = compatibleSaves();
         boolean convert = convertSaves();
-        return start(safe, true, details, (writer, progress) -> saveDash(safe, label, manifest, candidates, writer,
-                progress, quality, compatible, convert)) != null;
+        return start(safe, true, details, (writer, progress) -> saveDash(safe, label, manifest, candidates, details,
+                writer, progress, quality, compatible, convert)) != null;
     }
 
     /**
      * {@link #beginDash}'s save, on the worker: the manifest's tracks or the single file. The
      * quality, compatibility and conversion choices were read on the tap and are passed to every
      * helper, so a later setting change can't judge the fallback against a different quality.
+     * With Ask for VP9 instead of AV1 on, a manifest whose best picture is AV1 gets the website's
+     * VP9 of the post [details] names (#546, {@link WebManifest}).
      */
     private static Downloader.Result saveDash(Context application, String label, String manifest,
-            List<Rendition> renditions, MediaStoreWriter writer, Downloader.Progress progress,
+            List<Rendition> renditions, PostDetails details, MediaStoreWriter writer, Downloader.Progress progress,
             DownloadQuality quality, boolean compatible, boolean convert) {
         if (!DashManifest.withinLimits(manifest)) {
             info(() -> "the manifest of " + label + " is over the limits a save reads (" + manifest.length()
@@ -1163,10 +1224,11 @@ public final class MediaSave {
             return saveSingleVideo(application, renditions, Collections.emptyList(), Dash.SINGLE_FILE,
                 "the manifest is over the limits a save reads", null, quality, writer, progress);
         }
-        List<DashManifest.Track> tracks = new ArrayList<>();
+        List<DashManifest.Track> parsed = new ArrayList<>();
         for (DashManifest.Track track : DashManifest.parse(manifest)) {
-            if (MediaUrlPolicy.shapeRefusal(track.url) == null) tracks.add(track);
+            if (MediaUrlPolicy.shapeRefusal(track.url) == null) parsed.add(track);
         }
+        List<DashManifest.Track> tracks = Vp9Video.asked() ? WebManifest.withVp9(label, parsed, details) : parsed;
         renditions = metaOnly(renditions);
         boolean skipAv1 = skipsAv1();
         boolean skipHdr = skipsHdr();
@@ -1193,7 +1255,8 @@ public final class MediaSave {
         DashManifest.Pick usual = choice.usual;
         // When the switch off's pick beats the single file and the kept pick doesn't, the switch is
         // why the single file is saved.
-        Dash leftToFile = compatible && usual != null && beatsFile(usual.video, fallback, choice.fallbackQuality, quality)
+        Dash leftToFile = compatible && usual != null
+            && dashTracksBeforeFile(DashManifest.rankedVideos(picks, allowAv1, quality, false), fallback, quality) > 0
             ? Dash.SINGLE_FILE_FOR_OTHER_APPS : Dash.SINGLE_FILE;
         if (convert && !choice.converts) noConversion(label, tracks, allowAv1, skipHdr);
 
@@ -1241,8 +1304,12 @@ public final class MediaSave {
             + av1Note(skipAv1, picks, picture(video, quality), quality)
             + hdrNote(skipHdr, tracks, picture(video, quality), quality));
 
-        Downloader.Result result = dashJob(application, video, audio, fallback, quality, choice.converts, instead,
-            choice.soundFromFile).run(writer, progress);
+        // The file's sound under the manifest's picture (#242) is one join with the single file
+        // behind it, as it always was. Every other ordinary save goes down the ranked tracks.
+        Downloader.Result result = compatible || choice.soundFromFile
+            ? dashJob(application, video, audio, fallback, quality, choice.converts, instead,
+                choice.soundFromFile).run(writer, progress)
+            : saveOriginalDash(application, picks, choice, quality, allowAv1, writer, progress);
         boolean lower = better != null && noticeablyLower(picture(video, quality), better.shortSide());
         return result.ok() && lower ? result.lower() : result;
     }
@@ -1335,7 +1402,7 @@ public final class MediaSave {
          * The choice between [tracks], the manifest's usable tracks, and [renditions], the single
          * files on Meta's servers. With saves other apps can open on and no pair they can, the
          * single file is saved, or with none, the tracks the switch off would take. The manifest's
-         * own pick has to beat the single file, unless it's the pair other apps can open.
+         * ranked pictures compete with the single file, unless it's the pair other apps can open.
          */
         static DashChoice of(List<DashManifest.Track> tracks, List<Rendition> renditions, DownloadQuality quality,
                 boolean compatible, boolean allowAv1) {
@@ -1365,7 +1432,10 @@ public final class MediaSave {
             }
             DashManifest.Pick pick = kept != null || fallback != null ? kept : usual;
             boolean keptCompatible = kept != null && compatible;
-            DashManifest.Pick taken = pick != null && (keptCompatible || beatsFile(pick.video, fallback, fallbackQuality, quality))
+            DashManifest.Pick taken = pick != null && (keptCompatible
+                    || (compatible ? beatsFile(pick.video, fallback, fallbackQuality, quality)
+                        : dashTracksBeforeFile(DashManifest.rankedVideos(tracks, allowAv1, quality, false),
+                            fallback, quality) > 0))
                 ? pick : null;
             // The picture to keep beats the single file, but the manifest's only sound is xHE-AAC,
             // which apps that take AAC play silent, and a single file is offered. Keep the picture as
@@ -1432,7 +1502,7 @@ public final class MediaSave {
     }
 
     /**
-     * Whether [video] suits [quality] better than the single file [fallback] of quality
+     * Whether a compatibility conversion suits [quality] better than the single file [fallback] of quality
      * [fallbackQuality]: at the best quality a larger picture, below it a nearer fit. On a tie the
      * single file wins, one fetch and no join, unless the picture runs smoother than
      * [FILE_FRAME_RATE]: a single file doesn't say its frame rate, and a 60 fps story or reel's
@@ -1451,6 +1521,168 @@ public final class MediaSave {
 
     /** The frame rate a single file is taken to run at, which it never states (#546). */
     static final int FILE_FRAME_RATE = 30;
+
+    /**
+     * Compare an original DASH picture with a progressive file. The latter often states only
+     * dimensions, so an equally sized, fully ranked DASH track must not lose merely because it
+     * needs joining. Keep a known higher bitrate or quality label, and prefer signalled HDR or
+     * higher frame rate. Missing progressive metadata is not evidence that it is better.
+     */
+    static boolean beatsOriginalFile(DashManifest.Track video, Rendition fallback, DownloadQuality quality) {
+        if (fallback == null) return true;
+        int fileQuality = RenditionPicker.qualityOf(fallback);
+        int order = quality.compare(picture(video, quality), fileQuality);
+        if (order != 0) return order < 0;
+        if (quality == DownloadQuality.SMALLEST) {
+            return video.bandwidth > 0 && fallback.bitrate > 0 && video.bandwidth < fallback.bitrate;
+        }
+        if (video.hdr || video.frameRate > FILE_FRAME_RATE) return true;
+        if (quality == DownloadQuality.BEST && video.quality() < fileQuality) return false;
+        if (video.bandwidth > 0 && fallback.bitrate > 0) return video.bandwidth >= fallback.bitrate;
+        return true;
+    }
+
+    /**
+     * The position of the progressive file in the ranked DASH list. Codec preferences can put
+     * a lower-bitrate picture ahead of a higher-bitrate one that beats the progressive file.
+     * Put the file after the last DASH picture that beats it, preserving the DASH ranking.
+     * Use the same rule for the initial choice and retries.
+     */
+    private static int dashTracksBeforeFile(List<DashManifest.Track> ranked, Rendition fallback,
+            DownloadQuality quality) {
+        if (fallback == null) return ranked.size();
+        for (int i = ranked.size() - 1; i >= 0; i--) {
+            if (beatsOriginalFile(ranked.get(i), fallback, quality)) return i + 1;
+        }
+        return 0;
+    }
+
+    /**
+     * Try the selected original picture and sound, then the next eligible candidates in quality
+     * order. A progressive file is tried when it outranks the remaining DASH pictures, rather
+     * than immediately after the first failed join. Bound retries as well as the manifest size:
+     * every unsuccessful join may have fetched two whole files.
+     */
+    private static final int MAX_DASH_ATTEMPTS = 4;
+
+    static Downloader.Result saveOriginalDash(Context application, List<DashManifest.Track> tracks,
+            DashChoice choice, DownloadQuality quality, boolean allowAv1,
+            MediaStoreWriter writer, Downloader.Progress progress) {
+        List<DashManifest.Track> videos = DashManifest.rankedVideos(tracks, allowAv1, quality, false);
+        List<DashManifest.Track> sounds = DashManifest.rankedAudio(tracks, false);
+        Set<String> failedSounds = new HashSet<>();
+        DashManifest.Track best = choice.taken.video;
+        DashManifest.Track bestSound = choice.taken.audio;
+        Rendition fallback = choice.fallback;
+        Downloader.Result last = null;
+        boolean lowStorage = false;
+        boolean triedFile = false;
+        int attempts = 0;
+        int beforeFile = dashTracksBeforeFile(videos, fallback, quality);
+        for (int i = 0; i < videos.size(); i++) {
+            DashManifest.Track video = videos.get(i);
+            if (progress.cancelled()) return Downloader.Result.fail(Downloader.Status.CANCELLED, "cancelled before retry");
+            if (attempts >= MAX_DASH_ATTEMPTS) break;
+            if (fallback != null && !triedFile && i >= beforeFile) {
+                triedFile = true;
+                Downloader.Result single = originalFallback(application, choice, quality, writer, progress, last);
+                if (single.ok()) return single.lower && lowStorage ? single.lowerForStorage() : single;
+                if (!tryAnother(single)) return single;
+                lowStorage |= single.noRoom;
+                last = single;
+            }
+            if (last != null) {
+                info(() -> "retrying the original DASH save with " + video);
+            }
+            Set<String> triedSounds = new HashSet<>();
+            DashManifest.Track sound = nextSound(sounds, failedSounds, triedSounds, null);
+            String soundFrom = null;
+            if (sound == null && bestSound != null) {
+                // Never turn a video with sound into a silent save because its audio URLs failed.
+                if (fallback == null || failedSounds.contains(fallback.url)) break;
+                soundFrom = fallback.url;
+            }
+            boolean triedOtherCodec = false;
+            while (attempts < MAX_DASH_ATTEMPTS) {
+                if (progress.cancelled()) return Downloader.Result.fail(Downloader.Status.CANCELLED, "cancelled before retry");
+                String soundUrl = sound != null ? sound.url : soundFrom;
+                if (soundUrl != null) triedSounds.add(soundUrl);
+                attempts++;
+                Downloader.Result result = DashSave.save(application, video, sound, soundFrom,
+                        false, false, writer, policyFor(application), cap(), progress);
+                if (result.ok()) {
+                    boolean sameSound = bestSound == null || (sound != null
+                            && bestSound.bandwidth == sound.bandwidth && bestSound.codecs.equals(sound.codecs));
+                    return !DashManifest.sameVideoQuality(best, video, quality) || !sameSound
+                            ? lowerSave(result, lowStorage) : result;
+                }
+                if (!tryAnother(result)) return result;
+                lowStorage |= result.noRoom;
+                last = result;
+
+                // A failed audio URL is no reason to give up the best picture. Capacity failures
+                // may still fit beside a smaller picture, so only exclude the URL for other failures.
+                if (result.soundFetchFailed && soundUrl != null) {
+                    if (!result.noRoom && result.status != Downloader.Status.TOO_LARGE) {
+                        failedSounds.add(soundUrl);
+                    }
+                    sound = nextSound(sounds, failedSounds, triedSounds, null);
+                } else if (result.status == Downloader.Status.BUILD_ERROR && sound != null && !triedOtherCodec) {
+                    // A join failure may be a codec problem, rather than a bad address.
+                    triedOtherCodec = true;
+                    sound = nextSound(sounds, failedSounds, triedSounds, sound.codecs);
+                } else {
+                    break;
+                }
+                soundFrom = null;
+                if (sound == null) {
+                    if (fallback == null || failedSounds.contains(fallback.url) || triedSounds.contains(fallback.url)) {
+                        break;
+                    }
+                    soundFrom = fallback.url;
+                }
+                DashManifest.Track nextSound = sound;
+                info(() -> "retrying the original picture with "
+                        + (nextSound == null ? "the progressive file's sound" : nextSound));
+            }
+        }
+        if (fallback != null && !triedFile && !progress.cancelled()) {
+            Downloader.Result single = originalFallback(application, choice, quality, writer, progress, last);
+            return single.ok() && single.lower && lowStorage ? single.lowerForStorage() : single;
+        }
+        return progress.cancelled() ? Downloader.Result.fail(Downloader.Status.CANCELLED, "cancelled before retry")
+                : last != null ? last : Downloader.Result.fail(Downloader.Status.BUILD_ERROR, "nothing to save");
+    }
+
+    /** The next ranked audio URL not already failed or tried with this picture. */
+    private static DashManifest.Track nextSound(List<DashManifest.Track> sounds, Set<String> failed,
+            Set<String> tried, String skipCodec) {
+        for (DashManifest.Track sound : sounds) {
+            if (!failed.contains(sound.url) && !tried.contains(sound.url) && !sound.codecs.equals(skipCodec)) {
+                return sound;
+            }
+        }
+        return null;
+    }
+
+    private static boolean tryAnother(Downloader.Result result) {
+        return result.status != Downloader.Status.CANCELLED
+                && (result.status != Downloader.Status.WRITE_ERROR || result.noRoom || result.cutOff);
+    }
+
+    private static Downloader.Result originalFallback(Context application, DashChoice choice,
+            DownloadQuality quality, MediaStoreWriter writer, Downloader.Progress progress, Downloader.Result failure) {
+        Rendition fallback = choice.fallback;
+        DashManifest.Track best = choice.taken.video;
+        failure(() -> "the DASH save ended with " + failure + ", saving " + describe(fallback)
+                + belowNote(better(Collections.singletonList(best), RenditionPicker.qualityOf(fallback), quality)), null);
+        return saveFile(application, fallback.url, Downloader.Kind.VIDEO, "the DASH save ended with " + failure,
+                Collections.singletonList(best), best, quality, writer, progress);
+    }
+
+    private static Downloader.Result lowerSave(Downloader.Result result, boolean lowStorage) {
+        return lowStorage ? result.lowerForStorage() : result.lower();
+    }
 
     /**
      * The DASH save of [video] and [audio], then the single file [fallback] when that fails. Not
@@ -1587,7 +1819,7 @@ public final class MediaSave {
         // Read on the tap, for the account in front now. Null with Skip what's already saved off,
         // or for a save that doesn't know the media's id: it's saved as it always was.
         final String key = DownloadHistory.key(DownloadHistory.ownerIfOn(), known, kind);
-        return launch(application, video, audio, 0, key != null, save -> {
+        return launch(application, video, audio, 0, key != null, known.owner, null, save -> {
             if (key != null && DownloadHistory.saved(application, key)) {
                 info(() -> "save skipped: already saved");
                 DownloadHistory.offerAgain(Collections.singletonList(key));
@@ -1596,7 +1828,7 @@ public final class MediaSave {
                 return;
             }
             try {
-                if (key != null) announce(application, save);
+                if (key != null) announce(application, save, known.owner);
                 observeDetails(known);
                 MediaStoreWriter writer = audio ? MediaStoreWriter.forAudio(application, known)
                     : new MediaStoreWriter(application, video, known);
@@ -1606,8 +1838,13 @@ public final class MediaSave {
                 else failure(() -> "save finished: " + result, null);
                 if (result.ok()) {
                     DownloadHistory.record(application, key, writer, known);
-                    // A photo or a video, after the file is published: tag it with where it came from.
-                    if (!audio) PostMetadata.tag(application, writer, known);
+                    // A photo or a video, after the file is published: take the hidden data out of
+                    // a photo, tag it with where it came from, then date it by its post.
+                    if (!audio) {
+                        PhotoScrub.scrub(application, writer);
+                        PostMetadata.tag(application, writer, known);
+                        PostDate.apply(application, writer, known);
+                    }
                     if (published != null) published(published, writer.publishedItem());
                 }
                 Feedback.show(application, message(application, result.status, writer.savedLocation(), result.lower,
@@ -1632,91 +1869,171 @@ public final class MediaSave {
     private interface Work { void run(SaveControl.Save save); }
 
     /** Atomically admits one logical save and retires it for every normal result. */
-    private static Thread launch(Context application, boolean video, int pages, Work work,
-            Consumer<SaveControl.Save> finishing, Runnable finished) {
-        return launch(application, video, false, pages, false, work, finishing, finished);
+    private static Thread launch(Context application, boolean video, int pages, String poster,
+            SaveLeftovers.Waiting line, Work work, Consumer<SaveControl.Save> finishing, Runnable finished) {
+        return launch(application, video, false, pages, false, poster, line, work, finishing, finished);
     }
 
     /**
-     * The start's toast. With no notification to cancel it from, the list of saves in the settings
-     * is the only way to stop it, so the start says where that is, for long enough to read.
+     * The start's toast, naming the account the media is from when that's known (#792). With no
+     * notification to cancel it from, the list of saves in the settings is the only way to stop
+     * it, so the start says where that is in a second toast, for long enough to read.
      */
-    private static void announce(Context application, SaveControl.Save save) {
+    private static void announce(Context application, SaveControl.Save save, String poster) {
         save.reveal();
-        if (save.manager != null) {
-            Feedback.show(application, L10n.t(application, "Saving..."), false);
-        } else {
-            Feedback.show(application,
-                L10n.t(application, "Saving... You can cancel from Downloads in HushGram settings."), true);
+        if (poster == null) {
+            Feedback.note(application, save.manager != null ? L10n.t(application, "Saving...")
+                    : L10n.t(application, "Saving... You can cancel from Downloads in HushGram settings."),
+                    save.manager == null);
+            return;
         }
+        String saving = L10n.f(application, "Saving from @%1$s...", L10n.isolate(poster));
+        Feedback.note(application, save.manager != null ? saving
+                : saving + "\n" + L10n.t(application, "You can cancel from Downloads in HushGram settings."),
+                save.manager == null);
     }
 
     /**
      * As above. [quiet] leaves the start's toast to [work], for a save that may turn out to be
-     * one already saved and should say only that.
+     * one already saved and should say only that. [poster] is the account the media is from, or
+     * null. With {@link #MAX_IN_FLIGHT} saves running it waits its turn in line, and the answer is
+     * its worker, which starts when a save before it ends. Null when the line is full too.
+     * [held] is the place on the list of a save that already waited, as a Download all does for
+     * its turn, or null; a save that waits here gets one, and it's crossed off when it starts.
      */
     private static Thread launch(Context application, boolean video, boolean audio, int pages, boolean quiet,
-            Work work, Consumer<SaveControl.Save> finishing, Runnable finished) {
-        int running;
-        do {
-            running = IN_FLIGHT.get();
-            if (running >= MAX_IN_FLIGHT) {
-                failure(() -> "too many saves at once", null);
-                return null;
-            }
-        } while (!IN_FLIGHT.compareAndSet(running, running + 1));
-        SaveControl.Save save;
+            String poster, SaveLeftovers.Waiting held, Work work, Consumer<SaveControl.Save> finishing,
+            Runnable finished) {
+        // Shown once it's known whether the save starts now or waits.
+        SaveControl.Save save = SaveControl.begin(application, video && !audio, audio, pages, false);
+        boolean[] queued = new boolean[1];
+        SaveLeftovers.Waiting[] line = { held };
+        Thread worker;
         try {
-            // A quiet save shows its notification once announce() says it's going ahead.
-            save = SaveControl.begin(application, video && !audio, audio, pages, !quiet);
+            worker = new Thread(() -> runSave(application, save, pages, quiet, queued[0], line[0], poster, work,
+                    finishing, finished), "hushgram-save");
+            // A thread that ends when the copy ends leaves nothing behind in a process that is not
+            // ours. A pool parks a thread there for as long as the app runs.
+            worker.setDaemon(true);
+            worker.setPriority(Thread.NORM_PRIORITY - 1);
         } catch (Throwable failure) {
-            IN_FLIGHT.decrementAndGet();
+            save.end();
             throw failure;
         }
-        if (!quiet) announce(application, save);
+        int place;
+        synchronized (QUEUED) {
+            if (IN_FLIGHT.get() < MAX_IN_FLIGHT && QUEUED.isEmpty()) {
+                IN_FLIGHT.incrementAndGet();
+                place = 0;
+            } else if (QUEUED.size() < MAX_QUEUED) {
+                // Written before the worker can start: whoever starts it takes this lock first.
+                queued[0] = true;
+                if (line[0] == null) line[0] = SaveLeftovers.waiting(application);
+                QUEUED.add(worker);
+                place = QUEUED.size();
+            } else {
+                place = -1;
+            }
+        }
+        if (place < 0) {
+            save.end();
+            failure(() -> "save not queued: " + MAX_QUEUED + " already waiting", null);
+            Feedback.show(application, L10n.f(application, "Not saved: %1$d saves are already waiting", MAX_QUEUED), true);
+            return null;
+        }
+        if (place > 0) {
+            final int waiting = place;
+            info(() -> "save queued, " + waiting + " waiting");
+            save.waiting(place <= MAX_WAITING_SHOWN);
+            Feedback.note(application, poster == null ? L10n.t(application, "Queued")
+                    : L10n.f(application, "Queued: @%1$s", L10n.isolate(poster)), false);
+            return worker;
+        }
+        if (!quiet) announce(application, save, poster);
+        try { worker.start(); }
+        catch (Throwable failure) {
+            save.end();
+            synchronized (QUEUED) {
+                IN_FLIGHT.decrementAndGet();
+            }
+            throw failure;
+        }
+        return worker;
+    }
 
-        Thread worker = new Thread(() -> {
-            String marker = null;
-            try {
+    /**
+     * One save on its worker thread, from its turn to its end, which hands the turn on. [line] is
+     * its place on the list while it waited, or null, crossed off once its own marker is down.
+     */
+    private static void runSave(Context application, SaveControl.Save save, int pages, boolean quiet, boolean queued,
+            SaveLeftovers.Waiting line, String poster, Work work, Consumer<SaveControl.Save> finishing,
+            Runnable finished) {
+        String marker = null;
+        try {
+            if (queued && save.cancelled()) {
+                // Cancelled while it waited: nothing was fetched, and nothing is.
+                info(() -> "a waiting save was cancelled before its turn");
+                if (pages == 0) Feedback.show(application, L10n.t(application, "Save canceled"), false);
+            } else {
+                if (queued) {
+                    save.started();
+                    if (!quiet) announce(application, save, poster);
+                }
                 // What a save in a process Android ended left behind goes before this one makes
                 // anything. It runs once per process.
                 SaveLeftovers.sweepOnce(application);
                 marker = SaveLeftovers.beginJob(application);
+                if (line != null) line.leave();
                 work.run(save);
-            } catch (Throwable t) {
-                // Nothing can leave this thread. The app installs its own handler for uncaught
-                // exceptions and reports them as its own crashes.
-                failure(() -> "the save failed", t);
-                if (pages == 0) Feedback.show(application, L10n.t(application, "Download failed"), true);
-            } finally {
-                // Each step is guarded on its own: one that throws must not keep the in-flight slot
-                // or the Download all turn, or every later Download all would wait forever (#115).
-                try { SaveLeftovers.finishJob(application, marker); }
-                catch (Throwable failure) { failure(() -> "could not close a save's job marker", failure); }
-                // Publish the batch outcome before the end notification asks the settings to redraw.
-                if (pages > 0) {
-                    try { finishing.accept(save); }
-                    catch (Throwable failure) { failure(() -> "could not deliver a save's completion", failure); }
-                }
-                try { save.end(); }
-                catch (Throwable failure) { failure(() -> "could not end a save", failure); }
-                IN_FLIGHT.decrementAndGet();
-                try { finished.run(); }
+            }
+        } catch (Throwable t) {
+            // Nothing can leave this thread. The app installs its own handler for uncaught
+            // exceptions and reports them as its own crashes.
+            failure(() -> "the save failed", t);
+            if (pages == 0) Feedback.show(application, L10n.t(application, "Download failed"), true);
+        } finally {
+            // A save ending with Instagram behind is counted for the diagnostic report. Never throws.
+            BackgroundWork.ran(BackgroundWork.SAVES);
+            // Each step is guarded on its own: one that throws must not keep the in-flight slot
+            // or the Download all turn, or every later Download all would wait forever (#115).
+            try { SaveLeftovers.finishJob(application, marker); }
+            catch (Throwable failure) { failure(() -> "could not close a save's job marker", failure); }
+            // Cancelled while it waited, or failed before its own marker: its place goes too.
+            if (line != null) line.leave();
+            // Publish the batch outcome before the end notification asks the settings to redraw.
+            if (pages > 0) {
+                try { finishing.accept(save); }
                 catch (Throwable failure) { failure(() -> "could not deliver a save's completion", failure); }
             }
-        }, "hushgram-save");
-
-        // A thread that ends when the copy ends leaves nothing behind in a process that is not
-        // ours. A pool parks a thread there for as long as the app runs.
-        worker.setDaemon(true);
-        worker.setPriority(Thread.NORM_PRIORITY - 1);
-        try { worker.start(); }
-        catch (Throwable failure) {
-            save.end();
-            IN_FLIGHT.decrementAndGet();
-            throw failure;
+            try { save.end(); }
+            catch (Throwable failure) { failure(() -> "could not end a save", failure); }
+            nextTurn();
+            try { finished.run(); }
+            catch (Throwable failure) { failure(() -> "could not deliver a save's completion", failure); }
         }
-        return worker;
+    }
+
+    /**
+     * A running save ended: the oldest waiting one takes its turn straight away, so a tap in
+     * between can't take it, or the turn is given up when none waits.
+     */
+    private static void nextTurn() {
+        Thread next;
+        synchronized (QUEUED) {
+            next = QUEUED.poll();
+            if (next == null) {
+                IN_FLIGHT.decrementAndGet();
+                return;
+            }
+        }
+        try {
+            next.start();
+        } catch (Throwable failure) {
+            // No thread to be had: it runs here instead, so it still ends, ends its notification
+            // and hands the turn on. Thread.run() on a worker never started runs its work.
+            failure(() -> "a waiting save could not get a thread, running it after this one", failure);
+            next.run();
+        }
     }
 
     /** A reason for the report, cut to 160 characters. */

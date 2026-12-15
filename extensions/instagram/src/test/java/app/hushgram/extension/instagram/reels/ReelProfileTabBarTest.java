@@ -6,6 +6,7 @@ package app.hushgram.extension.instagram.reels;
 
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
+import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertSame;
 import static org.junit.Assert.assertTrue;
 
@@ -108,6 +109,26 @@ public class ReelProfileTabBarTest {
         }));
     }
 
+    /**
+     * No activity is created for a profile put on the tab, so Find the reel you came from is told the
+     * reel's own screen is the profile's (#693), and nothing when the push failed.
+     */
+    @Test
+    public void aProfileOnTheTabIsWhereFindTheReelLooks() {
+        try {
+            ReelOrigin.opening(new ReelOriginTest.Reel("3100_7"), () -> true);
+            assertFalse(ReelProfileTabBar.open(activity, BAR, factory, session, config, (on, from, as, what) -> {
+                throw new IllegalStateException("state already saved");
+            }));
+            assertNull(ReelOrigin.hostForTests());
+
+            assertTrue(open(BAR));
+            assertSame(activity, ReelOrigin.hostForTests());
+        } finally {
+            ReelOrigin.forget();
+        }
+    }
+
     @Test
     public void somethingOtherThanAnActivityIsLeftAlone() {
         assertFalse(ReelProfileTabBar.open(new Object(), factory, session, config));
@@ -137,6 +158,39 @@ public class ReelProfileTabBarTest {
     public void anythingElseOnTopStaysPushed() {
         assertEquals(0, root(0, new Profile(), new ReelViewer()));
         assertEquals(0, root(0));
+    }
+
+    /** Stands in for a Fragment: its container's id, 0 for a helper in none, and whether it's hidden. */
+    public static final class Added {
+        private final int id;
+        private final boolean hidden;
+
+        Added(int id, boolean hidden) {
+            this.id = id;
+            this.hidden = hidden;
+        }
+
+        public int getId() {
+            return id;
+        }
+
+        public boolean isHidden() {
+            return hidden;
+        }
+    }
+
+    /** A helper in no container, or a hidden screen, added after the profile isn't what's on top (#385). */
+    @Test
+    public void screensAsideAfterTheProfileArePassedOver() {
+        assertEquals("a helper in no container", 1, root(0, new ReelViewer(), new Profile(), new Added(0, false)));
+        assertEquals("a hidden screen", 1, root(0, new Profile(), new Added(0x7f0b22b8, true), new Added(0, false)));
+    }
+
+    /** A reel pushed over the profile has its container's id before its view, and stays full screen. */
+    @Test
+    public void aScreenPushedOverTheProfileStaysPushed() {
+        assertEquals(0, root(0, new Profile(), new Added(0x7f0b22b8, false)));
+        assertEquals(0, root(0, new Profile(), new Added(0x7f0b22b8, false), new Added(0, false)));
     }
 
     @Test

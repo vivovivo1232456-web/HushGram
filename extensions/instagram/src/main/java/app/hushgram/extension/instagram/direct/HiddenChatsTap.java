@@ -48,6 +48,8 @@ public final class HiddenChatsTap {
 
     static volatile Buttons buttons = HiddenChatsTap::onMessagesButton;
     static volatile Consumer<Activity> opener = HiddenChatsTap::open;
+    /** Opens the chat groups list after a long press on Messages' button (discussion #838). */
+    static volatile Consumer<Activity> grouper = HiddenChatsTap::openGroups;
 
     private static WeakReference<Activity> tapActivity = new WeakReference<>(null);
     /** When the last tap on Messages' button came up, or {@link Long#MIN_VALUE} when there is none to pair. */
@@ -86,12 +88,13 @@ public final class HiddenChatsTap {
                 downTime = time;
                 downX = x;
                 downY = y;
-                if (!switchedOn()) {
+                boolean pairing = switchedOn();
+                if (!pairing && !ChatGroups.switchedOn()) {
                     forget();
                     return false;
                 }
                 HookStatus.bound(FamilyNames.MESSAGES_LOCK, "hidden chats tap");
-                if (pairsWithLastTap(activity, x, y, time)) {
+                if (pairing && pairsWithLastTap(activity, x, y, time)) {
                     forget();
                     swallowing = true;
                     return true;
@@ -115,7 +118,13 @@ public final class HiddenChatsTap {
                     }
                     return true;
                 }
-                if (onButton && !moved && time - downTime < ViewConfiguration.getLongPressTimeout()) {
+                boolean held = time - downTime >= ViewConfiguration.getLongPressTimeout();
+                if (onButton && !moved && held && ChatGroups.switchedOn()) {
+                    // A long press on Messages: the up still reaches Instagram, which opens Messages
+                    // under the list of groups.
+                    forget();
+                    grouper.accept(activity);
+                } else if (onButton && !moved && !held && switchedOn()) {
                     tapActivity = new WeakReference<>(activity);
                     tapUp = time;
                     tapX = x;
@@ -135,6 +144,24 @@ public final class HiddenChatsTap {
                 return swallowing;
         }
     }
+
+    /**
+     * How many milliseconds a lock's own ask should still wait at [now] (uptime, as touches are
+     * timed), 0 when it needn't (#661). After a tap on Messages, that's what's left of the time a
+     * second tap would pair in, and while a second tap is down, until its finger comes up. On a fast
+     * phone the locked inbox opens and asks within that time, and the second tap then lands on the
+     * phone's prompt instead of Instagram: the check passes, and the hidden chats stay hidden.
+     */
+    static long holdAsk(long now) {
+        if (!switchedOn()) return 0;
+        if (swallowing) return HOLD_WHILE_DOWN_MS;
+        if (tapUp == Long.MIN_VALUE) return 0;
+        long left = tapUp + ViewConfiguration.getDoubleTapTimeout() - now;
+        return left > 0 ? left : 0;
+    }
+
+    /** How long a hold lasts while a second tap's finger is down: one frame, then it's asked again. */
+    static final long HOLD_WHILE_DOWN_MS = 16;
 
     private static boolean pairsWithLastTap(Activity activity, float x, float y, long time) {
         if (tapUp == Long.MIN_VALUE || tapActivity.get() != activity) return false;
@@ -187,6 +214,18 @@ public final class HiddenChatsTap {
         });
     }
 
+    /** Once the touch is through, the chat groups list ({@link ChatGroups#pick}). */
+    private static void openGroups(Activity activity) {
+        activity.getWindow().getDecorView().post(() -> {
+            try {
+                if (activity.isFinishing() || activity.isDestroyed() || !ChatGroups.switchedOn()) return;
+                ChatGroups.pick(activity);
+            } catch (Throwable failure) {
+                HookStatus.threw(FamilyNames.MESSAGES_LOCK, ChatGroups.PICK, failure);
+            }
+        });
+    }
+
     /**
      * The hidden chats leave the inbox again when it shows them (#661). Otherwise, with none hidden
      * on the account in front, the list of hidden chats opens, which says how to hide one. With some,
@@ -214,5 +253,6 @@ public final class HiddenChatsTap {
         forget();
         buttons = HiddenChatsTap::onMessagesButton;
         opener = HiddenChatsTap::open;
+        grouper = HiddenChatsTap::openGroups;
     }
 }

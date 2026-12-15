@@ -13,25 +13,34 @@ import app.morphe.patcher.patch.bytecodePatch
 import app.morphe.patcher.patch.resourcePatch
 import app.morphe.patcher.util.proxy.mutableTypes.MutableMethod
 import app.morphe.patcher.util.smali.ExternalLabel
+import app.morphe.patches.instagram.download.carouselBridge
+import app.morphe.patches.instagram.download.imageBridges
+import app.morphe.patches.instagram.download.mediaTypeBridge
 import app.morphe.patches.instagram.media.taptoplay.findPlayInternal
 import app.morphe.patches.instagram.misc.extension.EXTENSION_PACKAGE
 import app.morphe.patches.instagram.misc.extension.classesLoadingString
 import app.morphe.patches.instagram.misc.extension.enableStatus
 import app.morphe.patches.instagram.misc.extension.instagramExtensionPatch
 import app.morphe.patches.instagram.misc.extension.loadsString
+import app.morphe.patches.instagram.misc.extension.localRegisterCount
 import app.morphe.patches.instagram.misc.extension.parameterRegisterNumber
 import app.morphe.patches.instagram.misc.extension.requireLocals
 import app.morphe.patches.instagram.misc.extension.requireStatusMethod
+import app.morphe.patches.instagram.misc.extension.requireThisIntact
 import app.morphe.patches.instagram.misc.settings.EXTENSION_ROOT
 import app.morphe.patches.instagram.misc.settings.settingsPatch
 import app.morphe.patches.instagram.reels.partnership.fillStub
 import app.morphe.patches.shared.compat.AppCompatibilities
+import app.morphe.util.addInstructionsAtControlFlowLabel
+import app.morphe.util.readOnly
 import com.android.tools.smali.dexlib2.AccessFlags
 import com.android.tools.smali.dexlib2.Opcode
 import com.android.tools.smali.dexlib2.builder.instruction.BuilderInstruction21t
+import com.android.tools.smali.dexlib2.iface.ClassDef
 import com.android.tools.smali.dexlib2.iface.Method
 import com.android.tools.smali.dexlib2.iface.instruction.FiveRegisterInstruction
 import com.android.tools.smali.dexlib2.iface.instruction.Instruction
+import com.android.tools.smali.dexlib2.iface.instruction.OneRegisterInstruction
 import com.android.tools.smali.dexlib2.iface.instruction.ReferenceInstruction
 import com.android.tools.smali.dexlib2.iface.instruction.TwoRegisterInstruction
 import com.android.tools.smali.dexlib2.iface.reference.FieldReference
@@ -49,6 +58,9 @@ internal const val HOLD = "$BACKGROUND_PLAY->hold(Ljava/lang/Object;Ljava/lang/S
 /** Asked with the player and the reason before each release; yes keeps the player until the session ends. */
 internal const val RELEASING = "$BACKGROUND_PLAY->releasing(Ljava/lang/Object;Ljava/lang/String;)Z"
 internal const val STARTED_PLAYING = "$BACKGROUND_PLAY->started(Ljava/lang/Object;)V"
+
+/** Told by the story player each time its video is ready, with the start it parked while paused, or null. */
+internal const val STORY_PREPARED = "$BACKGROUND_PLAY->storyPrepared(Ljava/lang/Object;Ljava/lang/Object;)V"
 internal const val VOLUME = "$BACKGROUND_PLAY->volume(Ljava/lang/Object;F)V"
 internal const val LEAVING = "$BACKGROUND_PLAY->leaving(Landroid/app/Activity;)V"
 
@@ -71,6 +83,7 @@ private const val AUDIO_FOCUS_LISTENER = "Landroid/media/AudioManager\$OnAudioFo
 
 private const val STRING = "Ljava/lang/String;"
 private const val OBJECT = "Ljava/lang/Object;"
+private const val RUNNABLE = "Ljava/lang/Runnable;"
 
 /**
  * A resource patch, so Manager decodes the manifest and writes the edited copy back. Declared
@@ -100,7 +113,9 @@ internal val backgroundPlayServicePatch = resourcePatch {
  * start again. Audio focus, a mute, coming back or the notification's Stop all end the session.
  * A story that ends in the background slides to the next one on a spring, which only moves on the
  * screen's frames, so the spring system tells the extension each time one sets off, and it steps
- * the system by hand while Instagram is hidden: see [keepSpringsMoving].
+ * the system by hand while Instagram is hidden: see [keepSpringsMoving]. The next story's player is
+ * paused then, as Instagram's screen is, so its prepared callback parks the start instead of
+ * running it. That callback tells the extension what it parked, and the extension resumes it.
  * The notification's Pause and Play reach either player through stubs this patch fills. The
  * manifest gets the service, and the foreground service permissions when Instagram doesn't ask
  * for them already.
@@ -108,15 +123,27 @@ internal val backgroundPlayServicePatch = resourcePatch {
  * Its second switch, Picture in picture for reels (#572), turns on the small window Instagram
  * already has for reels and keeps behind a server flag: see [allowReelsPip]. Leaving the Reels
  * viewer then shrinks the reel into a window that keeps playing, and the hold above steps aside
- * while Instagram is in that window. The third, Picture in picture for stories, makes a window
- * Instagram has none of for stories: see [keepStoriesInPip].
+ * while Instagram is in that window. Pause button in the reels window (#873) adds Pause and Play
+ * to that window's buttons: see [addReelsPipButtons]. Previous and next in the reels window gives
+ * it Instagram's own Previous and Next, which a server flag keeps off: see [addReelsPipSkips].
+ * Photos and carousels in the reels window lets those reels past the window's video question: see
+ * [addReelsPipStills]. The window binds a picture's reel to no player and lays the picture over it,
+ * with a carousel's dots: see [addReelsPipBind]. Its Previous and Next turn a carousel's pages before
+ * going to another reel: see [addReelsPipTurns]. Keep reels playing out of the window (#1089) needs no
+ * hook of its own: the release, pause and start hooks hand the extension's ReelsPipExpand the
+ * window's release as it goes. Picture in picture for stories makes a window Instagram has none of for stories: see
+ * [keepStoriesInPip]. A screen back from either window has Instagram's map of the window's width
+ * emptied, so captions aren't laid out at the window's width afterwards: see [forgetWindowWidths].
+ * Each account's feed caption builders, which break the text at the width they were made at, are
+ * made again then at the screen's width: see [keepCaptionBuilders].
  */
 @Suppress("unused")
 val backgroundPlayPatch = bytecodePatch(
     name = "Keep playing in the background",
     description = "A video or reel playing with sound keeps going when you leave Instagram or turn the screen off, " +
         "with a notification to pause or stop it. Two more switches play reels or stories in a small window when " +
-        "you leave instead. Starts off. Turn it on in HushGram settings > Playback.",
+        "you leave instead, and another keeps that window playing with the screen off. All start off. Turn them " +
+        "on in HushGram settings > Playback.",
 ) {
     category("Playback")
     dependsOn(settingsPatch, instagramExtensionPatch, backgroundPlayServicePatch)
@@ -126,12 +153,28 @@ val backgroundPlayPatch = bytecodePatch(
         requireStatusMethod("backgroundPlay")
         val sites = findBackgroundPlaySites()
         val pip = findReelsPipChecks(PATCH)
+        val pipButtons = findReelsPipButtons(PATCH)
+        val pipSkips = findReelsPipSkips(PATCH)
+        val pipStills = findReelsPipStills(PATCH, pipButtons.builder)
+        val pipBind = findReelsPipBind(PATCH)
+        val pipTurns = findReelsPipTurns(PATCH)
+        val stillBridges = listOf(mediaTypeBridge(PATCH), carouselBridge(PATCH), imageBridges(PATCH))
         val stories = findStoriesPip(PATCH)
         val springs = findSpringActivate(PATCH)
+        val widths = findWindowWidths(PATCH)
+        val captions = findCaptionBuilders(PATCH)
         keepPlayingInBackground(sites)
         keepSpringsMoving(PATCH, springs)
         allowReelsPip(PATCH, pip)
+        addReelsPipButtons(PATCH, pipButtons)
+        addReelsPipSkips(PATCH, pipSkips)
+        addReelsPipStills(PATCH, pipStills)
+        addReelsPipBind(PATCH, pipBind)
+        addReelsPipTurns(PATCH, pipTurns)
+        stillBridges.forEach { it() }
         keepStoriesInPip(PATCH, stories)
+        forgetWindowWidths(widths)
+        keepCaptionBuilders(captions)
         enableStatus("backgroundPlay")
     }
 }
@@ -160,8 +203,10 @@ internal class BackgroundPlaySites(
  * The story viewer's own player ([type]), which drives the same engine as IgVideoPlayerImpl but
  * none of its methods: [pause] (String) and [resume] (String, boolean), [start], its static
  * (player, String, boolean, boolean) start, the volume setter [setVolume] (float, int), [engine],
- * its engine field, and [playing], the two engine fields and the no-argument boolean its pause
- * reads to know whether the video plays.
+ * its engine field, and [playing], the engine fields (none from 458) and the no-argument boolean its pause
+ * reads to know whether the video plays. [prepared] is the callback the engine calls once the
+ * video is ready, and [parked] the Runnable field it keeps the start in while the player is paused,
+ * which the resume runs.
  */
 internal class StoryPlayerSites(
     val type: String,
@@ -171,14 +216,27 @@ internal class StoryPlayerSites(
     val setVolume: Method,
     val engine: String,
     val playing: List<String>,
+    val prepared: Method,
+    val parked: String,
 )
+
+/**
+ * The keys a play calls to reach [playInternal], a key in [player]: playInternal's own and those of
+ * the player's static methods that call it, since 459 outlined the play's call into such a helper.
+ */
+internal fun playInternalCallers(player: ClassDef, playInternal: String): Set<String> =
+    setOf(playInternal) + player.methods.filter { method ->
+        AccessFlags.STATIC.isSet(method.accessFlags) && method.implementation != null &&
+            method.code().any { it.methodReference()?.key() == playInternal }
+    }.map { it.key() }
 
 /**
  * Finds [BackgroundPlaySites] before anything changes. The player is the class of playInternal.
  * Its pause is the one instance (String) method loading both [FRAGMENT_PAUSED] and
  * [SINGLE_TAP_PAUSED], and its stop the one (String, boolean) loading [UI_THREAD] and
  * [FRAGMENT_PAUSED]. The release is the one other (String) method calling the stop, and the play the
- * one other (String, boolean) calling playInternal and loading [RESUME]. Whether it plays is the one
+ * one other (String, boolean) calling playInternal (itself or through a static helper of the player's)
+ * and loading [RESUME]. Whether it plays is the one
  * no-argument boolean of its own that both the pause and the stop ask, and the volume setter is the
  * (float, int) method clamping the volume with Math.max and Math.min. The engine field is the one of
  * the type the pause hands its reason to. Everything the extension calls or reads from outside the
@@ -200,9 +258,10 @@ internal fun BytecodePatchContext.findBackgroundPlaySites(): BackgroundPlaySites
         method !== pause && method.takes(STRING) && method.returnType == "V" &&
             method.code().any { it.opcode == Opcode.INVOKE_VIRTUAL && it.methodReference()?.key() == stop.key() }
     }
+    val playsInternal = playInternalCallers(playerClass, playInternal.key())
     val play = instance.single("a play (String, boolean) calling playInternal and loading \"$RESUME\"", player) { method ->
         method !== stop && method.takes(STRING, "Z") && method.returnType == "V" && loadsString(method, RESUME) &&
-            method.code().any { it.methodReference()?.key() == playInternal.key() }
+            method.code().any { it.methodReference()?.key() in playsInternal }
     }
     val setVolume = instance.single("a volume setter (float, int) clamping with Math.max and Math.min", player) { method ->
         method.takes("F", "I") && method.returnType == "V" && method.code().mapNotNull { it.methodReference()?.key() }
@@ -262,7 +321,9 @@ internal fun BytecodePatchContext.findBackgroundPlaySites(): BackgroundPlaySites
  * method, its resume the one (String, boolean) loading [FRAGMENT_RESUMED], its start the one static
  * (player, String, boolean, boolean) loading [RESUME] and calling an engine (String, boolean)
  * method, and its volume setter the one (float, int) calling an engine (float) method. Whether it
- * plays is the engine field, two fields and a no-argument boolean its pause reads in a row.
+ * plays is the engine field, up to two fields and a no-argument boolean its pause reads in a row. Its
+ * prepared callback is the one instance (engine) method that keeps a new runnable whose run()
+ * calls the start in a Runnable field of the player, and runs it from there ([parkedStart]).
  */
 internal fun BytecodePatchContext.findStoryPlayer(player: String, engineType: String): StoryPlayerSites {
     val candidates = classesLoadingString(FRAGMENT_RESUMED).filter { story ->
@@ -294,6 +355,10 @@ internal fun BytecodePatchContext.findStoryPlayer(player: String, engineType: St
     val setVolume = instance.single("a story volume setter (float, int) setting the engine's", type) {
         it.takes("F", "I") && it.returnType == "V" && it.callsEngine("F")
     }
+    val prepared = instance.single("a story prepared callback ($engineType) keeping a start in a Runnable field", type) {
+        it.takes(engineType) && it.returnType == "V" && parkedStart(it, type, start) != null
+    }
+    val parked = parkedStart(prepared, type, start)!!
     val playing = storyPlaying(pause, engine, engineType)
 
     val hidden = mutableListOf<String>()
@@ -313,33 +378,78 @@ internal fun BytecodePatchContext.findStoryPlayer(player: String, engineType: St
     }
     if (hidden.isNotEmpty()) throw PatchException("$PATCH: the extension can't reach ${hidden.distinct().joinToString()}, not public")
 
-    return StoryPlayerSites(type, pause, resume, start, setVolume, engine, playing)
+    return StoryPlayerSites(type, pause, resume, start, setVolume, engine, playing, prepared, parked)
+}
+
+/**
+ * The Runnable field of [type] that [method] keeps a new runnable in and runs that same runnable
+ * from, when the runnable's run() calls [start]: the story player's prepared callback, which skips
+ * the run and leaves the start in the field while the player is paused. Null for any other method,
+ * and for a runnable whose class isn't among the classes patched, since its run() can't be read.
+ */
+private fun BytecodePatchContext.parkedStart(method: Method, type: String, start: Method): String? {
+    val code = method.code()
+    val self = method.localRegisterCount()
+    for ((at, instruction) in code.withIndex()) {
+        if (instruction.opcode != Opcode.NEW_INSTANCE) continue
+        val made = (instruction as OneRegisterInstruction).registerA
+        val runnable = (instruction as ReferenceInstruction).reference.toString()
+        val rest = code.drop(at + 1)
+        val kept = rest.firstOrNull { next ->
+            next.opcode == Opcode.IPUT_OBJECT && (next as TwoRegisterInstruction).registerA == made && next.registerB == self
+        }?.fieldReference()?.takeIf { it.definingClass == type && it.type == RUNNABLE } ?: continue
+        val runs = rest.any { next ->
+            val call = next.methodReference()
+            (next.opcode == Opcode.INVOKE_VIRTUAL || next.opcode == Opcode.INVOKE_INTERFACE) && call != null &&
+                call.name == "run" && call.parameterTypes.isEmpty() && call.returnType == "V" &&
+                (next as FiveRegisterInstruction).registerCount == 1 && next.registerC == made
+        }
+        if (!runs) continue
+        val run = classDefByOrNull(runnable)?.methods?.firstOrNull { it.name == "run" && it.parameterTypes.isEmpty() && it.returnType == "V" }
+        if (run == null || run.code().none { it.methodReference()?.key() == start.key() }) continue
+        return kept.key()
+    }
+    return null
+}
+
+/** Whether a try block covers instruction [index] of this method. */
+private fun Method.insideTry(index: Int): Boolean {
+    val implementation = implementation ?: return false
+    val address = implementation.instructions.take(index).sumOf { it.codeUnits }
+    return implementation.tryBlocks.any { address >= it.startCodeAddress && address < it.startCodeAddress + it.codeUnitCount }
 }
 
 /**
  * The fields and the call the story player's [pause] reads in a row to know whether the video
- * plays: [engine], a field of [engineType], a field of that field's type, and a no-argument
- * boolean of the last one's type, each on what the one before read. Every such read must agree.
+ * plays, starting from [engine], a field of [engineType]: up to two fields, each read off what the
+ * one before read, then a no-argument boolean of the last one's type. Up to 457 the pause walks two
+ * of the engine's fields itself, and from 458 it asks the engine, which walks them. The longest
+ * walk the pause makes is the one taken, and every read that long must agree.
  */
 private fun storyPlaying(pause: Method, engine: String, engineType: String): List<String> {
     val code = pause.code().filter { it.opcode != Opcode.IF_EQZ && it.opcode != Opcode.IF_NEZ }
-    val chains = code.indices.mapNotNull { at ->
+    fun walks(fields: Int) = code.indices.mapNotNull { at ->
         val read = code[at] as? TwoRegisterInstruction ?: return@mapNotNull null
         if (code[at].opcode != Opcode.IGET_OBJECT || code[at].fieldKey() != engine) return@mapNotNull null
-        val first = code.getOrNull(at + 1)?.takeIf { it.opcode == Opcode.IGET_OBJECT } as? TwoRegisterInstruction ?: return@mapNotNull null
-        val second = code.getOrNull(at + 2)?.takeIf { it.opcode == Opcode.IGET_OBJECT } as? TwoRegisterInstruction ?: return@mapNotNull null
-        val ask = code.getOrNull(at + 3)?.takeIf { it.opcode == Opcode.INVOKE_VIRTUAL } as? FiveRegisterInstruction ?: return@mapNotNull null
-        val outer = first.fieldReference() ?: return@mapNotNull null
-        val inner = second.fieldReference() ?: return@mapNotNull null
+        var holder = read.registerA
+        var holderType = engineType
+        val walked = mutableListOf<String>()
+        for (step in 1..fields) {
+            val next = code.getOrNull(at + step)?.takeIf { it.opcode == Opcode.IGET_OBJECT } as? TwoRegisterInstruction ?: return@mapNotNull null
+            val field = next.fieldReference() ?: return@mapNotNull null
+            if (next.registerB != holder || field.definingClass != holderType) return@mapNotNull null
+            holder = next.registerA
+            holderType = field.type
+            walked += field.key()
+        }
+        val ask = code.getOrNull(at + fields + 1)?.takeIf { it.opcode == Opcode.INVOKE_VIRTUAL } as? FiveRegisterInstruction ?: return@mapNotNull null
         val call = ask.methodReference() ?: return@mapNotNull null
-        val linked = first.registerB == read.registerA && second.registerB == first.registerA && ask.registerC == second.registerA
-        if (!linked || outer.definingClass != engineType || inner.definingClass != outer.type || call.definingClass != inner.type ||
-            call.parameterTypes.isNotEmpty() || call.returnType != "Z"
-        ) {
+        if (ask.registerC != holder || call.definingClass != holderType || call.parameterTypes.isNotEmpty() || call.returnType != "Z") {
             return@mapNotNull null
         }
-        listOf(outer.key(), inner.key(), call.key())
+        walked + call.key()
     }.distinct()
+    val chains = (2 downTo 0).map { walks(it) }.firstOrNull { it.isNotEmpty() } ?: emptyList()
     return chains.singleOrNull()
         ?: throw PatchException("$PATCH: expected the story pause ${pause.key()} to ask its engine one way whether it plays, found ${chains.size}: $chains")
 }
@@ -348,7 +458,8 @@ private fun storyPlaying(pause: Method, engine: String, engineType: String): Lis
  * Puts the hooks in, each first in its method after the hooks other patches put first there: the
  * pauses and the stop return at once when [HOLD] says to, the release when [RELEASING] does,
  * playInternal and the story start tell [STARTED_PLAYING], the volume setters tell [VOLUME] what
- * they were asked for, and the activity's leave hint tells [LEAVING]. Then fills the extension's
+ * they were asked for, the activity's leave hint tells [LEAVING], and the story player's prepared
+ * callback tells [STORY_PREPARED] as it returns ([tellPrepared]). Then fills the extension's
  * stubs, which ask whether a player plays, pause, play and release it, and read its engine.
  *
  * Resume long videos puts its stopped hook first in the pause and the stop, and Tap to play its
@@ -377,9 +488,11 @@ internal fun BytecodePatchContext.keepPlayingInBackground(sites: BackgroundPlayS
     mutable(sites.setVolume).addAfterLeadingHooks("invoke-static/range { p0 .. p1 }, $VOLUME")
     mutable(story.setVolume).addAfterLeadingHooks("invoke-static/range { p0 .. p1 }, $VOLUME")
     mutable(sites.leaveHint).addAfterLeadingHooks("invoke-static/range { p0 .. p0 }, $LEAVING")
+    tellPrepared(story)
 
     val player = sites.player
-    val (outer, inner, asked) = story.playing
+    val asked = story.playing.last()
+    val walk = story.playing.dropLast(1).joinToString("\n") { "iget-object p0, p0, $it\nif-eqz p0, :no" }
     fillStub(
         BACKGROUND_PLAY, "playing", "Z", 2,
         """
@@ -395,10 +508,7 @@ internal fun BytecodePatchContext.keepPlayingInBackground(sites: BackgroundPlayS
             check-cast p0, ${story.type}
             iget-object p0, p0, ${story.engine}
             if-eqz p0, :no
-            iget-object p0, p0, $outer
-            if-eqz p0, :no
-            iget-object p0, p0, $inner
-            if-eqz p0, :no
+            $walk
             invoke-virtual { p0 }, $asked
             move-result v0
             return v0
@@ -479,6 +589,37 @@ internal fun BytecodePatchContext.keepPlayingInBackground(sites: BackgroundPlayS
             return-object v0
         """,
     )
+}
+
+/**
+ * Has the story player's prepared callback tell [STORY_PREPARED] right before each of its returns,
+ * with the player and what its [StoryPlayerSites.parked] field holds then. The returns come after
+ * the callback lets go of its lock, outside every try block, and a jump onto one runs the call too.
+ */
+private fun BytecodePatchContext.tellPrepared(story: StoryPlayerSites) {
+    val prepared = story.prepared
+    val returns = prepared.code().withIndex().filter { it.value.opcode == Opcode.RETURN_VOID }.map { it.index }
+    if (returns.isEmpty()) throw PatchException("$PATCH: the story prepared callback ${prepared.key()} has no return-void")
+    val covered = returns.filter { prepared.insideTry(it) }
+    if (covered.isNotEmpty()) {
+        throw PatchException("$PATCH: the story prepared callback ${prepared.key()} returns inside a try block at $covered")
+    }
+    prepared.requireThisIntact(PATCH, returns)
+    mutable(prepared).apply {
+        requireLocals(PATCH, 2)
+        val now = implementation!!.instructions.withIndex().filter { it.value.opcode == Opcode.RETURN_VOID }.map { it.index }
+        if (now != returns) throw PatchException("$PATCH: another patch changed the story prepared callback ${prepared.key()}")
+        for (at in returns.reversed()) {
+            addInstructionsAtControlFlowLabel(
+                at,
+                """
+                    move-object/from16 v0, p0
+                    iget-object v1, v0, ${story.parked}
+                    invoke-static { v0, v1 }, $STORY_PREPARED
+                """,
+            )
+        }
+    }
 }
 
 /**
@@ -582,7 +723,7 @@ private fun List<Method>.single(what: String, player: String, wanted: (Method) -
 
 private fun Method.takes(vararg types: String) = parameterTypes.map(Any::toString) == types.toList()
 
-private fun Method.code(): List<Instruction> = implementation?.instructions?.toList() ?: emptyList()
+private fun Method.code(): List<Instruction> = readOnly().implementation?.instructions?.toList() ?: emptyList()
 
 private fun Instruction.methodReference() = (this as? ReferenceInstruction)?.reference as? MethodReference
 

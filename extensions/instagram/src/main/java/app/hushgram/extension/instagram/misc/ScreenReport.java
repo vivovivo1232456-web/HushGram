@@ -34,7 +34,8 @@ import app.hushgram.extension.shared.settings.preference.LogBufferManager;
  * switches. HushGram's settings open in a dialog over Instagram's activity, so its views are still
  * the ones the person was looking at.
  *
- * <p>It names the activity, the tab buttons with the selected one marked, and then each view that
+ * <p>It names the activity, the tab buttons with the selected one marked, the glass pill's size and what
+ * sized it when the bar wears the glass (#987), and then each view that
  * covers most of the window, outermost first: its class, id, size, place in the window, and whatever
  * isn't plain about it (hidden, faded, moved, scaled, margins, a solid background, no children, a
  * video view without its surface). Only shown views are walked into, so a hidden tab's page is one
@@ -87,6 +88,8 @@ public final class ScreenReport {
         lines.add("window: " + decor.getWidth() + "x" + decor.getHeight());
         String tabs = tabs(decor);
         if (tabs != null) lines.add("tabs: " + tabs);
+        String pill = glassPill(decor);
+        if (pill != null) lines.add(pill);
         lines.add("views covering most of the window, outermost first:");
         long area = (long) decor.getWidth() * decor.getHeight();
         int before = lines.size();
@@ -105,6 +108,13 @@ public final class ScreenReport {
         collectTabs(bar, names, 0);
         String shown = bar.getVisibility() == View.VISIBLE ? "" : " (bar " + visibility(bar) + ")";
         return (names.isEmpty() ? "none found" : String.join(", ", names)) + shown;
+    }
+
+    /** The glass pill's numbers on the tab bar under [decor] ({@link GlassTabBar#sizeLine(View)}, #987), or null without one. */
+    @Nullable
+    private static String glassPill(View decor) {
+        int id = GlassTabBar.id(decor.getContext(), TAB_BAR);
+        return id == 0 ? null : GlassTabBar.sizeLine(decor.findViewById(id));
     }
 
     private static void collectTabs(View view, List<String> names, int depth) {
@@ -171,7 +181,7 @@ public final class ScreenReport {
     }
 
     /** A class's own name, which for Instagram's renamed classes is the part after the package. */
-    private static String name(Class<?> type) {
+    static String name(Class<?> type) {
         String simple = type.getSimpleName();
         if (!simple.isEmpty()) return simple;
         String full = type.getName();
@@ -179,7 +189,7 @@ public final class ScreenReport {
     }
 
     @Nullable
-    private static String idName(View view) {
+    static String idName(View view) {
         int id = view.getId();
         if (id == View.NO_ID || (id >>> 24) == 0) return null;
         try {
@@ -189,7 +199,7 @@ public final class ScreenReport {
         }
     }
 
-    private static String number(float value) {
+    static String number(float value) {
         return value == Math.rint(value) ? Integer.toString((int) value) : String.format(Locale.ROOT, "%.2f", value);
     }
 

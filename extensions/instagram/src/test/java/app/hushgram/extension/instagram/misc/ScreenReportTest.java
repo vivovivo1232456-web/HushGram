@@ -54,6 +54,9 @@ public class ScreenReportTest {
     private static final int HOME_PAGE_ID = 0x7f0b0304;
     private static final int HOME_LIST_ID = 0x7f0b0305;
     private static final int REELS_PAGE_ID = 0x7f0b0306;
+    private static final int HEADER_ID = 0x7f0b0307;
+    private static final int BUTTON_ID = 0x7f0b0308;
+    private static final int LOWER_ID = 0x7f0b0309;
 
     @Rule public final SettingsContextRule settings = new SettingsContextRule();
 
@@ -104,6 +107,7 @@ public class ScreenReportTest {
 
         assertTrue(text, lines.get(0).startsWith("activity: Probe"));
         assertTrue(text, lines.contains("tabs: feed_tab (selected), clips_tab"));
+        assertFalse("a bar without the glass has no pill line (#987):\n" + text, text.contains("glass pill:"));
         String home = only(lines, " id home_page ");
         assertTrue(home, home.contains(" gone"));
         assertFalse("a hidden page was walked into:\n" + text, text.contains("home_list"));
@@ -133,6 +137,68 @@ public class ScreenReportTest {
         assertEquals("more views left out", lines.get(lines.size() - 1));
         int heading = lines.indexOf("views covering most of the window, outermost first:");
         assertEquals(ScreenReport.MAX_LINES, lines.size() - heading - 2);
+    }
+
+    /**
+     * #1010: the [HOME TOP] section lists the views running across the top of the window with their top
+     * padding, leaves out what's narrow or lower down, and keeps the newest note of each part for each view.
+     */
+    @Test public void homeTopNamesTheRoomAtTheTopAndWhoSetIt() {
+        // Other classes' tests in this run may have left notes.
+        HomeTopReport.forgetForTests();
+        try {
+            GlassScrollHideTest.Probe activity = Robolectric.buildActivity(GlassScrollHideTest.Probe.class).setup().get();
+            Context named = new Named(activity);
+            FrameLayout root = new FrameLayout(activity);
+            FrameLayout list = new FrameLayout(named);
+            list.setId(HOME_LIST_ID);
+            list.setPadding(0, 24, 0, 0);
+            list.setClipToPadding(false);
+            root.addView(list, full());
+            FrameLayout header = new FrameLayout(named);
+            header.setId(HEADER_ID);
+            header.setPadding(0, 24, 0, 0);
+            View button = new View(named);
+            button.setId(BUTTON_ID);
+            header.addView(button, new FrameLayout.LayoutParams(40, 40));
+            root.addView(header, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 74));
+            View lower = new View(named);
+            lower.setId(LOWER_ID);
+            FrameLayout.LayoutParams down = new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 50);
+            down.topMargin = 400;
+            root.addView(lower, down);
+            activity.setContentView(root);
+            ShadowLooper.idleMainLooper();
+
+            List<String> lines = HomeTopReport.describe(activity);
+            String text = String.join("\n", lines);
+            assertEquals(text, "views starting in the top fifth of the window, outermost first:", lines.get(0));
+            assertTrue(text, only(lines, " id main_feed_action_bar ").endsWith(" padding top 24"));
+            assertTrue(text, only(lines, " id home_list ").endsWith(" padding top 24 draws in its padding"));
+            assertFalse("a narrow view gets no line:\n" + text, text.contains(" id action_button "));
+            assertFalse("a view lower down gets no line:\n" + text, text.contains(" id lower_row "));
+
+            assertEquals(Collections.singletonList("set by HushGram: nothing"), HomeTopReport.notes());
+            HomeTopReport.note("See-through status bar", header, "lowered by 24");
+            HomeTopReport.note("Full screen", null, "answered 0 of 24");
+            HomeTopReport.note("See-through status bar", header, "gave back its room");
+            List<String> notes = HomeTopReport.notes();
+            assertEquals(String.join("\n", notes), 3, notes.size());
+            assertEquals("set by HushGram, newest per part and view last:", notes.get(0));
+            assertEquals("#2 Full screen: answered 0 of 24", notes.get(1));
+            assertTrue(notes.get(2), notes.get(2).startsWith("#3 See-through status bar: FrameLayout id main_feed_action_bar "));
+            assertTrue(notes.get(2), notes.get(2).endsWith(" gave back its room"));
+            for (String line : lines) assertEquals(line, DiagnosticRedactor.redact(line));
+            for (String line : notes) assertEquals(line, DiagnosticRedactor.redact(line));
+
+            for (int i = 0; i < HomeTopReport.MAX_NOTES + 5; i++) HomeTopReport.note("part " + i, null, "set");
+            notes = HomeTopReport.notes();
+            assertEquals(HomeTopReport.MAX_NOTES + 1, notes.size());
+            assertTrue("the oldest go first:\n" + String.join("\n", notes), notes.get(1).endsWith(" part 5: set"));
+            assertEquals(Collections.singletonList("top of the window: no views"), HomeTopReport.describe(null));
+        } finally {
+            HomeTopReport.forgetForTests();
+        }
     }
 
     @Test public void readsTheViewsOnTheMainThread() throws Exception {
@@ -180,6 +246,9 @@ public class ScreenReportTest {
             NAMES.put(HOME_PAGE_ID, "home_page");
             NAMES.put(HOME_LIST_ID, "home_list");
             NAMES.put(REELS_PAGE_ID, "reels_page");
+            NAMES.put(HEADER_ID, "main_feed_action_bar");
+            NAMES.put(BUTTON_ID, "action_button");
+            NAMES.put(LOWER_ID, "lower_row");
         }
 
         private final Resources resources;

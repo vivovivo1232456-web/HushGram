@@ -90,6 +90,7 @@ public class ThreadSeenTest {
         Settings.VIEW_DM_MEDIA_ANONYMOUSLY.resetToDefault();
         Settings.SEEN_PER_CHAT.resetToDefault();
         Settings.MARK_SEEN_ON_REPLY.resetToDefault();
+        Settings.MARK_SEEN_ON_REACTION.resetToDefault();
         Settings.MARK_READ_IN_CHAT.resetToDefault();
         MessagesLock.resetForTests();
         Settings.LOCK_MESSAGES.resetToDefault();
@@ -1099,6 +1100,195 @@ public class ThreadSeenTest {
         assertEquals(List.of("a1:t1/m1/s1"), chats.sent);
     }
 
+    /** A GIF, a sticker, a photo, a voice message or the heart, queued for [threads] (#922). */
+    private static Sent sent(String... threads) {
+        List<Object> keys = new ArrayList<>();
+        for (String thread : threads) keys.add(new Key(thread));
+        return new Sent(keys);
+    }
+
+    @Test
+    public void somethingSentLetsTheHeldReceiptThroughAsAReplyDoes() {
+        assertTrue(holdForReply(receipt("t1", "m1"), SESSION));
+        ThreadSeen.sentFrom(SESSION, sent("t1"), true, ON, chats, clock);
+        assertEquals(List.of("a1:t1/m1/s1"), chats.sent);
+        assertEquals("the chat's unread mark comes off", 1, chats.cleared.size());
+        assertNothingReported();
+        ThreadSeen.sentFrom(SESSION, sent("t1"), true, ON, chats, clock);
+        ThreadSeen.replied(SESSION, new Composer("t1"), true, ON, chats, clock);
+        assertEquals("the next send and the composer's own answer send nothing more", 1, chats.sent.size());
+    }
+
+    @Test
+    public void somethingSentOnlyTouchesTheChatsItGoesToOnItsAccount() {
+        assertTrue(holdForReply(receipt("t1", "m1"), SESSION));
+        assertTrue(holdForReply(receipt("t3", "m3"), SESSION));
+        ThreadSeen.sentFrom(SESSION, sent("t2"), true, ON, chats, clock);
+        ThreadSeen.sentFrom(OTHER, sent("t1"), true, ON, chats, clock);
+        assertTrue(chats.sent.isEmpty());
+        ThreadSeen.sentFrom(SESSION, sent("t1", "t3"), true, ON, chats, clock);
+        assertEquals("one share to two chats lets both go", List.of("a1:t1/m1/s1", "a1:t3/m3/s1"), chats.sent);
+        assertNothingReported();
+    }
+
+    @Test
+    public void aTaskTheQueueDidNotTakeOrThatIsNoMessageLeavesItHeld() {
+        assertTrue(holdForReply(receipt("t1", "m1"), SESSION));
+        ThreadSeen.sentFrom(SESSION, sent("t1"), false, ON, chats, clock);
+        ThreadSeen.sentFrom(SESSION, new Object(), true, ON, chats, clock);
+        ThreadSeen.sentFrom(SESSION, null, true, ON, chats, clock);
+        assertTrue("a reaction or a seen receipt in the queue isn't a reply", chats.sent.isEmpty());
+        assertNothingReported();
+        ThreadSeen.sentFrom(SESSION, sent("t1"), true, ON, chats, clock);
+        assertEquals(1, chats.sent.size());
+    }
+
+    @Test
+    public void withTheReplySwitchOffSomethingSentLeavesItHeld() {
+        assertTrue(holdForReply(receipt("t1", "m1"), SESSION));
+        ThreadSeen.sentFrom(SESSION, sent("t1"), true, OFF, chats, clock);
+        assertTrue(chats.sent.isEmpty());
+        assertTrue(ThreadSeen.hold(receipt("t2", "m2"), SESSION, ON, () -> false, OFF, chats, clock));
+        ThreadSeen.sentFrom(SESSION, sent("t2"), true, ON, chats, clock);
+        assertTrue("a receipt held with the switch off isn't a reply's to send", chats.sent.isEmpty());
+        assertNothingReported();
+    }
+
+    @Test
+    public void somethingSentWhoseChatsOrAccountCantBeReadLeavesItHeld() {
+        assertTrue(holdForReply(receipt("t1", "m1"), SESSION));
+        ThreadSeen.sentFrom(SESSION, new Sent(null), true, ON, chats, clock);
+        ThreadSeen.sentFrom(SESSION, new Sent(List.of(new Object())), true, ON, chats, clock);
+        ThreadSeen.sentFrom(new Object(), sent("t1"), true, ON, chats, clock);
+        assertTrue(chats.sent.isEmpty());
+        assertNothingReported();
+        chats.sentThrows = true;
+        ThreadSeen.sentFrom(SESSION, sent("t1"), true, ON, chats, clock);
+        assertTrue(chats.sent.isEmpty());
+        assertFalse("a task that can't be read is reported", HookStatus.missing(FamilyNames.THREAD_SEEN).isEmpty());
+        chats.sentThrows = false;
+        HookStatus.clear();
+        ThreadSeen.sentFrom(SESSION, sent("t1"), true, ON, chats, clock);
+        assertEquals(List.of("a1:t1/m1/s1"), chats.sent);
+    }
+
+    @Test
+    public void aFailedSendKeepsTheReceiptForTheNextThingSent() {
+        assertTrue(holdForReply(receipt("t1", "m1"), SESSION));
+        chats.sendThrows = true;
+        ThreadSeen.sentFrom(SESSION, sent("t1"), true, ON, chats, clock);
+        assertTrue(chats.sent.isEmpty());
+        chats.sendThrows = false;
+        HookStatus.clear();
+        ThreadSeen.sentFrom(SESSION, sent("t1"), true, ON, chats, clock);
+        assertEquals(List.of("a1:t1/m1/s1"), chats.sent);
+    }
+
+    @Test
+    public void theHookAsBuiltSendsNothingAndNeverThrows() {
+        Settings.MARK_SEEN_ON_REPLY.save(true);
+        assertTrue(holdForReply(receipt("t1", "m1"), SESSION));
+        ThreadSeen.sent(SESSION, sent("t1"), 1);
+        ThreadSeen.sent(null, null, 0);
+        assertNothingReported();
+        ThreadSeen.sentFrom(SESSION, sent("t1"), true, ON, chats, clock);
+        assertEquals("without the patch's bridges nothing counts as sent, so the receipt was still held",
+                List.of("a1:t1/m1/s1"), chats.sent);
+    }
+
+    /** Holds a receipt with only Mark a chat seen when you react on (#772). */
+    private boolean holdForReaction(Receipt receipt, Session session) {
+        return ThreadSeen.hold(receipt, session, ON, () -> false, OFF, OFF, ON, chats, clock);
+    }
+
+    private void react(Session session, String thread, String item, String sender, boolean created, BooleanSupplier on) {
+        ThreadSeen.reacted(session, new Key(thread), sender == null ? null : new Message(item, sender), item, created, on,
+                chats, clock);
+    }
+
+    @Test
+    public void aReactionToTheHeldMessageLetsItsReceiptGo() {
+        assertTrue(holdForReaction(receipt("t1", "m1"), SESSION));
+        assertTrue(chats.sent.isEmpty());
+        react(SESSION, "t1", "m1", "s1", true, ON);
+        assertEquals(List.of("a1:t1/m1/s1"), chats.sent);
+        assertEquals("the chat's unread mark comes off", 1, chats.cleared.size());
+        assertFalse("nothing left held", ThreadSeen.hasHeld("a1", "t1", 0));
+        assertNothingReported();
+    }
+
+    @Test
+    public void aReactionToAnOlderMessageMarksTheChatSeenUpToItAlone() {
+        assertTrue(holdForReaction(receipt("t1", "m2"), SESSION));
+        react(SESSION, "t1", "m1", "s1", true, ON);
+        assertEquals(List.of("a1:t1/m1/s1"), chats.sent);
+        assertTrue("the chat stays unread", chats.cleared.isEmpty());
+        assertTrue("the newer message's receipt stays held", ThreadSeen.hasHeld("a1", "t1", 0));
+        assertFalse("the older message's own receipt goes through",
+                holdForReaction(receipt("t1", "m1"), SESSION));
+        assertTrue("the newer one is still held back", holdForReaction(receipt("t1", "m2"), SESSION));
+        assertNothingReported();
+    }
+
+    @Test
+    public void aReactionWithNothingHeldStillMarksSeenUpToIt() {
+        react(SESSION, "t1", "m1", "s2", true, ON);
+        assertEquals(List.of("a1:t1/m1/s2"), chats.sent);
+        assertTrue(chats.cleared.isEmpty());
+        assertFalse(holdForReaction(new Receipt("t1", "m1", "s2"), SESSION));
+    }
+
+    @Test
+    public void aReactionInAnotherChatLeavesThisOneHeld() {
+        assertTrue(holdForReaction(receipt("t1", "m1"), SESSION));
+        react(SESSION, "t2", "m9", "s2", true, ON);
+        assertEquals(List.of("a1:t2/m9/s2"), chats.sent);
+        assertTrue(ThreadSeen.hasHeld("a1", "t1", 0));
+    }
+
+    @Test
+    public void ownMessagesTakenBackReactionsAndASwitchedOffReactionSendNothing() {
+        assertTrue(holdForReaction(receipt("t1", "m2"), SESSION));
+        react(SESSION, "t1", "m1", "a1", true, ON);
+        react(SESSION, "t1", "m1", "s1", false, ON);
+        react(SESSION, "t1", "m2", "s1", false, ON);
+        react(SESSION, "t1", "m1", "s1", true, OFF);
+        react(SESSION, "t1", "m1", null, true, ON);
+        react(SESSION, "t1", "", "s1", true, ON);
+        ThreadSeen.reacted(SESSION, new Object(), new Message("m1", "s1"), "m1", true, ON, chats, clock);
+        assertTrue(chats.sent.isEmpty());
+        assertTrue(ThreadSeen.hasHeld("a1", "t1", 0));
+        assertNothingReported();
+    }
+
+    @Test
+    public void theReactionSwitchDecidesWhenTheHookAsks() {
+        assertTrue(holdForReaction(receipt("t1", "m1"), SESSION));
+        react(SESSION, "t1", "m1", "s1", true, ThreadSeen::marksOnReaction);
+        assertTrue("off to start", chats.sent.isEmpty());
+        Settings.MARK_SEEN_ON_REACTION.save(true);
+        react(SESSION, "t1", "m1", "s1", true, ThreadSeen::marksOnReaction);
+        assertEquals(List.of("a1:t1/m1/s1"), chats.sent);
+    }
+
+    @Test
+    public void aFailedReactionSendTakesItsMarkBack() {
+        chats.sendThrows = true;
+        react(SESSION, "t1", "m1", "s1", true, ON);
+        assertTrue(chats.sent.isEmpty());
+        assertTrue("the receipt is held back again", holdForReaction(receipt("t1", "m1"), SESSION));
+        chats.sendThrows = false;
+        HookStatus.clear();
+        react(SESSION, "t1", "m1", "s1", true, ON);
+        assertEquals("the held receipt goes on the next reaction", List.of("a1:t1/m1/s1"), chats.sent);
+    }
+
+    @Test
+    public void aReceiptHeldWithEveryLetGoSwitchOffIsntKept() {
+        assertTrue(ThreadSeen.hold(receipt("t1", "m1"), SESSION, ON, () -> false, OFF, OFF, OFF, chats, clock));
+        assertFalse(ThreadSeen.hasHeld("a1", "t1", 0));
+    }
+
     /** Holds a receipt with Mark a chat seen when you reply off and the header's check mark on (#458). */
     private boolean holdForButton(Receipt receipt, Session session) {
         return ThreadSeen.hold(receipt, session, ON, () -> false, OFF, ON, chats, clock);
@@ -1558,6 +1748,15 @@ public class ThreadSeenTest {
         }
     }
 
+    /** A message Instagram's mutation queue takes to send, with the keys of the chats it goes to. */
+    private static final class Sent {
+        final List<?> chats;
+
+        Sent(List<?> chats) {
+            this.chats = chats;
+        }
+    }
+
     private static final class Message {
         final String id;
         final String sender;
@@ -1602,6 +1801,7 @@ public class ThreadSeenTest {
         boolean storeThrows;
         boolean summaryThrows;
         boolean cursorThrows;
+        boolean sentThrows;
 
         @Override
         public Object cursorOf(Object reader) {
@@ -1673,6 +1873,12 @@ public class ThreadSeenTest {
         @Override
         public String composerThread(Object source) {
             return source instanceof Composer ? ((Composer) source).thread : null;
+        }
+
+        @Override
+        public List<?> sentChats(Object task) {
+            if (sentThrows) throw new ClassCastException("not a message");
+            return task instanceof Sent ? ((Sent) task).chats : null;
         }
 
         @Override

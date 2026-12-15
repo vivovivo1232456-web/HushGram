@@ -26,6 +26,7 @@ import app.morphe.patches.instagram.misc.extension.requireStatusMethod
 import app.morphe.patches.instagram.misc.extension.requireThisIntact
 import app.morphe.patches.instagram.misc.settings.settingsPatch
 import app.morphe.patches.shared.compat.AppCompatibilities
+import app.morphe.util.readOnly
 import com.android.tools.smali.dexlib2.AccessFlags
 import com.android.tools.smali.dexlib2.Opcode
 import com.android.tools.smali.dexlib2.iface.ClassDef
@@ -34,6 +35,7 @@ import com.android.tools.smali.dexlib2.iface.instruction.Instruction
 import com.android.tools.smali.dexlib2.iface.instruction.ReferenceInstruction
 import com.android.tools.smali.dexlib2.iface.reference.FieldReference
 import com.android.tools.smali.dexlib2.iface.reference.MethodReference
+import app.morphe.patches.instagram.misc.extension.modelMedia
 
 private const val PATCH = "Long press to zoom"
 internal const val LONG_PRESS_ZOOM = "$EXTENSION_PACKAGE/feed/LongPressZoom;"
@@ -41,7 +43,7 @@ internal const val ZOOM_TOUCH = "$LONG_PRESS_ZOOM->touch(Landroid/view/MotionEve
 internal const val ZOOM_PRESS = "$LONG_PRESS_ZOOM->press(Landroid/view/View;Ljava/lang/Object;)I"
 
 internal const val MEDIA_FRAME = "Lcom/instagram/ui/widget/framelayout/MediaFrameLayout;"
-private const val MEDIA = "Lcom/instagram/feed/media/Media;"
+private val BytecodePatchContext.MEDIA: String get() = modelMedia
 private const val MOTION_EVENT = "Landroid/view/MotionEvent;"
 internal const val GESTURE_DETECTOR = "Landroid/view/GestureDetector;"
 private const val SIMPLE_LISTENER = "Landroid/view/GestureDetector\$SimpleOnGestureListener;"
@@ -261,7 +263,7 @@ private fun BytecodePatchContext.mutable(method: Method): MutableMethod =
             it.returnType == method.returnType
     }
 
-private fun Method.code(): List<Instruction> = implementation?.instructions?.toList().orEmpty()
+private fun Method.code(): List<Instruction> = readOnly().implementation?.instructions?.toList().orEmpty()
 
 private fun Instruction.methodReference(): MethodReference? = (this as? ReferenceInstruction)?.reference as? MethodReference
 

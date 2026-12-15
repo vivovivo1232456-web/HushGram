@@ -12,7 +12,9 @@ import app.morphe.patcher.patch.PatchException
 import app.morphe.patcher.patch.bytecodePatch
 import app.morphe.patcher.util.proxy.mutableTypes.MutableMethod
 import app.morphe.patcher.util.smali.ExternalLabel
+import app.morphe.patches.instagram.direct.reels.viewerChatPatch
 import app.morphe.patches.instagram.misc.extension.EXTENSION_PACKAGE
+import app.morphe.patches.instagram.misc.extension.classesLoading
 import app.morphe.patches.instagram.misc.extension.classesLoadingString
 import app.morphe.patches.instagram.misc.extension.enableStatus
 import app.morphe.patches.instagram.misc.extension.freeLocalsAt
@@ -25,25 +27,39 @@ import app.morphe.patches.instagram.misc.settings.settingsPatch
 import app.morphe.patches.instagram.reels.sound.VIEWER_CONFIG
 import app.morphe.patches.instagram.reels.sound.VIEWER_SOURCE
 import app.morphe.patches.shared.compat.AppCompatibilities
+import app.morphe.util.readOnly
 import com.android.tools.smali.dexlib2.AccessFlags
 import com.android.tools.smali.dexlib2.Opcode
 import com.android.tools.smali.dexlib2.iface.Method
+import com.android.tools.smali.dexlib2.iface.instruction.FiveRegisterInstruction
 import com.android.tools.smali.dexlib2.iface.instruction.Instruction
+import com.android.tools.smali.dexlib2.iface.instruction.NarrowLiteralInstruction
 import com.android.tools.smali.dexlib2.iface.instruction.OneRegisterInstruction
 import com.android.tools.smali.dexlib2.iface.instruction.ReferenceInstruction
 import com.android.tools.smali.dexlib2.iface.instruction.RegisterRangeInstruction
 import com.android.tools.smali.dexlib2.iface.instruction.TwoRegisterInstruction
+import com.android.tools.smali.dexlib2.iface.instruction.WideLiteralInstruction
 import com.android.tools.smali.dexlib2.iface.reference.FieldReference
 import com.android.tools.smali.dexlib2.iface.reference.MethodReference
+import com.android.tools.smali.dexlib2.iface.reference.StringReference
 import com.android.tools.smali.dexlib2.immutable.reference.ImmutableFieldReference
 
 private const val PATCH = "Open reel links on that reel"
 internal const val REEL_LINKS = "$EXTENSION_PACKAGE/reels/ReelLinks;"
-internal const val REEL_LINKS_SKIP = "$REEL_LINKS->skipsCachedReels(Ljava/lang/Object;)I"
+internal const val REEL_LINKS_SKIP = "$REEL_LINKS->skipsCachedReels(Ljava/lang/Object;Ljava/lang/Object;)I"
 internal const val REEL_LINKS_HOLD =
     "$REEL_LINKS->holdsReels(Ljava/lang/Object;Ljava/lang/Object;Ljava/lang/Object;IIIII)I"
 internal const val REEL_LINKS_IN = "$REEL_LINKS->linkedReelIn(Ljava/lang/Object;)V"
 internal const val REEL_LINKS_COMMENT = "$REEL_LINKS->sharedCommentOpened(Ljava/lang/String;)V"
+internal const val REEL_LINKS_SHARER = "$REEL_LINKS->hidesLinkSharer()Z"
+
+/**
+ * The path of the request Instagram sends as a reel or post opened from someone's link loads (#935).
+ * It hands the server the link's share id (igshid) and the media's id, and the answer is the
+ * sharer's card with a Follow button, which the Reels viewer shows over the reel. ShortUrlFeedFragment
+ * asks the same for a post's short link. The build keeps it.
+ */
+internal const val SHARER_LOOKUP = "discover/external_link_sharing_user_info/"
 
 /**
  * The query parameters a tap on a comment shared in a chat reads from the comment's link, the
@@ -55,10 +71,16 @@ internal const val COMMENT_ON_REEL = "clips"
 private const val QUERY_PARAMETER = "Landroid/net/Uri;->getQueryParameter(Ljava/lang/String;)Ljava/lang/String;"
 
 /**
- * The flag name Instagram's Reels viewer loads as it builds the controller playing reels it kept on
- * the phone, right past the config's check for turning that off. The build keeps it.
+ * The MobileConfig flag Instagram's Reels viewer reads as it builds the controller playing reels it
+ * kept on the phone, whether the kept reels are off for the sync flow, a few instructions before the
+ * config's check for turning the controller off (07NO.A1K on 456's 386214574). 456 dropped the
+ * controller's getUiState trace the check was found by, and the method loads no string at all.
  */
-internal const val FLASH_UI_STATE = "android_purge_26_q3_ClipsFlashMediaUseCase_getUiState"
+// 459 moved it from 458's 0x81033100080c2e.
+internal const val FLASH_SYNC_FLAG = 0x81032f00080c20L
+
+/** How far before the config's flag read the sync flow's flag is loaded: its load, a cast, the read, its result and check. */
+private const val FLASH_SYNC_REACH = 6
 
 /**
  * The line Instagram logs as a chunk of reels from the network goes into a viewer, a little before
@@ -67,10 +89,11 @@ internal const val FLASH_UI_STATE = "android_purge_26_q3_ClipsFlashMediaUseCase_
 internal const val CHUNK_ADDED = "Add to UI"
 
 /**
- * The flag name the viewer's adapter loads first as it inserts reels at a position, which is how a
- * link's viewer puts the linked reel in. The build keeps it.
+ * The name the viewer's adapter logs as it inserts reels at a position, which is how a link's viewer
+ * puts the linked reel in (08YO.A0S on 456's 386214574). 456 dropped the insertClipsItemsAtPosition
+ * trace it was found by.
  */
-internal const val ITEMS_INSERTED = "android_purge_26_q2_ClipsViewerAdapter_insertClipsItemsAtPosition"
+internal const val ITEMS_INSERTED = "insertItems()"
 
 /** The call adding a chunk: the head item, the reels and five flags (first page, refreshing, loading, more pages, forward). */
 private val CHUNK_PARAMETERS = listOf("Ljava/util/List;", "Z", "Z", "Z", "Z", "Z")
@@ -98,8 +121,16 @@ private fun refuse(detail: String): Nothing = throw PatchException("$PATCH: $det
  * adapter's insert starts, which for a link's viewer is the linked reel going in.
  *
  * A comment shared in a chat is a link too (#662): tapping one on a reel opens a viewer from the chat
- * with only the reel's id, and the same chunk can land first. The patch tells the extension as the
- * tap reads what the comment was on, and the next chat viewer holds its chunks like a link's.
+ * with only the reel's id, built with the kept reels in front like a link's, and the same chunk can
+ * land first. The patch tells the extension as the tap reads what the comment was on, and the next
+ * chat viewer skips the kept reels and holds its chunks like a link's. In a chat with a Blend that
+ * viewer can open as the Blend's, still holding the chat (#804), so the check also hands over the
+ * config, which the extension reads through [viewerChatPatch]'s bridges.
+ *
+ * A link someone shared carries their share id, and as the reel opens Instagram asks the server who
+ * that is ([SHARER_LOOKUP]) to show their card with a Follow button over it (#935). The patch asks
+ * the extension right before the request is sent, and a yes jumps past the send, so no answer comes
+ * and no card shows.
  *
  * Found and checked before anything changes: a build that differs stops the patch naming what it
  * couldn't find.
@@ -108,11 +139,12 @@ private fun refuse(detail: String): Nothing = throw PatchException("$PATCH: $det
 val openReelLinksPatch = bytecodePatch(
     name = "Open reel links on that reel",
     description = "A reel link opens on the reel it points to, instead of another reel Instagram kept on your " +
-        "phone playing first. Starts on. Turn it off in HushGram settings > Reels.",
+        "phone playing first. Starts on. Turn it off in HushGram settings > Reels. The Hide who shared a link " +
+        "switch beside it starts off and drops the card naming whoever sent you the link.",
     default = true,
 ) {
     category("Fixes")
-    dependsOn(settingsPatch, instagramExtensionPatch)
+    dependsOn(settingsPatch, instagramExtensionPatch, viewerChatPatch)
     compatibleWith(*AppCompatibilities.instagram())
 
     execute {
@@ -121,10 +153,12 @@ val openReelLinksPatch = bytecodePatch(
         val chunk = findReelChunkSite()
         val insert = findLinkInsertSite(chunk.adapter)
         val comment = findSharedCommentSite()
+        val sharer = findSharerLookupSite()
         applyReelLinks(links)
         applyReelChunk(chunk)
         applyLinkInsert(insert)
         applySharedComment(comment)
+        applySharerLookup(sharer)
         enableStatus("reelLinks")
     }
 }
@@ -144,21 +178,22 @@ internal class ReelLinksSite(
 )
 
 internal fun BytecodePatchContext.findReelLinksSite(): ReelLinksSite {
-    val methods = classesLoadingString(FLASH_UI_STATE).flatMap { it.methods }.filter { loadsString(it, FLASH_UI_STATE) }
-    // The config's boolean flag, checked by an if-nez that falls through to the controller's flag name.
+    val methods = classesLoading(FLASH_SYNC_FLAG).flatMap { it.methods }.filter { it.syncFlagLoads().isNotEmpty() }
+    // The config's boolean flag, checked by an if-nez right after the sync flow flag's own if-nez.
     val sites = methods.flatMap { method ->
         val code = method.code()
+        val loads = method.syncFlagLoads()
         code.indices.filter { at ->
             val read = code[at]
             val field = (read as? ReferenceInstruction)?.reference as? FieldReference
             val check = code.getOrNull(at + 1)
             read.opcode == Opcode.IGET_BOOLEAN && field?.definingClass == VIEWER_CONFIG && field.type == "Z" &&
                 check?.opcode == Opcode.IF_NEZ && (check as OneRegisterInstruction).registerA == (read as TwoRegisterInstruction).registerA &&
-                (at + 2..at + 3).any { it in code.indices && stringLoadedAt(code, it) == FLASH_UI_STATE }
+                code.getOrNull(at - 1)?.opcode == Opcode.IF_NEZ && loads.any { it in at - FLASH_SYNC_REACH until at }
         }.map { method to it }
     }
     val (method, read) = sites.singleOrNull()
-        ?: refuse("expected one $VIEWER_CONFIG flag checked right before \"$FLASH_UI_STATE\", found ${sites.size}")
+        ?: refuse("expected one $VIEWER_CONFIG flag checked right after flag ${FLASH_SYNC_FLAG.toString(16)}, found ${sites.size}")
     val where = "${method.definingClass}->${method.name}"
     val index = read + 1
     if (index in method.jumpTargets()) refuse("something in $where jumps to the config's check")
@@ -180,7 +215,8 @@ internal fun BytecodePatchContext.findReelLinksSite(): ReelLinksSite {
 
 /**
  * In front of the config's check: read the viewer's source and OR [REEL_LINKS_SKIP]'s answer for it
- * into the flag, so a yes takes the branch Instagram takes when the config turns the controller off.
+ * and the config into the flag, so a yes takes the branch Instagram takes when the config turns the
+ * controller off.
  */
 internal fun BytecodePatchContext.applyReelLinks(site: ReelLinksSite) {
     val s = site.scratch
@@ -188,7 +224,7 @@ internal fun BytecodePatchContext.applyReelLinks(site: ReelLinksSite) {
         site.index,
         """
             iget-object v$s, v${site.config}, ${site.source}
-            invoke-static { v$s }, $REEL_LINKS_SKIP
+            invoke-static { v$s, v${site.config} }, $REEL_LINKS_SKIP
             move-result v$s
             or-int/2addr v${site.flag}, v$s
         """,
@@ -269,21 +305,30 @@ internal fun BytecodePatchContext.applyLinkInsert(method: Method) {
 
 /**
  * The method handling a tap on a comment shared in a chat, the index right after it reads what the
- * comment was on (where it next loads [COMMENT_ON_REEL] to compare), and the register holding it.
+ * comment was on (where it next compares that with [COMMENT_ON_REEL], or first with another type),
+ * and the register holding it.
  */
 internal class SharedCommentSite(val method: Method, val index: Int, val type: Int)
+
+/**
+ * How many other types the tap may compare what the comment was on with before [COMMENT_ON_REEL]:
+ * 459 compares it with "glimmer" first, keeping the answer for later, where 458 went straight to it.
+ */
+private const val OTHER_COMMENT_TYPES = 2
+
+private const val STRING_EQUALS = "Ljava/lang/String;->equals(Ljava/lang/Object;)Z"
 
 internal fun BytecodePatchContext.findSharedCommentSite(): SharedCommentSite {
     val methods = classesLoadingString(COMMENT_ID).flatMap { it.methods }
         .filter { loadsString(it, COMMENT_ID) && loadsString(it, COMMENT_MEDIA_TYPE) }
-    // const-string "media_type", getQueryParameter, move-result-object, then const-string "clips".
+    // const-string "media_type", getQueryParameter, move-result-object, then the comparisons with "clips".
     val sites = methods.flatMap { method ->
         val code = method.code()
         code.indices.filter { at ->
             stringLoadedAt(code, at) == COMMENT_MEDIA_TYPE &&
                 (code.getOrNull(at + 1) as? ReferenceInstruction)?.reference?.toString() == QUERY_PARAMETER &&
                 code.getOrNull(at + 2)?.opcode == Opcode.MOVE_RESULT_OBJECT &&
-                stringLoadedAt(code, at + 3) == COMMENT_ON_REEL
+                comparesWithReel(code, at + 3, (code[at + 2] as OneRegisterInstruction).registerA)
         }.map { method to it + 3 }
     }
     val (method, index) = sites.singleOrNull()
@@ -293,9 +338,102 @@ internal fun BytecodePatchContext.findSharedCommentSite(): SharedCommentSite {
     return SharedCommentSite(method, index, type)
 }
 
+/**
+ * Whether [code] from [from] on compares [type] with [COMMENT_ON_REEL] through String.equals, after at
+ * most [OTHER_COMMENT_TYPES] comparisons with other types whose answers go to other registers, so
+ * nothing in between writes [type], branches or calls anything else.
+ */
+private fun comparesWithReel(code: List<Instruction>, from: Int, type: Int): Boolean {
+    var at = from
+    repeat(OTHER_COMMENT_TYPES + 1) {
+        val load = code.getOrNull(at) ?: return false
+        if (load.opcode != Opcode.CONST_STRING && load.opcode != Opcode.CONST_STRING_JUMBO) return false
+        val text = ((load as ReferenceInstruction).reference as StringReference).string
+        val loaded = (load as OneRegisterInstruction).registerA
+        val compare = code.getOrNull(at + 1) as? FiveRegisterInstruction ?: return false
+        if (loaded == type || (compare as ReferenceInstruction).reference.toString() != STRING_EQUALS ||
+            compare.registerCount != 2 || compare.registerC != loaded || compare.registerD != type
+        ) {
+            return false
+        }
+        if (text == COMMENT_ON_REEL) return true
+        val answer = code.getOrNull(at + 2) ?: return false
+        if (answer.opcode != Opcode.MOVE_RESULT || (answer as OneRegisterInstruction).registerA == type) return false
+        at += 3
+    }
+    return false
+}
+
 /** Right after the tap reads what the shared comment was on: tell [REEL_LINKS_COMMENT] with it. */
 internal fun BytecodePatchContext.applySharedComment(site: SharedCommentSite) {
     mutable(site.method).addInstructions(site.index, "invoke-static/range { v${site.type} .. v${site.type} }, $REEL_LINKS_COMMENT")
+}
+
+/**
+ * The method building the request to [SHARER_LOOKUP], the index of the literal loaded for the call
+ * sending it (the request's trace marker, right before that call), the literal's register, and the
+ * index of the call.
+ */
+internal class SharerLookupSite(val method: Method, val marker: Int, val register: Int, val send: Int)
+
+/**
+ * The request's path, then its parameters and callback, then a static `(request, marker)V` call
+ * sending it, with the marker loaded right before. 0Z0M.A00 on 386314341 is the lookup alone, while
+ * 386314340 builds it in one case of a merged lambda's invoke, so the hook skips the send and never
+ * returns from the method.
+ */
+internal fun BytecodePatchContext.findSharerLookupSite(): SharerLookupSite {
+    val methods = classesLoadingString(SHARER_LOOKUP).flatMap { it.methods }.filter { loadsString(it, SHARER_LOOKUP) }
+    val sites = methods.flatMap { method ->
+        val code = method.code()
+        code.indices.filter { stringLoadedAt(code, it) == SHARER_LOOKUP }.mapNotNull { sendAfter(code, it) }.map { method to it }
+    }
+    val (method, send) = sites.singleOrNull()
+        ?: refuse("expected one request to \"$SHARER_LOOKUP\" sent by a static (request, marker)V call, found ${sites.size}")
+    val where = "${method.definingClass}->${method.name}"
+    val marker = send - 1
+    val jumps = method.jumpTargets()
+    if (marker in jumps || send in jumps) refuse("something in $where jumps to the send of \"$SHARER_LOOKUP\"")
+    val code = method.code()
+    val register = (code[marker] as OneRegisterInstruction).registerA
+    // A yes lands on what follows the send with the hook's answer in the marker's register, so that has
+    // to end the method or load something new into that register.
+    val next = code.getOrNull(send + 1) ?: refuse("$where ends with the send of \"$SHARER_LOOKUP\"")
+    val ends = next.opcode == Opcode.RETURN_VOID ||
+        (next.opcode == Opcode.SGET_OBJECT && (next as OneRegisterInstruction).registerA == register)
+    if (!ends) refuse("$where goes on past the send of \"$SHARER_LOOKUP\" with ${next.opcode.name}, not a return or a new v$register") // opcode-name-ok
+    return SharerLookupSite(method, marker, register, send)
+}
+
+/** The first static `(object, int)V` call after [from], when the instruction before it loads its int. */
+private fun sendAfter(code: List<Instruction>, from: Int): Int? {
+    val send = (from + 1 until code.size).firstOrNull { at ->
+        val call = (code[at] as? ReferenceInstruction)?.reference as? MethodReference
+        code[at].opcode == Opcode.INVOKE_STATIC && call != null && call.returnType == "V" &&
+            call.parameterTypes.map(Any::toString).let { it.size == 2 && it[0].startsWith("L") && it[1] == "I" }
+    } ?: return null
+    val call = code[send] as FiveRegisterInstruction
+    val marker = code.getOrNull(send - 1) as? NarrowLiteralInstruction ?: return null
+    return send.takeIf { call.registerCount == 2 && (marker as OneRegisterInstruction).registerA == call.registerD }
+}
+
+/**
+ * In front of the marker's load: ask [REEL_LINKS_SHARER], and on a yes jump past the call sending the
+ * request, so it's built but never sent and no card comes back. The marker's register is free there,
+ * since the marker is loaded into it next.
+ */
+internal fun BytecodePatchContext.applySharerLookup(site: SharerLookupSite) {
+    val method = mutable(site.method)
+    val register = site.register
+    method.addInstructionsWithLabels(
+        site.marker,
+        """
+            invoke-static { }, $REEL_LINKS_SHARER
+            move-result v$register
+            if-nez v$register, :sent
+        """,
+        ExternalLabel("sent", method.getInstruction(site.send + 1)),
+    )
 }
 
 /** The register holding `this` as an instance method starts: the first of its parameter registers. */
@@ -315,4 +453,12 @@ private fun BytecodePatchContext.mutable(method: Method): MutableMethod =
             it.returnType == method.returnType
     }
 
-private fun Method.code(): List<Instruction> = implementation?.instructions?.toList().orEmpty()
+private fun Method.code(): List<Instruction> = readOnly().implementation?.instructions?.toList().orEmpty()
+
+/** Where this method loads [FLASH_SYNC_FLAG]. */
+private fun Method.syncFlagLoads(): List<Int> {
+    val code = code()
+    return code.indices.filter {
+        code[it].opcode == Opcode.CONST_WIDE && (code[it] as WideLiteralInstruction).wideLiteral == FLASH_SYNC_FLAG
+    }
+}

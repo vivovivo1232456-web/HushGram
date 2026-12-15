@@ -29,7 +29,8 @@ val readWithoutSeenReceiptPatch = bytecodePatch(
     description = "Opening a chat no longer tells people you've seen their messages. You still see when they've " +
         "seen yours. Mark as read, or the check mark at the top of a chat, still tells them. With `Choose Seen in " +
         "each chat` on, an eye at the top of each chat holds or sends Seen in that chat alone, whichever way the " +
-        "main switch is. Ghost mode turns it on too. Starts off. Turn it on in HushGram settings > Messages.",
+        "main switch is. Ghost mode turns it on too. Starts off. Turn it on in HushGram settings > Messages. " +
+        "Meta can see this one.",
 ) {
     category("Ghost mode")
     dependsOn(settingsPatch, instagramExtensionPatch, ghostModeEntryPatch)
@@ -54,6 +55,8 @@ internal fun BytecodePatchContext.readWithoutSeenReceipt() {
     val unread = findKeepUnread(seen)
     val read = findReadHere(marks.chat)
     val reply = findReplySeen(seen)
+    val sent = findSentSeen(seen)
+    val react = findReactSeen(marks)
     val cursor = findLocalCursor(marks.messageClass)
     val button = findMarkReadButton()
     holdBackThreadSeen(seen)
@@ -62,6 +65,8 @@ internal fun BytecodePatchContext.readWithoutSeenReceipt() {
     keepChatsRead(read)
     if (cursor != null) keepCursorLocal(cursor)
     if (reply != null) writeReplySeen(reply)
+    if (sent != null) writeSentSeen(sent)
+    if (react != null) writeReactSeen(react)
     if (button != null) hookMarkReadButton(button)
 }
 

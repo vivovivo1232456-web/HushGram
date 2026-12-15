@@ -51,6 +51,11 @@ public class ReelSeekRoomTest {
         ReelSeekRoom.along(holder, INFO);
     }
 
+    /** The translation of a holder raised [lift] over Instagram's own [under], with the mark a lift carries. */
+    private static float raised(float under, int lift) {
+        return under - lift + ReelSeekRoom.MARK;
+    }
+
     /** Puts the holder in a layer beside a band whose caption's top is [top], as the reel's controls are laid out. */
     private View band(int top) {
         FrameLayout layer = new FrameLayout(RuntimeEnvironment.getApplication());
@@ -82,11 +87,11 @@ public class ReelSeekRoomTest {
     @Test
     public void theHolderGoesUpAndStaysPutOnceClear() {
         look(WINDOW);
-        assertEquals(-STRIP, holder.getTranslationY(), 0f);
+        assertEquals(raised(0f, STRIP), holder.getTranslationY(), 0f);
 
         // Already raised, the bar now ends at the strip's top: nothing more to do.
         look(WINDOW - STRIP);
-        assertEquals(-STRIP, holder.getTranslationY(), 0f);
+        assertEquals(raised(0f, STRIP), holder.getTranslationY(), 0f);
     }
 
     /** The viewer stopped short of the foot, as when a tab bar comes back. */
@@ -103,7 +108,8 @@ public class ReelSeekRoomTest {
         holder.setTranslationY(-10f);
 
         look(WINDOW);
-        assertEquals(-10f - STRIP, holder.getTranslationY(), 0f);
+        assertEquals(raised(-10f, STRIP), holder.getTranslationY(), 0f);
+        assertFalse("Instagram's translation is under the lift, so the pill leaves it", ReelSeekRoom.holdsUp(holder));
 
         look(WINDOW - STRIP - 300);
         assertEquals(-10f, holder.getTranslationY(), 0f);
@@ -116,9 +122,81 @@ public class ReelSeekRoomTest {
         holder.setTranslationY(0f);
 
         look(WINDOW);
-        assertEquals(-STRIP, holder.getTranslationY(), 0f);
+        assertEquals(raised(0f, STRIP), holder.getTranslationY(), 0f);
         look(WINDOW - STRIP);
-        assertEquals(-STRIP, holder.getTranslationY(), 0f);
+        assertEquals(raised(0f, STRIP), holder.getTranslationY(), 0f);
+    }
+
+    /**
+     * Wiped while the bar was hidden, as on the way to the home screen, the lift is already gone: taking it
+     * back as well pushed the holder down into the strip, and the next look left the bar there (#694).
+     */
+    @Test
+    public void aLiftInstagramWipedWhileHiddenIsNotTakenBackAgain() {
+        look(WINDOW);
+        holder.setTranslationY(0f);
+
+        ReelSeekRoom.keep(holder, false, 0, 0, 0);
+        assertEquals(0f, holder.getTranslationY(), 0f);
+
+        look(WINDOW);
+        assertEquals(raised(0f, STRIP), holder.getTranslationY(), 0f);
+        look(WINDOW - STRIP);
+        assertEquals(raised(0f, STRIP), holder.getTranslationY(), 0f);
+    }
+
+    /**
+     * #892: with the tab bar away, Instagram had the row down on the window's foot by a translation of its own
+     * as tall as the strip, so the lift cancelled it exactly. When the tab bar came back Instagram took its
+     * translation away, writing 0, which was all the lift had left too. The lift read as still in place, and
+     * taking it back pushed the row down by the strip, behind the tab bar, where it stayed.
+     */
+    @Test
+    public void aLiftThatCancelledInstagramsOwnIsNotTakenBackOnceInstagramDropsIt() {
+        holder.setTranslationY(STRIP);
+
+        look(WINDOW);
+        assertEquals("at its laid out place", raised(STRIP, STRIP), holder.getTranslationY(), 0f);
+
+        // The tab bar is back: Instagram writes 0, and the viewer now ends well above the strip.
+        holder.setTranslationY(0f);
+        look(WINDOW - STRIP - 300);
+        assertEquals("Instagram's 0 stays", 0f, holder.getTranslationY(), 0f);
+        look(WINDOW - STRIP - 300);
+        assertEquals(0f, holder.getTranslationY(), 0f);
+
+        // A lift still in place goes back to Instagram's own as before.
+        holder.setTranslationY(STRIP);
+        look(WINDOW);
+        look(WINDOW - STRIP - 300);
+        assertEquals(STRIP, holder.getTranslationY(), 0f);
+    }
+
+    /**
+     * #704: the glass pill raises the same row for the reels it knows, and takes this one's lift over. A lift
+     * with nothing under it, and the caption scroll that goes with it, are offered. Once the pill has written
+     * its own, the next look lets go of both without moving the row or the caption back.
+     */
+    @Test
+    public void aLiftThePillTookOverIsLetGo() {
+        View band = band(1500);
+        assertFalse("nothing up yet", ReelSeekRoom.holdsUp(holder));
+        look(WINDOW);
+        assertTrue(ReelSeekRoom.holdsUp(holder));
+        assertEquals(STRIP, band.getScrollY());
+        assertTrue(ReelSeekRoom.scrollsUp(band));
+        assertFalse("a band it never scrolled", ReelSeekRoom.scrollsUp(new FrameLayout(RuntimeEnvironment.getApplication())));
+
+        // The pill raises the row by its slot and gap, and scrolls the caption as far.
+        holder.setTranslationY(-180f);
+        band.scrollTo(0, 180);
+        assertFalse(ReelSeekRoom.holdsUp(holder));
+        assertFalse(ReelSeekRoom.scrollsUp(band));
+        look(WINDOW - 180);
+        assertEquals("the pill's lift stays", -180f, holder.getTranslationY(), 0f);
+        assertEquals("and its scroll", 180, band.getScrollY());
+        assertFalse(ReelSeekRoom.holdsUp(holder));
+        assertFalse(ReelSeekRoom.scrollsUp(band));
     }
 
     /** Instagram's drag times sit beside the holder in this row, so the row has to go up with the bar (#567). */
@@ -189,6 +267,16 @@ public class ReelSeekRoomTest {
         assertEquals(126, ReelSeekRoom.strip(126, 0, 135));
         assertEquals(135, ReelSeekRoom.strip(0, 0, 135));
         assertEquals(0, ReelSeekRoom.strip(0, 0, 0));
+    }
+
+    /** #903: with the bar on the gesture line only the navigation bar counts, where the phone reports one. */
+    @Test
+    public void onTheGestureLineOnlyTheNavigationBarCounts() {
+        assertEquals("off, the gesture area", 84, ReelSeekRoom.strip(63, 84, 135, false));
+        assertEquals("on, the bar alone", 63, ReelSeekRoom.strip(63, 84, 135, true));
+        assertEquals("no bar reported keeps the gesture area", 84, ReelSeekRoom.strip(0, 84, 135, true));
+        assertEquals("nothing reported keeps the height taken", 135, ReelSeekRoom.strip(0, 0, 135, true));
+        assertEquals("three buttons are the same either way", 126, ReelSeekRoom.strip(126, 126, 135, true));
     }
 
     /** Raised alone, the bar would land on the caption over it (#633). */

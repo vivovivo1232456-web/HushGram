@@ -41,6 +41,7 @@ import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import org.w3c.dom.Document
 import org.w3c.dom.Element
 import javax.xml.parsers.DocumentBuilderFactory
 import java.io.File
@@ -133,10 +134,15 @@ class PureBlackTest {
                     <style name="StoryCommentColorsDark" parent="IgdsSemanticColorsDark">
                         <item name="igds_color_elevated_background">@color/bds_grey_9_95_transparent</item>
                     </style>
+                    <style name="IgdsSemanticColorsDark">
+                        <item name="igds_color_elevated_background">@color/bds_grey_9</item>
+                        <item name="igds_color_highlight_background">@color/bds_grey_9</item>
+                    </style>
                 </resources>
             """.trimIndent().byteInputStream(),
         )
 
+        // The base dark palette last: an install without Prism reads its #ff262626 (#835).
         assertEquals(DARK_SHEETS, blackenSheets(styles))
 
         val items = styles.getElementsByTagName("item").let { list ->
@@ -156,6 +162,8 @@ class PureBlackTest {
                 "igds_color_elevated_background_dark" to "@color/igds_prism_gray_1500",
                 "igds_color_elevated_background" to "@color/abc_decor_view_status_guard_light",
                 "igds_color_elevated_background" to "@color/bds_grey_9_95_transparent",
+                "igds_color_elevated_background" to PURE_BLACK_COLOR,
+                "igds_color_highlight_background" to "@color/bds_grey_9",
             ),
             items,
         )
@@ -163,8 +171,9 @@ class PureBlackTest {
     }
 
     /**
-     * The story viewer's gray goes pure black in both dark styles that set it (#279). The light
-     * theme's style, a story's other grays and the sheets, which blackenSheets owns, stay.
+     * The story viewer's gray goes pure black in each dark style that sets it (#279), the base dark
+     * palette an install without Prism reads included (#835). The light theme's style, a story's
+     * other grays and the sheets, which blackenSheets owns, stay.
      */
     @Test
     fun theDarkStoriesGetPureBlack() {
@@ -189,7 +198,11 @@ class PureBlackTest {
             """.trimIndent().byteInputStream(),
         )
 
-        assertEquals(listOf("IgdsPrismGrayOverridesDark", "IgdsPrismSemanticColorsExperimentDark"), blackenStories(styles))
+        // The base dark palette too: an install without Prism reads its gray (#835).
+        assertEquals(
+            listOf("IgdsPrismGrayOverridesDark", "IgdsPrismSemanticColorsExperimentDark", "IgdsSemanticColorsDark"),
+            blackenStories(styles),
+        )
 
         val items = styles.getElementsByTagName("item").let { list ->
             (0 until list.length).map { list.item(it) as Element }.map { it.getAttribute("name") to it.textContent }
@@ -201,7 +214,7 @@ class PureBlackTest {
                 "igds_color_creation_tools_grey_09" to "@color/igds_prism_gray_09",
                 "igds_color_stories_loading_background" to PURE_BLACK_COLOR,
                 "igds_color_stories_loading_background" to "@color/igds_prism_gray_09",
-                "igds_color_stories_loading_background" to "@color/bds_grey_9",
+                "igds_color_stories_loading_background" to PURE_BLACK_COLOR,
             ),
             items,
         )
@@ -247,6 +260,47 @@ class PureBlackTest {
     }
 
     /**
+     * The toasts and snackbars go pure black in the dark theme's two palettes (#816), and the light
+     * theme's keep their gray, as does anything else those styles set.
+     */
+    @Test
+    fun theDarkToastsGetPureBlack() {
+        val styles = DocumentBuilderFactory.newInstance().newDocumentBuilder().parse(
+            """
+                <resources>
+                    <style name="IgdsPrismSemanticColorsExperimentDark">
+                        <item name="igds_color_tag_or_toast_background">@color/igds_prism_gray_09_alpha_95</item>
+                        <item name="igds_color_banner_background">@color/igds_prism_gray_09_alpha_95</item>
+                    </style>
+                    <style name="IgdsSemanticColorsDark">
+                        <item name="igds_color_tag_or_toast_background">@color/bds_grey_9_95_transparent</item>
+                        <item name="igds_color_toast_95_alpha_background">@color/igds_prism_gray_10_alpha_95</item>
+                        <item name="igds_color_toast_background">@color/igds_prism_gray_10_alpha_50</item>
+                    </style>
+                    <style name="IgdsSemanticColorsLight">
+                        <item name="igds_color_toast_95_alpha_background">@color/igds_prism_gray_10_alpha_95</item>
+                    </style>
+                </resources>
+            """.trimIndent().byteInputStream(),
+        )
+
+        assertEquals(TOAST_BACKGROUNDS, blackenToasts(styles))
+
+        val items = styles.getElementsByTagName("item").let { list ->
+            (0 until list.length).map { (list.item(it) as Element).textContent }
+        }
+        assertEquals(
+            listOf(
+                PURE_BLACK_COLOR, "@color/igds_prism_gray_09_alpha_95",
+                PURE_BLACK_COLOR, PURE_BLACK_COLOR, PURE_BLACK_COLOR,
+                "@color/igds_prism_gray_10_alpha_95",
+            ),
+            items,
+        )
+        assertEquals("a second pass finds nothing", emptyList<String>(), blackenToasts(styles))
+    }
+
+    /**
      * The newer comments screen's theme gets pure black behind the comments and on the sheet, so a
      * picture's rounded corners stop showing gray (#538). Its dividers, its text and another style's
      * backgrounds stay.
@@ -287,13 +341,13 @@ class PureBlackTest {
     }
 
     /**
-     * A Likes row's normal fill goes pure black (#248), in the form a decoded file may spell it, and
-     * its pressed fill keeps its own attribute so a press still shows.
+     * A Likes row's normal fill goes to HushGram's own attribute (#248, #639), in the form a decoded
+     * file may spell it, and its pressed fill keeps its own attribute so a press still shows.
      */
     @Test
-    fun theLikesRowGetsPureBlackAndKeepsItsPress() {
+    fun theLikesRowFillsWithItsOwnAttributeAndKeepsItsPress() {
         for (spelled in listOf("?$ROW_BACKGROUND", "?attr/$ROW_BACKGROUND")) {
-            val row = DocumentBuilderFactory.newInstance().newDocumentBuilder().parse(
+            val row = parse(
                 """
                     <selector xmlns:android="http://schemas.android.com/apk/res/android">
                         <item android:state_pressed="true">
@@ -303,16 +357,128 @@ class PureBlackTest {
                             <shape><solid android:color="$spelled"/></shape>
                         </item>
                     </selector>
-                """.trimIndent().byteInputStream(),
+                """,
             )
 
-            assertEquals(1, blackenRow(row))
+            assertEquals(1, routeRow(row))
 
             val solids = row.getElementsByTagName("solid").let { list ->
                 (0 until list.length).map { (list.item(it) as Element).getAttribute("android:color") }
             }
-            assertEquals(listOf("?${ROW_BACKGROUND}_pressed", PURE_BLACK_COLOR), solids)
-            assertEquals("a second pass finds nothing", 0, blackenRow(row))
+            assertEquals(listOf("?${ROW_BACKGROUND}_pressed", "?attr/$ROW_ATTRIBUTE"), solids)
+            assertEquals("a second pass finds nothing", 0, routeRow(row))
+        }
+    }
+
+    /**
+     * Every style that sets the row's old attribute gives the row's own one pure black, the light
+     * theme's too, as the row was before (#248). A style setting only the pressed shade, or the row's
+     * attribute already, keeps what it had.
+     */
+    @Test
+    fun theRowStylesGetPureBlack() {
+        val styles = parse(
+            """
+                <resources>
+                    <style name="IgdsPrismGrayOverridesDark">
+                        <item name="$ROW_BACKGROUND">@color/igds_prism_gray_09</item>
+                    </style>
+                    <style name="IgdsSemanticColorsLight">
+                        <item name="$ROW_BACKGROUND">@color/bds_grey_9</item>
+                    </style>
+                    <style name="Pressed">
+                        <item name="${ROW_BACKGROUND}_pressed">@color/igds_prism_gray_08</item>
+                    </style>
+                    <style name="HushGramClassicBackgrounds_dark">
+                        <item name="$ROW_BACKGROUND">@color/hushgram_classic_background_dark_raised</item>
+                        <item name="$ROW_ATTRIBUTE">@color/hushgram_classic_background_dark_raised</item>
+                    </style>
+                </resources>
+            """,
+        )
+
+        assertEquals(listOf("IgdsPrismGrayOverridesDark", "IgdsSemanticColorsLight"), blackenRowStyles(styles))
+
+        assertEquals(
+            mapOf(
+                "IgdsPrismGrayOverridesDark" to listOf(ROW_BACKGROUND to "@color/igds_prism_gray_09", ROW_ATTRIBUTE to PURE_BLACK_COLOR),
+                "IgdsSemanticColorsLight" to listOf(ROW_BACKGROUND to "@color/bds_grey_9", ROW_ATTRIBUTE to PURE_BLACK_COLOR),
+                "Pressed" to listOf("${ROW_BACKGROUND}_pressed" to "@color/igds_prism_gray_08"),
+                "HushGramClassicBackgrounds_dark" to listOf(
+                    ROW_BACKGROUND to "@color/hushgram_classic_background_dark_raised",
+                    ROW_ATTRIBUTE to "@color/hushgram_classic_background_dark_raised",
+                ),
+            ),
+            styleItems(styles),
+        )
+        assertEquals("a second pass finds nothing", emptyList<String>(), blackenRowStyles(styles))
+
+        val attrs = parse("<resources><attr name=\"$ROW_BACKGROUND\" format=\"reference|color\" /></resources>")
+        assertTrue(declareRowAttribute(attrs))
+        assertTrue("declared once", !declareRowAttribute(attrs))
+        val declared = attrs.getElementsByTagName("attr").let { list -> (0 until list.length).map { list.item(it) as Element } }
+        assertEquals(listOf(ROW_BACKGROUND, ROW_ATTRIBUTE), declared.map { it.getAttribute("name") })
+        assertEquals("color", declared.last().getAttribute("format"))
+    }
+
+    /**
+     * With Classic colors and Backgrounds in the accent color, a dark style's Likes row takes the
+     * sheet's raised shade whichever patch runs first, Instagram's own styles keep pure black, and the
+     * light styles leave the row alone (#639).
+     */
+    @Test
+    fun theDarkBackgroundStylesGiveTheRowTheirRaisedShadeInEitherOrder() {
+        val uses = setOf(AccentUse("igds_color_link", AccentRole.LINK_ON_DARK, 0xff))
+        val instagram = """
+            <style name="IgdsPrismGrayOverridesDark">
+                <item name="$ROW_BACKGROUND">@color/igds_prism_gray_09</item>
+            </style>
+        """
+        val raised = "@color/${classicColor(IconTheme.DARK, BackgroundStep.RAISED)}"
+        for (pureBlackFirst in listOf(true, false)) {
+            val attrs = parse(
+                "<resources>" + listOf("igds_color_primary_background", "igds_color_elevated_background", ROW_BACKGROUND)
+                    .joinToString("") { "<attr name=\"$it\" format=\"reference|color\" />" } + "</resources>",
+            )
+            val styles = parse("<resources>$instagram</resources>")
+            val colors = parse("<resources />")
+            fun accent() {
+                addAccentResources(uses, attrs, colors, styles)
+                addWallpaperResources(uses, attrs, colors, parse("<resources />"), styles)
+            }
+            if (pureBlackFirst) {
+                declareRowAttribute(attrs)
+                assertEquals(listOf("IgdsPrismGrayOverridesDark"), blackenRowStyles(styles))
+                accent()
+            } else {
+                accent()
+                assertEquals(listOf("IgdsPrismGrayOverridesDark"), blackenRowStyles(styles))
+                declareRowAttribute(attrs)
+            }
+            val items = styleItems(styles).mapValues { it.value.toMap() }
+            val what = if (pureBlackFirst) "Pure black first" else "the accent first"
+            assertEquals("$what: Instagram's row", PURE_BLACK_COLOR, items.getValue("IgdsPrismGrayOverridesDark")[ROW_ATTRIBUTE])
+            assertEquals("$what: the classic row", raised, items.getValue(classicStyle(IconTheme.DARK))[ROW_ATTRIBUTE])
+            assertEquals(
+                "$what: the classic sheet",
+                raised,
+                items.getValue(classicStyle(IconTheme.DARK))["igds_color_elevated_background"],
+            )
+            assertEquals(
+                "$what: the accent row",
+                "@color/${backgroundColor("PURPLE", IconTheme.DARK, BackgroundStep.RAISED)}",
+                items.getValue(backgroundStyle("PURPLE", IconTheme.DARK))[ROW_ATTRIBUTE],
+            )
+            assertTrue("$what: the wallpaper row", ROW_ATTRIBUTE in items.getValue(backgroundStyle(WALLPAPER, IconTheme.DARK)))
+            assertTrue(
+                "$what: no light style sets the row",
+                items.filterKeys { it.endsWith("_light") }.values.none { ROW_ATTRIBUTE in it },
+            )
+            assertEquals(
+                "$what: declared once",
+                1,
+                attrs.getElementsByTagName("attr").let { list -> (0 until list.length).count { (list.item(it) as Element).getAttribute("name") == ROW_ATTRIBUTE } },
+            )
         }
     }
 
@@ -353,11 +519,12 @@ class PureBlackTest {
     }
 
     /**
-     * On every build of Instagram 452, decoded as Manager decodes it: the three dark styles hold
-     * a sheet's gray (on the two overlays the #ff191c1f a reel's menu showed, #171) and lose it to
-     * pure black, and every other style that sets a sheet's color, the light theme's among them,
-     * keeps the one it had. The two dark styles that set the story viewer's #ff25292e (#279) lose
-     * it the same way, and the light theme's stories keep it.
+     * On every build of Instagram 452, decoded as Manager decodes it: the four dark styles hold
+     * a sheet's gray (on the two overlays the #ff191c1f a reel's menu showed, #171, and on the base
+     * palette an install without Prism reads, #ff262626, #835) and lose it to pure black, and every
+     * other style that sets a sheet's color, the light theme's among them, keeps the one it had. The
+     * three dark styles that set the story viewer's gray (#279) lose it the same way, and the light
+     * theme's stories keep it.
      */
     @Test
     fun eachBuildsDarkSheetsGoPureBlackAndEveryOtherSheetStays() {
@@ -383,19 +550,25 @@ class PureBlackTest {
                         Regex("""<color name="igds_prism_gray_1500">#(ff)?191c1f</color>""", RegexOption.IGNORE_CASE)
                             .containsMatchIn(File(res, "values/colors.xml").readText()),
                     )
+                    // 457 folded igds_prism_gray_09 into the camera settings' gray of the same value.
+                    val storyGray = "camera_settings_secondary_background"
                     assertTrue(
                         "$code: the story viewer's gray is #ff25292e",
-                        Regex("""<color name="igds_prism_gray_09">#(ff)?25292e</color>""", RegexOption.IGNORE_CASE)
+                        Regex("""<color name="$storyGray">#(ff)?25292e</color>""", RegexOption.IGNORE_CASE)
                             .containsMatchIn(File(res, "values/colors.xml").readText()),
                     )
                     val before = attributeColors(res, SHEET_BACKGROUND)
                     val storiesBefore = attributeColors(res, STORY_BACKGROUND)
                     assertEquals(
                         "$code: the dark stories' gray",
-                        darkStories.associateWith { "@color/igds_prism_gray_09" },
+                        mapOf(
+                            "values/IgdsPrismSemanticColorsExperimentDark" to "@color/$storyGray",
+                            "values/IgdsPrismGrayOverridesDark" to "@color/$storyGray",
+                            "values/IgdsSemanticColorsDark" to "@color/bds_grey_9",
+                        ),
                         storiesBefore.filterKeys { it in darkStories },
                     )
-                    assertEquals("$code: the light stories' gray", "@color/igds_prism_gray_09", storiesBefore[light])
+                    assertEquals("$code: the light stories' gray", "@color/$storyGray", storiesBefore[light])
                     val menusBefore = attributeColors(res, MENU_BACKGROUND)
                     assertEquals(
                         "$code: the dark menus' grays",
@@ -408,14 +581,34 @@ class PureBlackTest {
                         },
                     )
                     assertTrue("$code: the light theme sets a menu's color", lightMenu in menusBefore)
+                    val toastsBefore = TOAST_BACKGROUNDS.associateWith { attributeColors(res, it) }
+                    assertEquals(
+                        "$code: the dark toasts' grays",
+                        mapOf(
+                            "igds_color_toast_95_alpha_background" to mapOf("values/IgdsSemanticColorsDark" to "@color/igds_prism_gray_10_alpha_95"),
+                            "igds_color_toast_background" to mapOf("values/IgdsSemanticColorsDark" to "@color/igds_prism_gray_10_alpha_50"),
+                            "igds_color_tag_or_toast_background" to mapOf(
+                                "values/IgdsSemanticColorsDark" to "@color/bds_grey_9_95_transparent",
+                                "values/IgdsPrismSemanticColorsExperimentDark" to "@color/igds_prism_gray_09_alpha_95",
+                            ),
+                        ),
+                        toastsBefore.mapValues { (_, styles) -> styles.filterKeys { it.removePrefix("values/") in DARK_TOASTS } },
+                    )
+                    assertTrue("$code: the light theme sets a toast's color", toastsBefore.values.all { lightMenu in it })
                     assertEquals(
                         "$code: the dark sheets' grays",
                         mapOf(
                             "values/IgdsPrismSemanticColorsExperimentDark" to "@color/igds_prism_gray_10",
                             "values/IgdsPrismGrayOverridesDark" to "@color/igds_prism_gray_1500",
                             "values/IgdsElevatedBackgroundFixDark" to "@color/igds_prism_gray_1500",
+                            "values/IgdsSemanticColorsDark" to "@color/bds_grey_9",
                         ),
                         before.filterKeys { it in dark },
+                    )
+                    assertTrue(
+                        "$code: the base dark palette's sheet gray is #ff262626 (#835)",
+                        Regex("""<color name="bds_grey_9">#(ff)?262626</color>""", RegexOption.IGNORE_CASE)
+                            .containsMatchIn(File(res, "values/colors.xml").readText()),
                     )
                     assertTrue("$code: the light theme sets a sheet's color", light in before)
                     val darkLaunch = "values-night-v31/$INSTAGRAM_LAUNCH_THEME"
@@ -437,6 +630,9 @@ class PureBlackTest {
                         commentAttributes.associateWith { attributeColors(res, it)[comments] },
                     )
                     val primaryBefore = attributeColors(res, "igds_color_primary_background")
+                    val rowBefore = attributeColors(res, ROW_BACKGROUND)
+                    assertTrue("$code: some style sets the row's gray", rowBefore.isNotEmpty())
+                    assertTrue("$code: no style sets the row's own attribute yet", attributeColors(res, ROW_ATTRIBUTE).isEmpty())
 
                     context.blackenThemes()
 
@@ -468,6 +664,12 @@ class PureBlackTest {
                     )
                     assertEquals("$code: every other menu style", menusBefore - darkMenus, menusAfter - darkMenus)
                     assertNotEquals("$code: the light menu", PURE_BLACK_COLOR, menusAfter[lightMenu])
+                    for ((attribute, stylesBefore) in toastsBefore) {
+                        val stylesAfter = attributeColors(res, attribute)
+                        val darkToasts = stylesBefore.keys.filter { it.removePrefix("values/") in DARK_TOASTS }
+                        assertEquals("$code: the dark $attribute (#816)", darkToasts.associateWith { PURE_BLACK_COLOR }, stylesAfter.filterKeys { it in darkToasts })
+                        assertEquals("$code: every other style's $attribute", stylesBefore - darkToasts, stylesAfter - darkToasts)
+                    }
                     assertEquals(
                         "$code: the comments theme (#538)",
                         mapOf(
@@ -479,15 +681,27 @@ class PureBlackTest {
                         commentAttributes.associateWith { attributeColors(res, it)[comments] },
                     )
                     val primaryAfter = attributeColors(res, "igds_color_primary_background")
+                    // 457 names Prism's black camera_settings_background, a color of the same value.
+                    val blacks = setOf(PRISM_BLACK_COLOR) + prismBlackColors(File(res, "values/colors.xml").readText())
                     assertEquals(
                         "$code: every other style's background but the prism black ones",
-                        (primaryBefore - comments).filterValues { it != PRISM_BLACK_COLOR },
-                        (primaryAfter - comments).filterKeys { primaryBefore[it] != PRISM_BLACK_COLOR },
+                        (primaryBefore - comments).filterValues { it !in blacks },
+                        (primaryAfter - comments).filterKeys { primaryBefore[it] !in blacks },
                     )
                     val row = File(res, "drawable/$ROW_DRAWABLE.xml").readText()
-                    assertTrue("$code: the Likes row goes black (#248)\n$row", PURE_BLACK_COLOR in row)
+                    assertTrue("$code: the Likes row fills with its own attribute (#639)\n$row", "?attr/$ROW_ATTRIBUTE" in row)
                     assertTrue("$code: its press keeps its gray\n$row", "${ROW_BACKGROUND}_pressed" in row)
                     assertTrue("$code: its normal fill is gone\n$row", !Regex("""$ROW_BACKGROUND\b""").containsMatchIn(row))
+                    assertEquals(
+                        "$code: every style setting the row's gray makes the row black (#248)",
+                        rowBefore.keys.associateWith { PURE_BLACK_COLOR },
+                        attributeColors(res, ROW_ATTRIBUTE),
+                    )
+                    assertEquals("$code: the row's gray itself stays", rowBefore, attributeColors(res, ROW_BACKGROUND))
+                    assertTrue(
+                        "$code: attrs.xml declares the row's attribute",
+                        Regex("""<attr [^>]*name="$ROW_ATTRIBUTE"""").containsMatchIn(File(res, "values/attrs.xml").readText()),
+                    )
                 }
             } finally {
                 work.deleteRecursively()
@@ -745,6 +959,57 @@ class PureBlackTest {
     }
 
     /**
+     * An avatar with both arms of its ring inlined reads the tint where its own "new" flag falls
+     * through and another color where it branches (`LX/0U2I;->invoke` on 386113918). The new arm's
+     * color is the tint, and the other one stays everywhere.
+     */
+    @Test
+    fun anAvatarReadingTwoColorsTakesItsNewArmsColor() {
+        val avatar = "Lfixture/Avatar;"
+        val row = "Lfixture/Row;"
+        val patch = newRowContext(
+            classDef(avatar, """
+                const-string v0, "com.instagram.newsfeed.compose.ui.StartAvatar.<anonymous> (NewsfeedStoryRow.kt:359)"
+                iget-boolean v0, v5, $avatar->isNew:Z
+                if-eqz v0, :old
+                iget-wide v1, v5, $FAKE_THEME->tint:J
+                goto :ring
+                :old
+                iget-wide v1, v5, $FAKE_THEME->f0:J
+                :ring
+                return-void
+            """),
+            classDef(row, """
+                const-string v0, "com.instagram.newsfeed.fragment.NewsfeedRow.<anonymous> (NewsfeedYouComposeFragment.kt:3634)"
+                iget-wide v1, v5, $FAKE_THEME->f0:J
+                iget-wide v3, v5, $FAKE_THEME->tint:J
+                return-void
+            """),
+        )
+
+        assertEquals(listOf(avatar to 3, row to 2), patch.findNewRowTintReads().map { it.type to it.index })
+    }
+
+    /** Two colors split by a flag that isn't the avatar's own still don't say which is the tint. */
+    @Test
+    fun anAvatarSplittingOnAnotherClassesFlagFails() {
+        val patch = newRowContext(classDef("Lfixture/Avatar;", """
+            const-string v0, "com.instagram.newsfeed.compose.ui.StartAvatar.<anonymous> (NewsfeedStoryRow.kt:359)"
+            iget-boolean v0, v5, Lfixture/Other;->isNew:Z
+            if-eqz v0, :old
+            iget-wide v1, v5, $FAKE_THEME->tint:J
+            goto :ring
+            :old
+            iget-wide v1, v5, $FAKE_THEME->f0:J
+            :ring
+            return-void
+        """))
+
+        val failure = assertThrows(PatchException::class.java) { patch.findNewRowTintReads() }
+        assertTrue(failure.message!!, "color" in failure.message!!)
+    }
+
+    /**
      * A merged lambda's invoke holding an avatar label that reads no color isn't the avatar, even when
      * another arm's body in its class reads the theme (`LX/0C5a;->invoke` beside `A04` on 386014714).
      */
@@ -784,6 +1049,36 @@ class PureBlackTest {
 
         val failure = assertThrows(PatchException::class.java) { patch.findNewRowTintReads() }
         assertTrue(failure.message!!, "found 2" in failure.message!!)
+    }
+
+    /**
+     * 456 starts a trace with its key alone, so the avatar's and a new row's keys stand in for their
+     * labels (`LX/0R30;->invoke` and `LX/0OKO;->invoke` on 386214574). Another key reads as no label.
+     */
+    @Test
+    fun theTraceKeysOfTheAvatarAndARowStandInForTheirLabels() {
+        val avatar = "Lfixture/Avatar;"
+        val row = "Lfixture/Row;"
+        val other = "Lfixture/OtherRow;"
+        val patch = newRowContext(
+            classDef(avatar, """
+                const v0, 0x676a129d
+                iget-wide v1, v5, $FAKE_THEME->tint:J
+                return-void
+            """),
+            classDef(row, """
+                const v0, 0xabc6d658
+                iget-wide v1, v5, $FAKE_THEME->tint:J
+                return-void
+            """),
+            classDef(other, """
+                const v0, 0x676a129e
+                iget-wide v1, v5, $FAKE_THEME->tint:J
+                return-void
+            """),
+        )
+
+        assertEquals(listOf(avatar to 1, row to 1), patch.findNewRowTintReads().map { it.type to it.index }.sortedBy { it.first })
     }
 
     /** No class making a theme from Prism's tint means an update the patch hasn't seen. */
@@ -992,6 +1287,37 @@ class PureBlackTest {
         assertTrue("another composable", patch.code(other).none { (it as? ReferenceInstruction)?.reference?.toString() == NOTE_CARD })
     }
 
+    /**
+     * 458's card moves each color into a second register right beside the fill. The hook goes after
+     * those copies, where the paths meet, and the copy takes the hooked fill again.
+     */
+    @Test
+    fun aNoteCardCopyingItsFillTakesTheHookedFillIntoTheCopy() {
+        val patch = PatchContexts.of(listOf(noteCard(NOTE_CARD_TYPE, "${NOTE_CARD_TRACE}NotesTrayBubbleCard.kt:88)", copy = 22)))
+
+        patch.blackenNoteCards()
+
+        val code = patch.code(NOTE_CARD_TYPE)
+        val call = code[17] as Instruction3rc
+        assertEquals("the hook goes where the paths meet, after the copy", NOTE_CARD, call.reference.toString())
+        assertEquals("on the fill", 16, call.startRegister)
+        assertEquals(16, (code[18] as OneRegisterInstruction).registerA)
+        assertEquals("the copy takes the hooked fill", Opcode.MOVE_WIDE_16, code[19].opcode)
+        assertEquals(listOf(22, 16), (code[19] as TwoRegisterInstruction).let { listOf(it.registerA, it.registerB) })
+        assertEquals("after the made color's copy", 22, (code[16] as OneRegisterInstruction).registerA)
+        assertEquals("the handed color jumps onto the hook", 17, (code[6] as BuilderOffsetInstruction).target.location.index)
+        assertEquals("so does the theme's", 17, (code[12] as BuilderOffsetInstruction).target.location.index)
+    }
+
+    /** A card copying its fill on some paths only leaves the copy without the fill where they meet, so the patch fails. */
+    @Test
+    fun aNoteCardCopyingItsFillOnOnePathFails() {
+        val patch = PatchContexts.of(listOf(noteCard(NOTE_CARD_TYPE, "${NOTE_CARD_TRACE}NotesTrayBubbleCard.kt:88)", copy = 22, copiedOnEveryPath = false)))
+
+        val failure = assertThrows(PatchException::class.java) { patch.blackenNoteCards() }
+        assertTrue(failure.message!!, "one register" in failure.message!!)
+    }
+
     /** A card whose paths fill different registers doesn't say which is the fill, so the patch fails. */
     @Test
     fun aNoteCardWithoutOneFillFails() {
@@ -999,6 +1325,58 @@ class PureBlackTest {
 
         val failure = assertThrows(PatchException::class.java) { patch.blackenNoteCards() }
         assertTrue(failure.message!!, "one register" in failure.message!!)
+    }
+
+    /**
+     * 459's 32-bit ARM card reads each color straight into its fill below v16, with no move, and
+     * reads other colors over the register it took their object from on their way elsewhere. Those
+     * scratch reads land nowhere, so the fill is still the one register, and the hook goes where the
+     * paths meet after its last read.
+     */
+    @Test
+    fun aNoteCardReadingItsFillStraightInTakesTheHookWhereThePathsMeet() {
+        val mutable = MutableMethod(
+            ImmutableMethod(
+                NOTE_CARD_TYPE, "A08", listOf(ImmutableMethodParameter(NOTE_CUSTOM_THEME, null, null)), "V",
+                AccessFlags.PUBLIC.value or AccessFlags.STATIC.value, null, null,
+                ImmutableMethodImplementation(34, emptyList(), null, null),
+            ),
+        )
+        mutable.addInstructionsWithLabels(0, """
+            const-string v0, "${NOTE_CARD_TRACE}NotesTrayBubbleCard.kt:88)"
+            move-object/from16 v1, p0
+            move-object v2, v5
+            iget-wide v2, v2, $FAKE_THEME->text:J
+            invoke-static/range { v2 .. v3 }, Lfixture/Surface;->text(J)V
+            if-eqz v1, :themed
+            iget-wide v8, v1, $NOTE_CUSTOM_THEME->fill:J
+            goto :filled
+            :themed
+            iget-wide v8, v5, $FAKE_THEME->notes:J
+            :filled
+            move-object v2, v5
+            iget-wide v2, v2, $FAKE_THEME->text:J
+            move-wide/from16 v20, v8
+            invoke-static/range { v20 .. v21 }, Lfixture/Surface;->draw(J)V
+            return-void
+        """.trimIndent())
+        val card = ImmutableClassDef(NOTE_CARD_TYPE, AccessFlags.PUBLIC.value, "Ljava/lang/Object;", null, null, null, emptyList(),
+            listOf(ImmutableMethod.of(mutable)))
+        val patch = PatchContexts.of(listOf(card))
+
+        patch.blackenNoteCards()
+
+        val code = patch.code(NOTE_CARD_TYPE)
+        val call = code[9] as Instruction3rc
+        assertEquals("the hook goes where the paths meet", NOTE_CARD, call.reference.toString())
+        assertEquals("on the fill", 8, call.startRegister)
+        assertEquals(2, call.registerCount)
+        assertEquals(Opcode.MOVE_RESULT_WIDE, code[10].opcode)
+        assertEquals(8, (code[10] as OneRegisterInstruction).registerA)
+        assertEquals("after the theme's read", Opcode.IGET_WIDE, code[8].opcode)
+        assertEquals("the handed color jumps onto the hook", 9, (code[7] as BuilderOffsetInstruction).target.location.index)
+        assertEquals("the theme's path still has its read", 8, (code[5] as BuilderOffsetInstruction).target.location.index)
+        assertEquals("the card reads what the hook answered", 8, (code[13] as TwoRegisterInstruction).registerB)
     }
 
     @Test
@@ -1012,9 +1390,13 @@ class PureBlackTest {
     /**
      * A note card the way 454 builds one: the handed color and the theme's are read into v16 (the
      * theme's on the path where [themed] says), a text color goes to v30, and a note's own theme
-     * makes the color last, all meeting at :filled.
+     * makes the color last, all meeting at :filled. With [copy], each color moved into the fill is
+     * moved into that register too, as 458 does (on every path but the handed color's unless
+     * [copiedOnEveryPath]).
      */
-    private fun noteCard(type: String, trace: String, themed: Int = 16): ClassDef {
+    private fun noteCard(type: String, trace: String, themed: Int = 16, copy: Int? = null, copiedOnEveryPath: Boolean = true): ClassDef {
+        fun copyOf(source: Int, always: Boolean = true) =
+            if (copy != null && (always || copiedOnEveryPath)) "move-wide/from16 v$copy, v$source" else ""
         val mutable = MutableMethod(
             ImmutableMethod(
                 type, "A08", listOf(ImmutableMethodParameter(NOTE_CUSTOM_THEME, null, null)), "V",
@@ -1028,16 +1410,19 @@ class PureBlackTest {
             if-eqz v1, :themed
             iget-wide v2, v1, $NOTE_CUSTOM_THEME->fill:J
             move-wide/from16 v16, v2
+            ${copyOf(2, always = false)}
             goto :filled
             :themed
             iget-wide v4, v5, $FAKE_THEME->notes:J
             move-wide/from16 v$themed, v4
+            ${copyOf(4)}
             iget-wide v6, v5, $FAKE_THEME->text:J
             move-wide/from16 v30, v6
             if-nez v0, :filled
             invoke-static { v0 }, Lfixture/Compose;->parse(Ljava/lang/String;)J
             move-result-wide v18
             move-wide/from16 v16, v18
+            ${copyOf(18)}
             :filled
             move-wide/from16 v20, v16
             invoke-static/range { v20 .. v21 }, Lfixture/Surface;->draw(J)V
@@ -1068,12 +1453,19 @@ class PureBlackTest {
         assertEquals("${label}: on the whole color", 2, call.registerCount)
         assertEquals("${label}: the fill comes back", Opcode.MOVE_RESULT_WIDE, code[at + 1].opcode)
         assertEquals("${label}: into the fill", fill, (code[at + 1] as OneRegisterInstruction).registerA)
-        assertEquals("${label}: right after the fill's last write", fill, (code[at - 1] as OneRegisterInstruction).registerA)
+        // From 458 Redex copies each color into a second register beside the fill: those copies come
+        // between the fill's write and the hook, and take the hooked fill again after it.
+        val again = code.drop(at + 2).takeWhile { it.opcode == Opcode.MOVE_WIDE_16 && (it as TwoRegisterInstruction).registerB == fill }
+            .map { (it as OneRegisterInstruction).registerA }
+        val stockCopies = code.subList(at - again.size, at)
+        assertEquals("${label}: the copies beside the fill's write", again,
+            stockCopies.filter { it.opcode == Opcode.MOVE_WIDE_FROM16 || it.opcode == Opcode.MOVE_WIDE }.map { (it as OneRegisterInstruction).registerA })
+        assertEquals("${label}: right after the fill's last write", fill, (code[at - 1 - again.size] as OneRegisterInstruction).registerA)
         assertTrue("${label}: the jumps there land on the hook",
             code.any { (it as? BuilderOffsetInstruction)?.target?.location?.index == at })
         assertTrue("${label}: the card reads the fill after the hook",
-            code.drop(at + 2).any { (it as? TwoRegisterInstruction)?.registerB == fill && it.opcode != Opcode.IGET_WIDE })
-        assertEquals("${label}: the card keeps its own code", stock + 2, code.count { it.opcode != Opcode.NOP })
+            code.drop(at + 2 + again.size).any { (it as? TwoRegisterInstruction)?.registerB == fill && it.opcode != Opcode.IGET_WIDE })
+        assertEquals("${label}: the card keeps its own code", stock + 2 + again.size, code.count { it.opcode != Opcode.NOP })
     }
 
     /** The theme class of these fake pages, its palette and [classes], in one patch context. */
@@ -1344,6 +1736,19 @@ class PureBlackTest {
             }
         }
         return found
+    }
+
+    private fun parse(xml: String): Document =
+        DocumentBuilderFactory.newInstance().newDocumentBuilder().parse(xml.trimIndent().byteInputStream())
+
+    /** Each style in [styles] by name, with its items as name and value in order. */
+    private fun styleItems(styles: Document): Map<String, List<Pair<String, String>>> {
+        val list = styles.getElementsByTagName("style")
+        return (0 until list.length).map { list.item(it) as Element }.associate { style ->
+            val items = style.getElementsByTagName("item")
+            style.getAttribute("name") to (0 until items.length).map { items.item(it) as Element }
+                .map { it.getAttribute("name") to it.textContent.trim() }
+        }
     }
 
     private fun app.morphe.patcher.patch.BytecodePatchContext.code(type: String): List<Instruction> =

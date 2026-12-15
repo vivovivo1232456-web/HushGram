@@ -35,6 +35,7 @@ import app.hushgram.extension.shared.settings.EnumSetting;
 import app.hushgram.extension.shared.settings.IntegerSetting;
 import app.hushgram.extension.shared.settings.PauseForTests;
 import app.hushgram.extension.shared.settings.preference.AbstractPreferenceFragment;
+import app.hushgram.extension.instagram.feed.FeedSeekShape;
 import app.hushgram.extension.instagram.feed.OverlayLook;
 import app.hushgram.extension.instagram.feed.SeekShape;
 
@@ -58,7 +59,7 @@ public class OverlayLookSettingsTest {
         BaseSettings.PAUSED.save(false);
         PauseForTests.resume();
         BaseSettings.SAFE_MODE.save(false);
-        Settings.SIGN_IN_NOTICE_HIDDEN.save(true);
+        HushgramPreferenceFragment.riskNoticeOffForTests = true;
     }
 
     @After public void close() throws Exception {
@@ -68,7 +69,7 @@ public class OverlayLookSettingsTest {
         reset();
         BaseSettings.PAUSED.save(false);
         PauseForTests.resume();
-        Settings.SIGN_IN_NOTICE_HIDDEN.resetToDefault();
+        HushgramPreferenceFragment.riskNoticeOffForTests = false;
     }
 
     private static void reset() {
@@ -80,6 +81,7 @@ public class OverlayLookSettingsTest {
         Settings.STORY_SEEK_BAR.resetToDefault();
         Settings.STORY_SEEK_BAR_LOOK.resetToDefault();
         Settings.SEEK_BAR_SHAPE.resetToDefault();
+        Settings.FEED_SEEK_SHAPE.resetToDefault();
         Settings.FEED_DOUBLE_TAP_SKIP.resetToDefault();
         Settings.FEED_DOUBLE_TAP_SKIP_SECONDS.resetToDefault();
         Settings.DOUBLE_TAP_SKIP_REELS.resetToDefault();
@@ -179,6 +181,39 @@ public class OverlayLookSettingsTest {
         assertTrue(ConfigurationBackup.eligible().containsKey(Settings.SEEK_BAR_SHAPE.key));
     }
 
+    /** #567: feed videos get a shape of their own right under Seek bar shape, the same one to start. */
+    @Test public void feedShapeSitsUnderSeekBarShapeAndStartsTheSame() throws Exception {
+        open(EnumSet.of(PatchFamily.FEED_SEEK_BAR));
+        Preference found = page.getPreferenceScreen().findPreference(Settings.FEED_SEEK_SHAPE.key);
+        assertTrue(found instanceof HushgramPreferenceFragment.ChoiceRow);
+        HushgramPreferenceFragment.ChoiceRow<?> row = (HushgramPreferenceFragment.ChoiceRow<?>) found;
+        PreferenceGroup group = (PreferenceGroup) row.getParent();
+        int shapeAt = -1;
+        for (int i = 0; i < group.getPreferenceCount(); i++) {
+            if (Settings.SEEK_BAR_SHAPE.key.equals(group.getPreference(i).getKey())) shapeAt = i;
+        }
+        assertTrue(shapeAt >= 0);
+        assertEquals("right under Seek bar shape", row, group.getPreference(shapeAt + 1));
+        assertEquals("Feed seek bar shape", String.valueOf(row.getTitle()));
+        List<String> entries = new ArrayList<>();
+        for (CharSequence entry : row.getEntries()) entries.add(String.valueOf(entry));
+        assertEquals(Arrays.asList("Same as Seek bar shape", "Standard", "Thin line", "Rounded", "Expressive", "Wave"), entries);
+        assertEquals("SAME", row.getValue());
+        assertEquals("Turn on Seek bar on feed videos or its button to use this choice.", String.valueOf(row.getSummary()));
+
+        Settings.FEED_SEEK_BAR.save(true);
+        ShadowLooper.idleMainLooper();
+        row.showSummary();
+        assertEquals("Feed videos use the shape picked in Seek bar shape.", String.valueOf(row.getSummary()));
+        row.setValue("LINE");
+        ShadowLooper.idleMainLooper();
+        assertEquals(FeedSeekShape.LINE, Settings.FEED_SEEK_SHAPE.savedValue());
+        assertEquals("every other bar keeps its own", SeekShape.STANDARD, Settings.SEEK_BAR_SHAPE.savedValue());
+        assertEquals("A thin line with no handle on the bottom edge of feed videos, which grows while you drag it.",
+                String.valueOf(row.getSummary()));
+        assertTrue(ConfigurationBackup.eligible().containsKey(Settings.FEED_SEEK_SHAPE.key));
+    }
+
     private void open(EnumSet<PatchFamily> build) throws Exception {
         PatchFamily.inBuildForTests = build;
         controller = Robolectric.buildActivity(Activity.class).setup();
@@ -202,10 +237,17 @@ public class OverlayLookSettingsTest {
         assertEquals("right under its switch", row, group.getPreference(aboveAt + 1));
         List<String> entries = new ArrayList<>();
         for (CharSequence entry : row.getEntries()) entries.add(String.valueOf(entry));
-        assertEquals(Arrays.asList("Solid", "See-through", "Frosted glass"), entries);
         List<String> values = new ArrayList<>();
         for (CharSequence value : row.getEntryValues()) values.add(String.valueOf(value));
-        assertEquals(Arrays.asList("SOLID", "SEE_THROUGH", "FROSTED"), values);
+        if (setting == Settings.CAROUSEL_PILL_LOOK) {
+            assertEquals("the pill's dots alone are its own choice (#187)",
+                    Arrays.asList("Solid", "See-through", "Frosted glass", "Dots only"), entries);
+            assertEquals(Arrays.asList("SOLID", "SEE_THROUGH", "FROSTED", "DOTS_ONLY"), values);
+        } else {
+            assertEquals("a seek bar has no dots to show alone",
+                    Arrays.asList("Solid", "See-through", "Frosted glass"), entries);
+            assertEquals(Arrays.asList("SOLID", "SEE_THROUGH", "FROSTED"), values);
+        }
         assertEquals("SOLID", row.getValue());
         return row;
     }
@@ -237,11 +279,17 @@ public class OverlayLookSettingsTest {
         assertEquals("A frosted glass pill that blurs the photo under it. Before Android 12 it's see-through instead.",
                 String.valueOf(row.getSummary()));
 
+        row.setValue("DOTS_ONLY");
+        ShadowLooper.idleMainLooper();
+        assertEquals(OverlayLook.DOTS_ONLY, Settings.CAROUSEL_PILL_LOOK.savedValue());
+        assertEquals("Just the white dots with no pill behind them. A soft shadow keeps them clear on a bright photo.",
+                String.valueOf(row.getSummary()));
+
         Settings.CAROUSEL_DOTS_PILL.save(false);
         ShadowLooper.idleMainLooper();
         row.showSummary();
         assertEquals("Turn on Page dots on a pill to use this choice.", String.valueOf(row.getSummary()));
-        assertEquals(OverlayLook.FROSTED, Settings.CAROUSEL_PILL_LOOK.savedValue());
+        assertEquals(OverlayLook.DOTS_ONLY, Settings.CAROUSEL_PILL_LOOK.savedValue());
         assertTrue(ConfigurationBackup.eligible().containsKey(Settings.CAROUSEL_PILL_LOOK.key));
     }
 

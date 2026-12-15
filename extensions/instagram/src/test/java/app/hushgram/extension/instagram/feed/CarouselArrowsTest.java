@@ -14,6 +14,10 @@ import static org.robolectric.Shadows.shadowOf;
 
 import android.app.Activity;
 import android.content.Context;
+import android.graphics.Bitmap;
+import android.graphics.Canvas;
+import android.graphics.Color;
+import android.graphics.Rect;
 import android.os.Looper;
 import android.os.SystemClock;
 import android.view.Gravity;
@@ -41,7 +45,9 @@ import org.robolectric.Robolectric;
 import org.robolectric.RobolectricTestRunner;
 import org.robolectric.android.controller.ActivityController;
 import org.robolectric.annotation.Config;
+import org.robolectric.annotation.GraphicsMode;
 
+import app.hushgram.extension.instagram.misc.AccentHue;
 import app.hushgram.extension.instagram.settings.Settings;
 import app.hushgram.extension.shared.SettingsContextRule;
 import app.hushgram.extension.shared.diagnostics.HookStatus;
@@ -185,7 +191,9 @@ public class CarouselArrowsTest {
         CarouselArrows.resetForTests();
         FeedSeekBar.resetForTests();
         Settings.FEED_SEEK_BAR.resetToDefault();
+        Settings.FEED_SEEK_TIME.resetToDefault();
         Settings.CAROUSEL_ARROWS.resetToDefault();
+        Settings.CAROUSEL_ARROWS_SWAPPED.resetToDefault();
         Settings.CAROUSEL_DOTS_PILL.resetToDefault();
         Settings.CAROUSEL_PILL_LOOK.resetToDefault();
         Settings.CAROUSEL_HIDE_NUMBER.resetToDefault();
@@ -269,6 +277,35 @@ public class CarouselArrowsTest {
         assertFalse("nor on the next frame", frame());
         settle();
         assertEquals("a carousel gets its arrows once", 3, root.getChildCount());
+    }
+
+    /** Next arrow on the left (#981): next sits over the left edge, back over the right, and each still goes its own way. */
+    @Test
+    public void nextArrowOnTheLeftTradesTheTwoPlacesAndKeepsWhereEachGoes() {
+        Settings.CAROUSEL_ARROWS_SWAPPED.save(true);
+        on();
+        pager.at = 1;
+        pager.loop = 300;
+        settle();
+
+        float d = density(), touch = CarouselArrows.TOUCH * d;
+        float inset = (CarouselArrows.MARGIN - (CarouselArrows.TOUCH - CarouselArrows.BUTTON) / 2) * d;
+        float top = HEADER + HEIGHT / 2f - touch / 2;
+        assertEquals(Math.round(inset), next().getLeft() + next().getTranslationX(), 0f);
+        assertEquals(Math.round(WIDTH - inset - touch), back().getLeft() + back().getTranslationX(), 0f);
+        assertEquals(Math.round(top), next().getTop() + next().getTranslationY(), 0f);
+        assertEquals(Math.round(top), back().getTop() + back().getTranslationY(), 0f);
+        assertEquals("Next page", next().getContentDescription().toString());
+
+        assertTrue(next().performClick());
+        assertTrue(back().performClick());
+        assertEquals(Arrays.asList(302, 300), turned);
+
+        Settings.CAROUSEL_ARROWS_SWAPPED.save(false);
+        settle();
+        assertEquals("off again, next goes back to the right", Math.round(WIDTH - inset - touch),
+                next().getLeft() + next().getTranslationX(), 0f);
+        assertEquals(Math.round(inset), back().getLeft() + back().getTranslationX(), 0f);
     }
 
     @Test
@@ -628,6 +665,118 @@ public class CarouselArrowsTest {
                 pill().getTop() + pill().getTranslationY(), 1f);
     }
 
+    /** #711: the time over the feed seek bar's middle is part of the bar, so the pill goes above the time too. */
+    @Test
+    public void thePillGoesAboveTheTimeOverTheFeedSeekBar() {
+        FrameLayout photo = (FrameLayout) ((ViewGroup) ((ViewGroup) pager.getChildAt(0)).getChildAt(0)).getChildAt(0);
+        View cover = new View(activity);
+        photo.addView(cover, new FrameLayout.LayoutParams(WIDTH, HEIGHT));
+        Object player = new Object();
+        FeedSeekBar.playerForTests(new FeedSeekBar.Player() {
+            @Override public View view(Object of) { return of == player ? cover : null; }
+            @Override public boolean seekTo(Object of, int positionMs) { return true; }
+            @Override public boolean pause(Object of) { return true; }
+            @Override public boolean play(Object of) { return true; }
+        });
+        Settings.FEED_SEEK_BAR.save(true);
+        Settings.FEED_SEEK_TIME.save(true);
+        FeedSeekBar.progress(player, 1000, 5000);
+        pillOn();
+        settle();
+
+        View time = FeedSeekBar.shownTime();
+        assertNotNull(time);
+        assertTrue("the time sits in the carousel's photo frame", time.getParent() == photo);
+        Rect at = new Rect(0, 0, time.getWidth(), time.getHeight());
+        root.offsetDescendantRectToMyCoords(time, at);
+        float d = density();
+        float barTop = HEADER + HEIGHT - Math.round(FeedSeekBar.HEIGHT_DP * d);
+        assertTrue("the time has a size", at.height() > 0 && at.width() > 0);
+        assertTrue("the time sits over the bar", at.bottom <= barTop);
+        assertEquals(at.top - (CarouselArrows.PILL_OVER_BAR + CarouselArrows.PILL_HEIGHT) * d,
+                pill().getTop() + pill().getTranslationY(), 1f);
+
+        Settings.FEED_SEEK_TIME.save(false);
+        FeedSeekBar.progress(player, 2000, 5000);
+        settle();
+        assertNull("the time goes with its switch", FeedSeekBar.shownTime());
+        assertEquals("and the pill sits just over the bar again", barTop - (CarouselArrows.PILL_OVER_BAR + CarouselArrows.PILL_HEIGHT) * d,
+                pill().getTop() + pill().getTranslationY(), 1f);
+    }
+
+    /**
+     * #450: Peek shrinks each page about its middle, which leaves room under the pages. The pill sits in
+     * that room, so the seek bar on a video, drawn shrunk with its page, no longer lifts it, and it stays
+     * at one height on the carousel's photos and videos. It jumped up on every video page before.
+     */
+    @Test
+    public void underPeekThePillSitsBelowThePagesAtOneHeightOnPhotosAndVideos() {
+        pillUnderPeek(HEIGHT);
+    }
+
+    /**
+     * #450: a square carousel's room under its pages is just the pill's height plus its gaps, and the rounding
+     * in Peek's page width and the drawn bounds left it a fraction short at densities like tvdpi, 420 and 440
+     * dpi, so the pill went back over the pages and jumped above the seek bar on videos.
+     */
+    @Test
+    @Config(qualifiers = "tvdpi")
+    public void aSquareCarouselUnderPeekKeepsThePillUnderThePages() {
+        pager.getLayoutParams().height = WIDTH;
+        for (int i = 0; i < pager.getChildCount(); i++) pager.getChildAt(i).getLayoutParams().height = WIDTH;
+        column.getLayoutParams().height = HEADER + WIDTH;
+        root.getLayoutParams().height = HEADER + WIDTH;
+        root.requestLayout();
+        shadowOf(Looper.getMainLooper()).idle();
+        float d = density();
+        float scale = Math.round(WIDTH - (CarouselPeek.INSET + CarouselPeek.GAP + CarouselPeek.PEEK) * d) / (float) WIDTH;
+        assertTrue("the room is a fraction short of the pill's at this density",
+                (1 - scale) * WIDTH / 2 < (CarouselArrows.PILL_HEIGHT + 2 * CarouselArrows.PILL_OVER_BAR) * d);
+        pillUnderPeek(WIDTH);
+    }
+
+    /** Peek's pages over a carousel [tall] pixels high: the pill sits in the room under them on a video and a photo alike. */
+    private void pillUnderPeek(int tall) {
+        float d = density();
+        float scale = Math.round(WIDTH - (CarouselPeek.INSET + CarouselPeek.GAP + CarouselPeek.PEEK) * d) / (float) WIDTH;
+        for (int i = 0; i < pager.getChildCount(); i++) {
+            View page = pager.getChildAt(i);
+            page.setPivotX(CarouselPeek.INSET * d / (1 - scale));
+            page.setPivotY(tall / 2f);
+            page.setScaleX(scale);
+            page.setScaleY(scale);
+        }
+        FrameLayout photo = (FrameLayout) ((ViewGroup) ((ViewGroup) pager.getChildAt(0)).getChildAt(0)).getChildAt(0);
+        View cover = new View(activity);
+        photo.addView(cover, new FrameLayout.LayoutParams(WIDTH, tall));
+        Object player = new Object();
+        FeedSeekBar.playerForTests(new FeedSeekBar.Player() {
+            @Override public View view(Object of) { return of == player ? cover : null; }
+            @Override public boolean seekTo(Object of, int positionMs) { return true; }
+            @Override public boolean pause(Object of) { return true; }
+            @Override public boolean play(Object of) { return true; }
+        });
+        Settings.FEED_SEEK_BAR.save(true);
+        FeedSeekBar.progress(player, 1000, 5000);
+        pillOn();
+        settle();
+
+        assertNotNull("a video page shows its seek bar", FeedSeekBar.shownBar());
+        float bottom = HEADER + tall;
+        float room = (1 - scale) * tall / 2;
+        float onVideo = pill().getTop() + pill().getTranslationY();
+        assertEquals("centered in the room under the pages", bottom - (room + CarouselArrows.PILL_HEIGHT * d) / 2, onVideo, 1f);
+        assertTrue("under the bar as drawn", onVideo >= bottom - room - 0.5f);
+        assertTrue("inside the carousel", onVideo + pill().getHeight() <= bottom + 0.5f);
+
+        Settings.FEED_SEEK_BAR.save(false);
+        FeedSeekBar.progress(player, 2000, 5000);
+        settle();
+        assertNull(FeedSeekBar.shownBar());
+        assertEquals("a photo page's pill sits where a video page's does", onVideo,
+                pill().getTop() + pill().getTranslationY(), 0f);
+    }
+
     @Test
     public void thePillFollowsTheCarouselsPage() {
         pillOn();
@@ -902,6 +1051,65 @@ public class CarouselArrowsTest {
         assertEquals(CarouselArrows.Pill.DARK, CarouselArrows.Pill.otherDot(OverlayLook.SOLID));
         assertEquals(CarouselArrows.Pill.LIGHT_DOT, CarouselArrows.Pill.otherDot(OverlayLook.SEE_THROUGH));
         assertEquals(CarouselArrows.Pill.LIGHT_DOT, CarouselArrows.Pill.otherDot(OverlayLook.FROSTED));
+        assertEquals("dots only has nothing behind its dots", 0, CarouselArrows.Pill.back(OverlayLook.DOTS_ONLY, false));
+        assertEquals(CarouselArrows.Pill.LIGHT_DOT, CarouselArrows.Pill.otherDot(OverlayLook.DOTS_ONLY));
+    }
+
+    /**
+     * #187: the dot for the page showing takes the color Accent color picked, Instagram's blue with none, and
+     * Dots only draws the dots with no pill behind them, each over its shadow.
+     */
+    @Test
+    @GraphicsMode(GraphicsMode.Mode.NATIVE)
+    public void thePageDotTakesTheAccentColorAndDotsOnlyDropsThePill() {
+        CarouselArrows.Pill pill = new CarouselArrows.Pill(activity);
+        float density = activity.getResources().getDisplayMetrics().density;
+        int width = CarouselArrows.Pill.widest(density), height = Math.round(CarouselArrows.PILL_HEIGHT * density);
+        pill.measure(View.MeasureSpec.makeMeasureSpec(width, View.MeasureSpec.EXACTLY),
+                View.MeasureSpec.makeMeasureSpec(height, View.MeasureSpec.EXACTLY));
+        pill.layout(0, 0, width, height);
+        pill.showing(1, 3);
+        float left = (width - CarouselArrows.Pill.wide(3, density)) / 2f;
+        float step = (CarouselArrows.DOT + CarouselArrows.DOT_GAP) * density;
+        int middle = height / 2;
+        int first = Math.round(left + (CarouselArrows.PILL_PAD + CarouselArrows.DOT / 2) * density);
+        int showing = Math.round(first + step);
+        // Just inside the pill's round end, past the reach of the first dot's shadow.
+        int pillOnly = Math.round(left + density);
+        try {
+            assertEquals("Instagram's blue with no color picked", CarouselArrows.Pill.BLUE, drawn(pill, showing, middle));
+            assertEquals(CarouselArrows.Pill.DARK, drawn(pill, first, middle));
+            assertTrue("the light pill is behind its dots", Color.alpha(drawn(pill, pillOnly, middle)) > 0x80);
+
+            Settings.ACCENT_COLOR.save(true);
+            Settings.ACCENT_HUE.save(AccentHue.GREEN);
+            assertEquals(0xff000000 | AccentHue.GREEN.fill, drawn(pill, showing, middle));
+            assertEquals("only the page showing takes it", CarouselArrows.Pill.DARK, drawn(pill, first, middle));
+
+            pill.look(OverlayLook.DOTS_ONLY);
+            int bare = drawn(pill, pillOnly, middle);
+            assertEquals("no pill behind the dots: " + Integer.toHexString(bare), 0, Color.alpha(bare));
+            assertEquals(0xff000000 | AccentHue.GREEN.fill, drawn(pill, showing, middle));
+            int other = drawn(pill, first, middle);
+            assertTrue("a white dot: " + Integer.toHexString(other),
+                    Color.red(other) > 0xc0 && Color.green(other) > 0xc0 && Color.blue(other) > 0xc0);
+            int shadow = drawn(pill, Math.round(first - (CarouselArrows.DOT / 2 + 1) * density), middle);
+            assertTrue("each dot sits on a shadow: " + Integer.toHexString(shadow),
+                    Color.alpha(shadow) > 0 && Color.red(shadow) < 0x80);
+
+            Settings.ACCENT_COLOR.save(false);
+            assertEquals(CarouselArrows.Pill.BLUE, drawn(pill, showing, middle));
+        } finally {
+            Settings.ACCENT_COLOR.resetToDefault();
+            Settings.ACCENT_HUE.resetToDefault();
+        }
+    }
+
+    /** The colour [pill] draws at [x], [y]. */
+    private static int drawn(View pill, int x, int y) {
+        Bitmap bitmap = Bitmap.createBitmap(pill.getWidth(), pill.getHeight(), Bitmap.Config.ARGB_8888);
+        pill.draw(new Canvas(bitmap));
+        return bitmap.getPixel(x, y);
     }
 
     @Test

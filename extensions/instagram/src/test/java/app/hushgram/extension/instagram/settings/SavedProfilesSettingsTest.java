@@ -7,12 +7,15 @@ package app.hushgram.extension.instagram.settings;
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertNotNull;
+import static org.junit.Assert.assertNotSame;
 import static org.junit.Assert.assertNull;
+import static org.junit.Assert.assertSame;
 import static org.junit.Assert.assertTrue;
 import static org.junit.Assert.fail;
 
 import android.app.Activity;
 import android.app.AlertDialog;
+import android.app.Dialog;
 import android.content.Context;
 import android.content.DialogInterface;
 import android.content.Intent;
@@ -20,10 +23,12 @@ import android.net.Uri;
 import android.preference.Preference;
 import android.preference.SwitchPreference;
 import android.view.View;
+import android.view.ViewGroup;
 import android.widget.EditText;
 import android.widget.ImageButton;
 import android.widget.ImageView;
 import android.widget.LinearLayout;
+import android.widget.ListView;
 import android.widget.TextView;
 
 import org.json.JSONArray;
@@ -79,6 +84,7 @@ public class SavedProfilesSettingsTest {
         SavedProfilesRows.clear(RuntimeEnvironment.getApplication());
         SavedProfilesRows.forget();
         SavedProfilesPage.forgetPictures();
+        SavedProfilesPage.left = null;
     }
 
     private static void idle() throws Exception {
@@ -134,6 +140,32 @@ public class SavedProfilesSettingsTest {
     }
 
     /** The page: a search box over every saved account, and a tap opens that profile. */
+    /** #629: a row names the folders its account is in, after its name, so the list shows where each one went. */
+    @Test public void aRowNamesTheFoldersItsAccountIsIn() throws Exception {
+        Context context = RuntimeEnvironment.getApplication();
+        PatchFamily.inBuildForTests = EnumSet.of(PatchFamily.PROFILE_PICTURE);
+        SavedProfilesRows.save(context, "1", "amy", "Amy Pond", "", 1_000L);
+        SavedProfilesRows.save(context, "2", "zed", "", "", 2_000L);
+        SavedProfilesRows.save(context, "3", "bo", "", "", 3_000L);
+        SavedProfiles.putIn(context, "1", "amy", Arrays.asList("Work", "Friends"));
+        SavedProfiles.putIn(context, "2", "zed", Collections.singletonList("Gym"));
+        try (ActivityController<Activity> controller = Robolectric.buildActivity(Activity.class).setup()) {
+            HushgramPreferenceFragment settings = DownloadSettingsTest.pageIn(controller);
+            Preference row = settings.findPreference(HushgramPreferenceFragment.SAVED_PROFILES_ROW);
+            SavedProfilesPage page = SavedProfilesPage.open(controller.get(), row);
+            idle();
+            assertEquals(3, page.list.getAdapter().getCount());
+            TextView bo = (TextView) ((LinearLayout) ((LinearLayout) page.list.getAdapter().getView(0, null, page.list)).getChildAt(1)).getChildAt(1);
+            TextView zed = (TextView) ((LinearLayout) ((LinearLayout) page.list.getAdapter().getView(1, null, page.list)).getChildAt(1)).getChildAt(1);
+            TextView amy = (TextView) ((LinearLayout) ((LinearLayout) page.list.getAdapter().getView(2, null, page.list)).getChildAt(1)).getChildAt(1);
+            assertEquals("its name, then its folders in order", "Amy Pond · Friends, Work", String.valueOf(amy.getText()));
+            assertEquals(View.VISIBLE, amy.getVisibility());
+            assertEquals("no name, only its folder", "Gym", String.valueOf(zed.getText()));
+            assertEquals(View.VISIBLE, zed.getVisibility());
+            assertEquals("neither, no second line", View.GONE, bo.getVisibility());
+        }
+    }
+
     @Test public void thePageSearchesAndOpensTheProfileTapped() throws Exception {
         Context context = RuntimeEnvironment.getApplication();
         PatchFamily.inBuildForTests = EnumSet.of(PatchFamily.PROFILE_PICTURE);
@@ -193,6 +225,139 @@ public class SavedProfilesSettingsTest {
         }
     }
 
+    /**
+     * Back from a profile opened off a folder (#859): Instagram's activity for the profile closes, the one under it
+     * comes back, and the page opens there again on the folder, the search and the place in the list it was left
+     * on. It landed on Home before. Once open again it's done: the activity coming back later opens nothing.
+     */
+    @Test public void backFromAProfileOpensThePageAgainWhereItWasLeft() throws Exception {
+        Context context = RuntimeEnvironment.getApplication();
+        Settings.SAVED_PROFILES.save(true);
+        for (int at = 0; at < 40; at++) {
+            String username = String.format(java.util.Locale.ROOT, "pal%02d", at);
+            SavedProfilesRows.save(context, String.valueOf(at + 1), username, "", "", 1_000L + at);
+            if (at % 4 != 0) SavedProfiles.putIn(context, String.valueOf(at + 1), username, Collections.singletonList("Pals"));
+        }
+        try (ActivityController<Activity> controller = Robolectric.buildActivity(Activity.class).setup()) {
+            SavedProfilesPage page = SavedProfilesPage.open(controller.get(), null);
+            idle();
+            chipNamed(page.dialog, "Pals").performClick();
+            page.search.setText("pal");
+            assertEquals("the folder's 30", 30, page.list.getAdapter().getCount());
+            lay(page.list);
+            page.list.setSelectionFromTop(12, 0);
+            lay(page.list);
+            assertEquals(12, page.list.getFirstVisiblePosition());
+            SavedProfiles.Profile tapped = (SavedProfiles.Profile) page.list.getAdapter().getItem(13);
+            page.list.performItemClick(null, 13, 13);
+            Intent opened = Shadows.shadowOf(RuntimeEnvironment.getApplication()).getNextStartedActivity();
+            assertEquals("https://www.instagram.com/" + tapped.username + "/", String.valueOf(opened.getData()));
+            assertFalse(page.dialog.isShowing());
+
+            // Instagram's activity for the profile comes up over this one, then Back closes it.
+            controller.pause();
+            try (ActivityController<Activity> profile = Robolectric.buildActivity(Activity.class).setup()) {
+                profile.pause();
+                controller.resume();
+                // The first pass runs the posted reopen, which starts the page's read off the main thread.
+                // The second waits for that read and runs what it posts back.
+                idle();
+                idle();
+            }
+            Dialog back = ShadowDialog.getLatestDialog();
+            assertNotSame(page.dialog, back);
+            assertTrue("the page is open again", back.isShowing());
+            assertEquals("pal", String.valueOf(first(back.getWindow().getDecorView(), EditText.class).getText()));
+            ListView list = first(back.getWindow().getDecorView(), ListView.class);
+            assertEquals("still in the folder", 30, list.getAdapter().getCount());
+            assertTrue(chipNamed(back, "Pals").isSelected());
+            assertFalse(chipNamed(back, "All").isSelected());
+            lay(list);
+            assertEquals("at the place it was left", 12, list.getFirstVisiblePosition());
+
+            back.dismiss();
+            controller.pause();
+            controller.resume();
+            idle();
+            assertSame("once is all", back, ShadowDialog.getLatestDialog());
+        }
+    }
+
+    /** The activity back with no profile between, or Saved profiles off by then, opens no page again (#859). */
+    @Test public void noProfileBetweenOrTheSwitchOffOpensNoPageAgain() throws Exception {
+        Context context = RuntimeEnvironment.getApplication();
+        Settings.SAVED_PROFILES.save(true);
+        SavedProfilesRows.save(context, "1", "amy", "", "", 1_000L);
+        try (ActivityController<Activity> controller = Robolectric.buildActivity(Activity.class).setup()) {
+            SavedProfilesPage page = SavedProfilesPage.open(controller.get(), null);
+            idle();
+            page.list.performItemClick(null, 0, 0);
+            controller.pause();
+            controller.resume();
+            idle();
+            assertSame("no profile came up: nothing opens", page.dialog, ShadowDialog.getLatestDialog());
+            assertNull("and nothing waits", SavedProfilesPage.left);
+
+            SavedProfilesPage again = SavedProfilesPage.open(controller.get(), null);
+            idle();
+            again.list.performItemClick(null, 0, 0);
+            Settings.SAVED_PROFILES.save(false);
+            controller.pause();
+            try (ActivityController<Activity> profile = Robolectric.buildActivity(Activity.class).setup()) {
+                profile.pause();
+                controller.resume();
+                idle();
+            }
+            assertSame("switched off on the profile: nothing opens", again.dialog, ShadowDialog.getLatestDialog());
+
+            Settings.SAVED_PROFILES.save(true);
+            SavedProfilesPage late = SavedProfilesPage.open(controller.get(), null);
+            idle();
+            late.list.performItemClick(null, 0, 0);
+            controller.pause();
+            ShadowLooper.idleMainLooper(SavedProfilesPage.OPEN_MS + 1_000L, java.util.concurrent.TimeUnit.MILLISECONDS);
+            try (ActivityController<Activity> chat = Robolectric.buildActivity(Activity.class).setup()) {
+                assertNull("whatever came up this late wasn't the profile", SavedProfilesPage.left);
+                chat.pause();
+                controller.resume();
+                idle();
+            }
+            assertSame("back from it opens nothing", late.dialog, ShadowDialog.getLatestDialog());
+        }
+    }
+
+    /** Lays [view] out 1080 by 800 pixels, as a screen would. */
+    private static void lay(View view) {
+        view.measure(View.MeasureSpec.makeMeasureSpec(1080, View.MeasureSpec.EXACTLY),
+                View.MeasureSpec.makeMeasureSpec(800, View.MeasureSpec.EXACTLY));
+        view.layout(0, 0, 1080, 800);
+    }
+
+    /** The first view of [type] under [root], depth first. */
+    private static <T extends View> T first(View root, Class<T> type) {
+        if (type.isInstance(root)) return type.cast(root);
+        if (root instanceof ViewGroup) {
+            ViewGroup group = (ViewGroup) root;
+            for (int i = 0; i < group.getChildCount(); i++) {
+                T found = first(group.getChildAt(i), type);
+                if (found != null) return found;
+            }
+        }
+        return null;
+    }
+
+    /** The folder chip labelled [label] on the page in [dialog]. */
+    private static TextView chipNamed(Dialog dialog, String label) {
+        ArrayList<View> found = new ArrayList<>();
+        dialog.getWindow().getDecorView().findViewsWithText(found, label, View.FIND_VIEWS_WITH_TEXT);
+        for (View each : found) {
+            if (each.isClickable() && each instanceof TextView && label.contentEquals(((TextView) each).getText())) {
+                return (TextView) each;
+            }
+        }
+        throw new AssertionError("no chip " + label);
+    }
+
     /** The cross takes the account off at once, says so and brings the settings row up to date. */
     @Test public void theCrossOrALongPressTakesItOffAtOnceAndSaysSo() throws Exception {
         Context context = RuntimeEnvironment.getApplication();
@@ -219,7 +384,7 @@ public class SavedProfilesSettingsTest {
             SavedProfilesPage.fill(menu);
             assertEquals(3, menu.size());
             assertEquals("Copy username", String.valueOf(menu.getItem(0).getTitle()));
-            assertEquals("Move to folder", String.valueOf(menu.getItem(1).getTitle()));
+            assertEquals("Choose folders", String.valueOf(menu.getItem(1).getTitle()));
             assertEquals("Remove from saved", String.valueOf(menu.getItem(2).getTitle()));
 
             SavedProfiles.Profile amy = (SavedProfiles.Profile) page.list.getAdapter().getItem(1);
@@ -243,8 +408,9 @@ public class SavedProfilesSettingsTest {
     }
 
     /**
-     * Folders (#629): Move to folder on a long press, a chip for each folder under the search box that
-     * shows just its accounts, and a chip's own menu that renames the folder or takes it away.
+     * Folders (#629, #687): Choose folders on a long press puts an account in any number of them, a
+     * chip for each folder under the search box shows just its accounts, and a chip's own menu
+     * renames the folder or takes it away.
      */
     @Test public void foldersSortThePageAndAChipRenamesOrRemovesOne() throws Exception {
         Context context = RuntimeEnvironment.getApplication();
@@ -261,28 +427,27 @@ public class SavedProfilesSettingsTest {
             assertEquals("no folders, no chips", View.GONE, page.chips.getVisibility());
 
             SavedProfiles.Profile amy = (SavedProfiles.Profile) page.list.getAdapter().getItem(2);
-            assertTrue(page.pick(SavedProfilesPage.MOVE, amy));
-            ShadowLooper.idleMainLooper();
-            AlertDialog choose = (AlertDialog) ShadowDialog.getLatestDialog();
-            assertEquals(Arrays.asList("No folder", "New folder"), items(choose));
-            assertEquals("where amy is now is marked", 0, choose.getListView().getCheckedItemPosition());
-            choose.getListView().performItemClick(null, 1, 1);
+            assertTrue(page.pick(SavedProfilesPage.FOLDERS, amy));
             ShadowLooper.idleMainLooper();
             AlertDialog name = (AlertDialog) ShadowDialog.getLatestDialog();
+            assertNotNull("no folders yet, so it asks the first one's name", SavedProfilesRows.field(name.getWindow().getDecorView()));
             assertEquals(android.view.WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE,
                     name.getWindow().getAttributes().softInputMode & android.view.WindowManager.LayoutParams.SOFT_INPUT_MASK_ADJUST);
             SavedProfilesRows.field(name.getWindow().getDecorView()).setText("  My   pals ");
             name.getButton(DialogInterface.BUTTON_POSITIVE).performClick();
             ShadowLooper.idleMainLooper();
-            assertEquals("Moved @amy to My pals", ShadowToast.getTextOfLatestToast());
+            assertEquals("@amy is in My pals now", ShadowToast.getTextOfLatestToast());
             assertEquals(View.VISIBLE, page.chips.getVisibility());
             assertEquals(Arrays.asList("All", "My pals"), chips(page));
             assertTrue("All is shown", page.chipRow.getChildAt(0).isSelected());
 
-            page.move((SavedProfiles.Profile) page.list.getAdapter().getItem(1), "my PALS");
+            page.putIn((SavedProfiles.Profile) page.list.getAdapter().getItem(1), Arrays.asList("my PALS", "Work"));
             ShadowLooper.idleMainLooper();
-            assertEquals("a name in another case is that folder", "Moved @zed to My pals",
+            assertEquals("a name in another case is that folder", "@zed is in 2 folders now",
                     ShadowToast.getTextOfLatestToast());
+            assertEquals(Arrays.asList("All", "My pals", "Work"), chips(page));
+            page.chipRow.getChildAt(2).performClick();
+            assertEquals("an account shows in each of its folders", Arrays.asList("zed"), shown(page));
             page.chipRow.getChildAt(1).performClick();
             assertTrue(page.chipRow.getChildAt(1).isSelected());
             assertFalse(page.chipRow.getChildAt(0).isSelected());
@@ -307,24 +472,37 @@ public class SavedProfilesSettingsTest {
             rename.getButton(DialogInterface.BUTTON_POSITIVE).performClick();
             ShadowLooper.idleMainLooper();
             assertEquals("Renamed the folder to Besties", ShadowToast.getTextOfLatestToast());
-            assertEquals(Arrays.asList("All", "Besties"), chips(page));
+            assertEquals(Arrays.asList("All", "Besties", "Work"), chips(page));
             assertTrue("the renamed folder is still the one shown", page.chipRow.getChildAt(1).isSelected());
             assertEquals(Arrays.asList("zed", "amy"), shown(page));
 
             amy = (SavedProfiles.Profile) page.list.getAdapter().getItem(1);
-            page.pick(SavedProfilesPage.MOVE, amy);
+            page.pick(SavedProfilesPage.FOLDERS, amy);
             ShadowLooper.idleMainLooper();
-            choose = (AlertDialog) ShadowDialog.getLatestDialog();
-            assertEquals(Arrays.asList("No folder", "Besties", "New folder"), items(choose));
-            assertEquals(1, choose.getListView().getCheckedItemPosition());
+            AlertDialog choose = (AlertDialog) ShadowDialog.getLatestDialog();
+            assertEquals(Arrays.asList("Besties", "Work"), items(choose));
+            assertTrue("the folders amy is in are ticked", choose.getListView().isItemChecked(0));
+            assertFalse(choose.getListView().isItemChecked(1));
             choose.getListView().performItemClick(null, 0, 0);
+            choose.getListView().performItemClick(null, 1, 1);
+            choose.getButton(DialogInterface.BUTTON_POSITIVE).performClick();
             ShadowLooper.idleMainLooper();
-            assertEquals("Moved @amy out of its folder", ShadowToast.getTextOfLatestToast());
+            assertEquals("@amy is in Work now", ShadowToast.getTextOfLatestToast());
             assertEquals(Arrays.asList("zed"), shown(page));
+
+            page.chipRow.getChildAt(0).performClick();
+            amy = (SavedProfiles.Profile) page.list.getAdapter().getItem(2);
+            page.putIn(amy, Collections.emptyList());
+            ShadowLooper.idleMainLooper();
+            assertEquals("@amy is in no folder now", ShadowToast.getTextOfLatestToast());
+            page.chipRow.getChildAt(1).performClick();
 
             assertTrue(page.pickForFolder(SavedProfilesPage.REMOVE_FOLDER, "Besties"));
             ShadowLooper.idleMainLooper();
             assertEquals("Removed the folder Besties", ShadowToast.getTextOfLatestToast());
+            assertEquals("zed keeps its other folder", Arrays.asList("All", "Work"), chips(page));
+            assertTrue(page.pickForFolder(SavedProfilesPage.REMOVE_FOLDER, "Work"));
+            ShadowLooper.idleMainLooper();
             assertEquals("no folders left, no chips", View.GONE, page.chips.getVisibility());
             assertEquals("and every account shows again", Arrays.asList("kim", "zed", "amy"), shown(page));
         }
@@ -409,14 +587,15 @@ public class SavedProfilesSettingsTest {
 
     /**
      * The settings file carries the list, and an import puts back the accounts missing, newest first,
-     * each in the folder it was in (#629).
+     * each in the folders it was in (#629, #687).
      */
     @Test public void theExportCarriesTheListAndAnImportPutsItBack() throws Exception {
         Context context = RuntimeEnvironment.getApplication();
         PatchFamily.inBuildForTests = EnumSet.of(PatchFamily.PROFILE_PICTURE);
         SavedProfilesRows.save(context, "11", "amy", "Amy Pond", PICTURE, 1_000L);
         SavedProfilesRows.save(context, "", "zed", "", "", 2_000L);
-        assertEquals("Close friends", SavedProfiles.move(context, "11", "amy", "Close friends").folder);
+        assertEquals(Arrays.asList("Close friends", "Work"),
+                SavedProfiles.putIn(context, "11", "amy", Arrays.asList("Work", "Close friends")).folders);
         Settings.SAVED_PROFILES.save(true);
         byte[] exported = ConfigurationBackup.export();
         JSONObject root = new JSONObject(new String(exported, StandardCharsets.UTF_8));
@@ -431,8 +610,11 @@ public class SavedProfilesSettingsTest {
         assertEquals("Amy Pond", amy.getString("name"));
         assertEquals(PICTURE, amy.getString("url"));
         assertEquals(1_000L, amy.getLong("time"));
-        assertEquals("Close friends", amy.getString("folder"));
+        assertEquals("what a HushGram from before #687 reads", "Close friends", amy.getString("folder"));
+        assertEquals(2, amy.getJSONArray("folders").length());
+        assertEquals("Work", amy.getJSONArray("folders").getString(1));
         assertFalse("no folder, no field", listed.getJSONObject(0).has("folder"));
+        assertFalse(listed.getJSONObject(0).has("folders"));
 
         // Another phone, with an account of its own saved since.
         Utils.awaitBackgroundTasksForTests();
@@ -447,9 +629,9 @@ public class SavedProfilesSettingsTest {
         assertEquals(PICTURE, all.get(2).url);
         assertEquals("Amy Pond", all.get(2).name);
         assertEquals(1_000L, all.get(2).time);
-        assertEquals("back in its folder", "Close friends", all.get(2).folder);
-        assertEquals("", all.get(1).folder);
-        assertEquals(Collections.singletonList("Close friends"), SavedProfiles.folders(all));
+        assertEquals("back in its folders", Arrays.asList("Close friends", "Work"), all.get(2).folders);
+        assertTrue(all.get(1).folders.isEmpty());
+        assertEquals(Arrays.asList("Close friends", "Work"), SavedProfiles.folders(all));
 
         assertTrue("an import of accounts alone still offers Undo", ConfigurationBackup.canUndo());
         assertEquals(2, ConfigurationBackup.undo().profiles);
@@ -463,40 +645,50 @@ public class SavedProfilesSettingsTest {
     }
 
     /**
-     * An account saved here in no folder goes into the file's folder on an import, and Undo puts it
-     * back in none unless it was moved since (#629).
+     * An account saved here goes into the file's folders on an import as well as its own, and Undo
+     * takes those back off unless its folders were changed since (#629, #687).
      */
-    @Test public void anImportFilesAnAccountInNoFolderAndUndoTakesItOut() throws Exception {
+    @Test public void anImportFilesAnAccountInTheFilesFoldersAndUndoTakesThemOff() throws Exception {
         Context context = RuntimeEnvironment.getApplication();
         PatchFamily.inBuildForTests = EnumSet.of(PatchFamily.PROFILE_PICTURE);
         SavedProfilesRows.save(context, "11", "amy", "", "", 1_000L);
         SavedProfilesRows.save(context, "22", "zed", "", "", 2_000L);
-        assertEquals("Work", SavedProfiles.move(context, "22", "zed", "Work").folder);
+        SavedProfilesRows.save(context, "33", "kim", "", "", 3_000L);
+        assertEquals(Arrays.asList("Work"), SavedProfiles.putIn(context, "22", "zed", Arrays.asList("Work")).folders);
+        SavedProfiles.putIn(context, "33", "kim", Arrays.asList("Gym"));
         byte[] exported = file(new JSONArray()
                 .put(account("11", "amy", "").put("folder", "work").put("time", 1_000L))
-                .put(account("22", "zed", "").put("folder", "Brands").put("time", 2_000L)));
+                .put(account("22", "zed", "").put("folder", "Brands").put("time", 2_000L))
+                .put(account("33", "kim", "").put("folder", "gym").put("folders", new JSONArray().put("gym"))
+                        .put("time", 3_000L)));
 
         assertEquals("nobody new", 0, ConfigurationBackup.restore(exported).profiles);
-        Map<String, String> filed = folders(SavedProfiles.all(context));
-        assertEquals("spelled as the folder here is", "Work", filed.get("amy"));
-        assertEquals("one already in a folder stays there", "Work", filed.get("zed"));
+        Map<String, List<String>> filed = folders(SavedProfiles.all(context));
+        assertEquals("spelled as the folder here is", Arrays.asList("Work"), filed.get("amy"));
+        assertEquals("one already in a folder joins the file's too", Arrays.asList("Brands", "Work"), filed.get("zed"));
+        assertEquals("already in it, nothing changes", Arrays.asList("Gym"), filed.get("kim"));
 
         assertTrue("filing alone still offers Undo", ConfigurationBackup.canUndo());
         ConfigurationBackup.undo();
-        assertEquals("", folders(SavedProfiles.all(context)).get("amy"));
+        filed = folders(SavedProfiles.all(context));
+        assertTrue(filed.get("amy").isEmpty());
+        assertEquals("back in just its own", Arrays.asList("Work"), filed.get("zed"));
+        assertEquals(Arrays.asList("Gym"), filed.get("kim"));
 
         ConfigurationBackup.restore(exported);
-        SavedProfiles.move(context, "11", "amy", "Later");
+        SavedProfiles.putIn(context, "11", "amy", Arrays.asList("Later"));
         ConfigurationBackup.undo();
-        assertEquals("moved since, so Undo leaves it", "Later", folders(SavedProfiles.all(context)).get("amy"));
+        filed = folders(SavedProfiles.all(context));
+        assertEquals("changed since, so Undo leaves it", Arrays.asList("Later"), filed.get("amy"));
+        assertEquals(Arrays.asList("Work"), filed.get("zed"));
         Utils.awaitBackgroundTasksForTests();
         SavedProfilesRows.forget();
-        assertEquals("and the list's file has it", "Later", folders(SavedProfiles.all(context)).get("amy"));
+        assertEquals("and the list's file has it", Arrays.asList("Later"), folders(SavedProfiles.all(context)).get("amy"));
     }
 
-    private static Map<String, String> folders(List<SavedProfiles.Profile> profiles) {
-        Map<String, String> folders = new LinkedHashMap<>();
-        for (SavedProfiles.Profile profile : profiles) folders.put(profile.username, profile.folder);
+    private static Map<String, List<String>> folders(List<SavedProfiles.Profile> profiles) {
+        Map<String, List<String>> folders = new LinkedHashMap<>();
+        for (SavedProfiles.Profile profile : profiles) folders.put(profile.username, profile.folders);
         return folders;
     }
 

@@ -17,6 +17,7 @@ import com.android.tools.smali.dexlib2.iface.ClassDef
 import com.android.tools.smali.dexlib2.iface.Method
 import com.android.tools.smali.dexlib2.iface.instruction.FiveRegisterInstruction
 import com.android.tools.smali.dexlib2.iface.instruction.Instruction
+import com.android.tools.smali.dexlib2.iface.instruction.NarrowLiteralInstruction
 import com.android.tools.smali.dexlib2.iface.instruction.ReferenceInstruction
 import com.android.tools.smali.dexlib2.iface.instruction.RegisterRangeInstruction
 import com.android.tools.smali.dexlib2.iface.reference.FieldReference
@@ -35,6 +36,7 @@ import com.android.tools.smali.dexlib2.immutable.instruction.ImmutableInstructio
 import com.android.tools.smali.dexlib2.immutable.instruction.ImmutableInstruction21c
 import com.android.tools.smali.dexlib2.immutable.instruction.ImmutableInstruction21s
 import com.android.tools.smali.dexlib2.immutable.instruction.ImmutableInstruction22c
+import com.android.tools.smali.dexlib2.immutable.instruction.ImmutableInstruction31i
 import com.android.tools.smali.dexlib2.immutable.instruction.ImmutableInstruction31t
 import com.android.tools.smali.dexlib2.immutable.instruction.ImmutableInstruction35c
 import com.android.tools.smali.dexlib2.immutable.instruction.ImmutableInstruction3rc
@@ -67,7 +69,7 @@ class ShowPostTimeHookTest {
             TIME_FROM_RESOURCES.substringAfter("->"),
             "$INSTAGRAM_TIME($OBJECT${CONTEXT}D)$STRING",
             "$INSTAGRAM_TIME($OBJECT${CONTEXT}J)$STRING",
-            "$INSTAGRAM_TIME($RESOURCES$OBJECT$OBJECT${INTEGER}DZ)$STRING",
+            "$INSTAGRAM_TIME($RESOURCES$OBJECT$OBJECT${INTEGER}D)$STRING",
         )) {
             assertTrue("$method is not in the extension: $declared", method in declared)
         }
@@ -101,11 +103,11 @@ class ShowPostTimeHookTest {
         unchanged(ROW_TIME, "elsewhere")
 
         val stubs = context.mutableClassDefBy(POST_TIME).methods.filter { it.name == INSTAGRAM_TIME }
-        fun stubCall(time: String, opcode: Opcode) = stubs.single { it.parameterTypes.last().toString() == time }.code()
+        fun stubCall(parameters: String, opcode: Opcode) = stubs.single { it.parameterTypes.joinToString("") == parameters }.code()
             .single { it.opcode == opcode }.text()
-        assertEquals("$FORMATTER->relative(${CONTEXT}D)$STRING", stubCall("D", Opcode.INVOKE_VIRTUAL))
-        assertEquals("$FORMATTER->short(${CONTEXT}J)$STRING", stubCall("J", Opcode.INVOKE_VIRTUAL))
-        assertEquals(FROM_RESOURCES.toString(), stubCall("Z", Opcode.INVOKE_STATIC_RANGE))
+        assertEquals("$FORMATTER->relative(${CONTEXT}D)$STRING", stubCall("$OBJECT${CONTEXT}D", Opcode.INVOKE_VIRTUAL))
+        assertEquals("$FORMATTER->short(${CONTEXT}J)$STRING", stubCall("$OBJECT${CONTEXT}J", Opcode.INVOKE_VIRTUAL))
+        assertEquals(FROM_RESOURCES.toString(), stubCall("$RESOURCES$OBJECT$OBJECT${INTEGER}D", Opcode.INVOKE_STATIC_RANGE))
     }
 
     /** Up to 451 the header asked the formatter itself, and that call is the one replaced. */
@@ -232,8 +234,8 @@ class ShowPostTimeHookTest {
         val kept = mutableListOf<ClassDef>()
         FixtureDex.forEach(bundle) { dex ->
             for (classDef in dex.classes) {
-                if (classDef.methods.any { it.holds { string -> string == LONG_AGO_PATTERN || string == FEED_FOOTER || string == FEED_LABEL ||
-                            string == COMMENT_ROW_TIME || string.startsWith(COMMENT_HEADER) } }
+                if (classDef.methods.any { it.loadsHeaderKey() || it.holds { string -> string == LONG_AGO_PATTERN || string == FEED_FOOTER ||
+                            string == FEED_LABEL || string == COMMENT_ROW_TIME } }
                 ) kept += ImmutableClassDef.of(classDef)
             }
         }
@@ -256,7 +258,7 @@ class ShowPostTimeHookTest {
         val time = row.fields.single { !AccessFlags.STATIC.isSet(it.accessFlags) && it.type == LONG_BOX }
         // From 452 the header's callers hand it the time as a lambda they make, so the callers come
         // too, and then what they make.
-        val header = kept.flatMap { it.methods }.single { method -> method.holds { it.startsWith(COMMENT_HEADER) } }
+        val header = kept.flatMap { it.methods }.single { it.loadsHeaderKey() }
         val made = HashSet<String>()
         FixtureDex.forEach(bundle) { dex ->
             for (classDef in dex.classes) {
@@ -336,6 +338,10 @@ class ShowPostTimeHookTest {
     /** A static (int)String method, the shape of a Redex pool of shared strings. */
     private fun Method.isPool() = AccessFlags.STATIC.isSet(accessFlags) && returnType == STRING && parameterTypes.map(CharSequence::toString) == listOf("I")
     /** How many boxed Long instance fields the class keeps. */
+    private fun Method.loadsHeaderKey() = code().any {
+        !it.opcode.setsWideRegister() && (it as? NarrowLiteralInstruction)?.narrowLiteral in COMMENT_HEADER_KEYS
+    }
+
     private fun ClassDef.times() = fields.count { !AccessFlags.STATIC.isSet(it.accessFlags) && it.type == LONG_BOX }
     private fun Instruction.reference() = (this as? ReferenceInstruction)?.reference
     private fun Instruction.called() = reference() as? MethodReference
@@ -358,7 +364,7 @@ class ShowPostTimeHookTest {
         const val FUNCTION = "Lkotlin/jvm/functions/Function1;"
         const val ROW = "Lfixture/CommentRow;"
         const val ROW_TIME = "Lfixture/CommentRowTime;"
-        const val HEADER_TRACE = "${COMMENT_HEADER}CommentAuthorHeader.kt:77)"
+        val HEADER_TRACE = ImmutableInstruction31i(Opcode.CONST, 0, COMMENT_HEADER_KEYS.first())
         val PUBLIC_FINAL = AccessFlags.PUBLIC.value or AccessFlags.FINAL.value
         val PUBLIC_STATIC = AccessFlags.PUBLIC.value or AccessFlags.STATIC.value
         val ROW_FIELD = ImmutableFieldReference(ROW, "time", LONG_BOX)
@@ -371,7 +377,7 @@ class ShowPostTimeHookTest {
         val RELATIVE = formatting("relative", "D")
         val RELATIVE_TOO = formatting("relativeToo", "D")
         val SHORT = formatting("short", "J")
-        val FROM_RESOURCES = ImmutableMethodReference(FORMATTER, "fromResources", listOf(RESOURCES, UNIT, FORMATTER, INTEGER, "D", "Z"), STRING)
+        val FROM_RESOURCES = ImmutableMethodReference(FORMATTER, "fromResources", listOf(RESOURCES, UNIT, FORMATTER, INTEGER, "D"), STRING)
         val COMPOSE = ImmutableMethodReference(HEADER, "compose", listOf(FUNCTION), "V")
         const val MAKER = "Lfixture/Maker;"
         val MAKE = ImmutableMethodReference(MAKER, "make", emptyList(), HEADER_TIME)
@@ -401,8 +407,8 @@ class ShowPostTimeHookTest {
             ))))
 
         /**
-         * A Compose lambda writing the comment's time the way 452's do: the boxed time unboxed and made
-         * a double, then the formatter's static resources overload on v0 to v6. this is v7, p1 v8.
+         * A Compose lambda writing the comment's time the way 459's do: the boxed time unboxed and made
+         * a double, then the formatter's static resources overload on v0 to v5. this is v7, p1 v8.
          */
         fun headerTime(owner: String): ClassDef {
             val resources = ImmutableFieldReference(owner, "resources", RESOURCES)
@@ -415,8 +421,7 @@ class ShowPostTimeHookTest {
                 call(UNBOX, 8),
                 ImmutableInstruction11x(Opcode.MOVE_RESULT_WIDE, 4),
                 ImmutableInstruction12x(Opcode.LONG_TO_DOUBLE, 4, 4),
-                ImmutableInstruction11n(Opcode.CONST_4, 6, 0),
-                ImmutableInstruction3rc(Opcode.INVOKE_STATIC_RANGE, 0, 7, FROM_RESOURCES),
+                ImmutableInstruction3rc(Opcode.INVOKE_STATIC_RANGE, 0, 6, FROM_RESOURCES),
                 ImmutableInstruction11x(Opcode.MOVE_RESULT_OBJECT, 0),
                 ImmutableInstruction11x(Opcode.RETURN_OBJECT, 0),
             ))), listOf(resources, formatter).map { ImmutableField(owner, it.name, it.type, PUBLIC_FINAL, null, null, null) })
@@ -451,14 +456,14 @@ class ShowPostTimeHookTest {
             val label = builder(LABEL, FEED_LABEL, if (secondFormatting) RELATIVE_TOO else RELATIVE)
             val header = if (directHeader) {
                 type(HEADER, listOf(method(HEADER, "compose", listOf(FORMATTER, CONTEXT, "J"), "V", PUBLIC_STATIC, 5, listOf(
-                    string(0, HEADER_TRACE),
+                    HEADER_TRACE,
                     call(SHORT, 1, 2, 3, 4),
                     ImmutableInstruction11x(Opcode.MOVE_RESULT_OBJECT, 0),
                     ImmutableInstruction10x(Opcode.RETURN_VOID),
                 ))))
             } else {
                 type(HEADER, listOf(method(HEADER, COMPOSE.name, listOf(FUNCTION), "V", PUBLIC_STATIC, 2, listOf(
-                    string(0, HEADER_TRACE),
+                    HEADER_TRACE,
                     ImmutableInstruction10x(Opcode.RETURN_VOID),
                 ))))
             }

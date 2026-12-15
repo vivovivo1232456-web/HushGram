@@ -16,6 +16,7 @@ import android.content.ContextWrapper;
 import android.content.res.Configuration;
 import android.os.LocaleList;
 
+import org.junit.After;
 import org.junit.Rule;
 import org.junit.Test;
 import org.junit.runner.RunWith;
@@ -23,10 +24,17 @@ import org.robolectric.RobolectricTestRunner;
 import org.robolectric.RuntimeEnvironment;
 import org.robolectric.annotation.Config;
 
+import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Set;
+
+import app.hushgram.extension.shared.settings.BaseSettings;
+import app.hushgram.extension.shared.settings.HushgramPause;
+import app.hushgram.extension.shared.settings.PauseForTests;
 
 /**
  * How the catalog picks a language: the phone's list in order, a region falling back to its
@@ -42,7 +50,7 @@ public class L10nTest {
 
     @Test
     public void everyLanguageTheBundleCarriesHasATableWithTheKey() {
-        assertEquals(Arrays.asList("de", "es", "in", "it", "ko", "pt-rbr", "th", "tr", "vi", "zh", "zh-rtw"), Arrays.asList(L10nTranslations.LANGUAGES));
+        assertEquals(Arrays.asList("ar", "de", "es", "in", "it", "ko", "pt-rbr", "ru", "th", "tr", "uk", "vi", "zh", "zh-rtw"), Arrays.asList(L10nTranslations.LANGUAGES));
         for (String language : L10nTranslations.LANGUAGES) {
             Map<String, String> table = L10nTranslations.of(language);
             assertNotNull(language, table);
@@ -284,6 +292,63 @@ public class L10nTest {
         assertEquals(one, L10n.pluralRow("one", one, other, polish));
     }
 
+    /**
+     * A one form with no number of its own ("1 mention") only ever means one. Russian and
+     * Ukrainian call 21, 31 and 101 "one" too, so 21 mentions read as "1" until any count but 1
+     * took the other form.
+     */
+    @Test
+    public void aOneFormWithNoNumberIsNeverSaidOfTwentyOne() {
+        Context russian = in(new Locale("ru", "RU"));
+        assertEquals("one", L10n.pluralCategory(russian, 21));
+        String one = "1 mention";
+        String other = "%1$d mentions";
+        assertEquals(table("ru").get(one), L10n.quantity(russian, 1, one, other));
+        assertEquals(String.format(table("ru").get(other), 21L), L10n.quantity(russian, 21, one, other));
+        Context ukrainian = in(new Locale("uk", "UA"));
+        assertEquals(String.format(table("uk").get(other), 31L), L10n.quantity(ukrainian, 31, one, other));
+        // A one form that carries the number keeps the language's own choice for 21.
+        String counted = "Loading older messages. %1$d message so far.";
+        String counteds = "Loading older messages. %1$d messages so far.";
+        assertEquals(String.format(table("ru").get(counted), 21L), L10n.quantity(russian, 21, counted, counteds));
+    }
+
+    /** Ukrainian takes another noun form for 2 to 4, kept as a |few row of the other form. */
+    @Test
+    public void ukrainianCountsOfTwoToFourTakeTheirOwnForm() {
+        Context ukrainian = in(new Locale("uk", "UA"));
+        String one = "%1$d account";
+        String other = "%1$d accounts";
+        assertEquals("few", L10n.pluralCategory(ukrainian, 3));
+        assertEquals(String.format(table("uk").get(other + "|few"), 3L), L10n.quantity(ukrainian, 3, one, other));
+        assertEquals(String.format(table("uk").get(other + "|many"), 5L), L10n.quantity(ukrainian, 5, one, other));
+        assertEquals(String.format(table("uk").get(one), 21L), L10n.quantity(ukrainian, 21, one, other));
+        assertNotEquals(table("uk").get(other + "|few"), table("uk").get(other + "|many"));
+    }
+
+    /**
+     * Counts of 2 to 4 in Ukrainian say "сповіщення", not the "сповіщень" of 5 and up. The table
+     * had the 2-to-4 form only for accounts until 2026-12-12, so "3 сповіщень" showed for three
+     * notifications. Expected words are Ukrainian grammar, not read from the table.
+     */
+    @Test
+    public void ukrainianTwoToFourReadsRightOnEveryCountedRow() {
+        Context ukrainian = in(new Locale("uk", "UA"));
+        assertEquals("3 сповіщення", L10n.quantity(ukrainian, 3, "%d notification", "%d notifications"));
+        assertEquals("5 сповіщень", L10n.quantity(ukrainian, 5, "%d notification", "%d notifications"));
+        assertEquals("2 слова", L10n.quantity(ukrainian, 2, "%1$d word", "%1$d words"));
+        assertEquals("Скопійовано 4 повідомлення.",
+                L10n.quantity(ukrainian, 4, "Copied %1$d message.", "Copied %1$d messages."));
+        assertEquals("Вимкнено 2 типи сповіщень.", L10n.quantity(ukrainian, 2,
+                "%1$d notification type is muted.", "%1$d notification types are muted."));
+        assertEquals("Опубліковано понад 3 дні тому", L10n.quantity(ukrainian, 3,
+                "Posted more than %1$s day ago", "Posted more than %1$s days ago"));
+        assertEquals("Опубліковано понад 7 днів тому", L10n.quantity(ukrainian, 7,
+                "Posted more than %1$s day ago", "Posted more than %1$s days ago"));
+        assertEquals("Коротші за 2 секунди", L10n.quantity(ukrainian, 2,
+                "Shorter than %1$s second", "Shorter than %1$s seconds"));
+    }
+
     @Test
     public void enXaDrawsEveryStringAccentedLongerAndBracketed() {
         Context accented = in(new Locale("en", "XA"));
@@ -376,6 +441,88 @@ public class L10nTest {
         assertEquals(table("tr").get(KEY), L10n.t(in(new Locale("tr", "TR")), KEY));
         assertEquals(KEY, L10n.t(in(Locale.US), KEY));
         assertNotEquals(table("de").get(KEY), KEY);
+    }
+
+    /**
+     * Settings language (#947): a picked table answers whatever Instagram runs in, with its own list
+     * word and capitals, and English picked reads English on a German Instagram. Blank, or a pick the
+     * bundle has no table for, goes back to Instagram's languages.
+     */
+    @Test
+    public void aPickedLanguageAnswersWhateverInstagramRunsIn() {
+        Context english = in(Locale.US);
+        Context german = in(Locale.GERMANY);
+        BaseSettings.SETTINGS_LANGUAGE.save("de");
+        assertEquals(table("de").get(KEY), L10n.t(english, KEY));
+        assertEquals("a, b und c", L10n.join(english, Arrays.asList("a", "b", "c")));
+        assertEquals(Arrays.asList("de"), L10n.tags(english));
+        BaseSettings.SETTINGS_LANGUAGE.save("tr");
+        assertEquals((char) 0x0130 + "ndir", L10n.capitalize(english, "indir"));
+        BaseSettings.SETTINGS_LANGUAGE.save("pt-rbr");
+        assertEquals(table("pt-rbr").get(KEY), L10n.t(german, KEY));
+        BaseSettings.SETTINGS_LANGUAGE.save("ar");
+        assertEquals(table("ar").get(KEY), L10n.t(german, KEY));
+        BaseSettings.SETTINGS_LANGUAGE.save("en");
+        assertEquals(KEY, L10n.t(german, KEY));
+        assertEquals(Locale.ENGLISH, L10n.textLocale(german));
+        // The #947 phone: Arabic everywhere, English picked, and the settings read English.
+        assertEquals(KEY, L10n.t(in(new Locale("ar", "EG")), KEY));
+        BaseSettings.SETTINGS_LANGUAGE.save("xx");
+        assertEquals(table("de").get(KEY), L10n.t(german, KEY));
+        BaseSettings.SETTINGS_LANGUAGE.save("");
+        assertEquals(table("de").get(KEY), L10n.t(german, KEY));
+        assertEquals(KEY, L10n.t(english, KEY));
+    }
+
+    /** A pick waits until settings may be read, and stays while HushGram is paused. */
+    @Test
+    public void aPickWaitsForSettingsAndOutlastsAPause() {
+        BaseSettings.SETTINGS_LANGUAGE.save("de");
+        SettingsContextRule.beforeThePauseIsDecided(() -> assertEquals(KEY, L10n.t(in(Locale.US), KEY)));
+        SettingsContextRule.withoutContext(() -> assertEquals(KEY, L10n.t(in(Locale.US), KEY)));
+        PauseForTests.pause(HushgramPause.Reason.SWITCH);
+        try {
+            assertEquals(table("de").get(KEY), L10n.t(in(Locale.US), KEY));
+        } finally {
+            PauseForTests.resume();
+        }
+    }
+
+    /** The list offers English and every table, each named in its own language and none twice. */
+    @Test
+    public void everyLanguageThePickerOffersIsNamedInItself() {
+        List<String> expected = new ArrayList<>();
+        expected.add("en");
+        expected.addAll(Arrays.asList(L10nTranslations.LANGUAGES));
+        assertEquals(expected, L10nLanguages.tags());
+        Set<String> names = new HashSet<>();
+        for (String tag : L10nLanguages.tags()) {
+            String name = L10nLanguages.name(tag);
+            assertNotEquals(tag + " has no name of its own", tag, name);
+            assertTrue(tag + " shares its name with another", names.add(name));
+        }
+        assertEquals("English", L10nLanguages.name("en"));
+        assertEquals("Deutsch", L10nLanguages.name("de"));
+    }
+
+    /** The picked language decides which way these screens read; with no pick, the phone does. */
+    @Test
+    public void thePickedLanguageDecidesWhichWayTheScreensRead() {
+        Context english = in(Locale.US);
+        Context arabic = in(new Locale("ar", "EG"));
+        assertFalse(L10n.rightToLeft(english));
+        assertTrue(L10n.rightToLeft(arabic));
+        BaseSettings.SETTINGS_LANGUAGE.save("ar");
+        assertTrue(L10n.rightToLeft(english));
+        BaseSettings.SETTINGS_LANGUAGE.save("en");
+        assertFalse(L10n.rightToLeft(arabic));
+        BaseSettings.SETTINGS_LANGUAGE.save("de");
+        assertFalse(L10n.rightToLeft(arabic));
+    }
+
+    @After
+    public void forgetThePick() {
+        BaseSettings.SETTINGS_LANGUAGE.resetToDefault();
     }
 
     private static Map<String, String> table(String language) {

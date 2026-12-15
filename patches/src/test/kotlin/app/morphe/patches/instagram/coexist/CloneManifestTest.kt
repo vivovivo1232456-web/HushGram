@@ -51,6 +51,8 @@ class CloneManifestTest {
             val manifest = CloneFixtures.manifest(file)
             val facts = readCloneManifest(manifest)
             val label = facts.label
+            // 455 added com.instagram.android.baselhandoff to 454's 24, and 459 drops the provider of
+            // com.instagram.barcelona.feed.crossapp.contentprovider.ThreadsContentProvider again.
             assertEquals("[$build] authorities", 24, facts.authorities.size)
             assertEquals("[$build] permissions", setOf(
                 "com.instagram.android.permission.SYSTEM_ONLY",
@@ -66,8 +68,10 @@ class CloneManifestTest {
 
             val renamed = renameManifest(manifest, clone, "Second")
 
+            // 456 adds com.instagram.task.LoginViaApp to 455's 19 affinities. 459's dropped Threads provider
+            // had one authority of its own, so one fewer moves.
             assertEquals("[$build]", ManifestRename(labels = 20, authorities = 25, permissions = 3, permissionUses = 3,
-                affinities = 19, categories = 2, hosts = 1, processes = 0, classNames = 0), renamed)
+                affinities = 20, categories = 2, hosts = 1, processes = 0, classNames = 0), renamed)
             assertEquals(clone, manifest.documentElement.getAttribute("package"))
             assertEquals("@string/$CLONE_LABEL_RESOURCE", manifest.elements("application").single().getAttribute("android:label"))
             assertTrue("[$build] the old label is gone", label !in manifest.values("android:label"))

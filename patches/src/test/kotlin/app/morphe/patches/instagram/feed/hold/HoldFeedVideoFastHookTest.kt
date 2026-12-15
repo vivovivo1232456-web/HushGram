@@ -134,14 +134,37 @@ class HoldFeedVideoFastHookTest {
                 if (classDef.methods.any { it.loadsAFlag() }) holders += ImmutableClassDef.of(classDef)
             }
         }
-        val classes = (FixtureDex.classes(bundle, named + handlers.single().type).values + holders).distinctBy { it.type }
+        val tagged = FixtureDex.classesLoading(bundle, SPEED_RESET_TAG)
+        assertTrue("$label: no class loads \"$SPEED_RESET_TAG\"", tagged.isNotEmpty())
+        val classes = FixtureDex.withStringPools(
+            bundle,
+            (FixtureDex.classes(bundle, named + handlers.single().type).values + holders + tagged).distinctBy { it.type },
+        )
         val context = PatchContexts.of(classes)
 
         val found = context.findFeedHold()
         assertEquals("$label: the press entry's class", handlers.single().type, found.press.definingClass)
         assertEquals("$label: loads answered", 7, found.loads.size)
+        val lock = context.findFeedLock(found.press)
+        assertEquals("$label: the release's class", handlers.single().type, lock.release.definingClass)
+        val look = lock.look
+        assertTrue("$label: the reset puts the 2x look to rest", look != null)
+        assertEquals("$label: the feed item the look is on is the one the release is handed",
+            lock.release.parameterTypes[2].toString(), look!!.item.substringAfterLast(':'))
+        val held = lock.held
+        assertTrue("$label: the press hands the post its hold state once", held != null)
+        assertEquals("$label: the hold state is the resting state's kind", look.rest.substringAfterLast(':'), held!!.substringAfterLast(':'))
+        // #860: the press stores the pressed video view on the controller, which a kept lift hands its 2x label.
+        assertTrue("$label: the controller keeps the pressed video view", lock.view?.endsWith(":Landroid/view/View;") == true)
+        assertTrue("$label: the press stores that view", found.press.code().any {
+            it.opcode == Opcode.IPUT_OBJECT && it.referenceText() == lock.view
+        })
         val stock = found.press.code()
+        val stockRelease = lock.release.code()
         context.holdFast(found)
+        context.lockFast(lock)
+        FeedLockWrites.assertWritten(label, context, lock)
+        assertTrue("$label: the release's stock kept in order", isKept(stockRelease, FeedLockWrites.code(context, lock.release)))
 
         val patched = context.mutableClassDefBy(found.press.definingClass).methods.single {
             it.name == found.press.name && it.parameterTypes.map(Any::toString) == found.press.parameterTypes.map(Any::toString)

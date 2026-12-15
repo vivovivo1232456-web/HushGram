@@ -8,8 +8,13 @@ import android.util.DisplayMetrics;
 import android.view.Gravity;
 import android.view.View;
 import android.view.ViewGroup;
+import android.view.ViewTreeObserver;
 import android.widget.FrameLayout;
 
+import androidx.annotation.Nullable;
+
+import java.lang.ref.WeakReference;
+import java.util.Collection;
 import java.util.Collections;
 import java.util.Map;
 import java.util.WeakHashMap;
@@ -17,6 +22,7 @@ import java.util.WeakHashMap;
 import app.hushgram.extension.instagram.misc.GlassReelsHide;
 import app.hushgram.extension.instagram.settings.FamilyNames;
 import app.hushgram.extension.instagram.settings.Settings;
+import app.hushgram.extension.instagram.stories.StoryButtonsRoom;
 import app.hushgram.extension.shared.Logger;
 import app.hushgram.extension.shared.Utils;
 import app.hushgram.extension.shared.diagnostics.HookStatus;
@@ -56,8 +62,8 @@ import app.hushgram.extension.shared.diagnostics.HookStatus;
  * <p>Instagram's newer story viewer lays a story out only once its state has loaded, and for a reel
  * shared to a story that took about a second, so the card and its reply bar showed first (#618). The
  * story binder now asks as it binds ({@link #storyBound}) and lays out the whole screen right away.
- * A shared reel's frame is then kept at 9:16 across the screen's width ({@link #storyFrame}), since
- * filling the screen cut its sides off.
+ * A story sharing a reel or a feed post ({@link #sharesPost}) then has its frame kept at 9:16 across
+ * the screen's width ({@link #storyFrame}), since filling the screen cut its sides off.
  */
 public final class ReelFill {
     /**
@@ -82,23 +88,35 @@ public final class ReelFill {
     /** What a story laid out over the whole screen as it binds is counted under. */
     static final String COUNT_STORY_BOUND = "stories laid out as they open";
 
-    /** What a reel shared to a story and kept whole is counted under. */
-    static final String COUNT_SHARED_REEL = "shared reels kept whole in stories";
+    /** What a reel or post shared to a story and kept whole is counted under. */
+    static final String COUNT_SHARED_REEL = "shared posts kept whole in stories";
 
     /** The shape Instagram keeps a reel to on a foldable or large screen of another shape. */
     static final float REEL_SHAPE = 9f / 16f;
 
     /**
-     * Whether the story the binder last bound to each of the story viewer's item holders shares a reel.
+     * Whether the story the binder last bound to each of the story viewer's item holders shares a reel or post.
      * Weak, so a holder Instagram lets go of isn't kept.
      */
     static final Map<Object, Boolean> SHARED_REELS = Collections.synchronizedMap(new WeakHashMap<>());
 
     /**
-     * The story frames last laid out for a story that shares a reel, for a layout that comes from the
+     * The story frames last laid out for a story that shares a reel or post, for a layout that comes from the
      * newer story viewer's state with a holder the binder never saw. Weak, like {@link #SHARED_REELS}.
      */
     static final Map<View, Boolean> SHARED_FRAMES = Collections.synchronizedMap(new WeakHashMap<>());
+
+    /** What a draw a whole story frame held back for its layout is counted under. */
+    static final String COUNT_HELD_DRAW = "story draws held for the whole frame";
+
+    /** The least share of its height a whole story frame shrinks to so it fits below the header (#1076). */
+    static final float LEAST_SHRINK = 0.75f;
+
+    /** The most draws in a row a whole story frame holds back for its layout. */
+    static final int MOST_HELD_DRAWS = 2;
+
+    /** The frames laid out whole, each with what keeps its layout up to each draw. Weak. */
+    static final Map<View, Placer> PLACERS = Collections.synchronizedMap(new WeakHashMap<>());
 
     private static volatile boolean loggedSharedReel;
 
@@ -119,6 +137,131 @@ public final class ReelFill {
             HookStatus.threw(FamilyNames.FULL_SCREEN_BARS, "reel fit", failure);
             return false;
         }
+    }
+
+    /** What a reel's cover and video narrowed to the reel's shape are counted under. */
+    static final String COUNT_FITTED_VIDEO = "reel videos kept to their shape";
+
+    /** What {@link #fittedWidth} answers for a view left at the width it has. */
+    static final int NO_FIT = -1;
+
+    /**
+     * The width each view narrowed by {@link #fitBox} had before, to give back when the view shows a
+     * post that fills the width or Show the whole reel goes off. Weak, so a view Instagram lets go of
+     * isn't kept.
+     */
+    static final Map<View, Integer> FITTED_WIDTHS = Collections.synchronizedMap(new WeakHashMap<>());
+
+    private static volatile boolean loggedFittedVideo;
+
+    private static volatile boolean loggedShortenedVideo;
+
+    /**
+     * Asked by the reel video binder right before it sets its cover's and video's gravity (#681).
+     * True while Show the whole reel is on, or while a view still has a width to get back, so that
+     * {@link #fitBox} sees every bind it needs. False leaves the binder as Instagram wrote it, and so
+     * does anything that throws.
+     */
+    public static boolean fitVideo() {
+        try {
+            return (Utils.settingsReady() && Settings.FIT_REEL_SCREEN.get()) || !FITTED_WIDTHS.isEmpty();
+        } catch (Throwable failure) {
+            HookStatus.threw(FamilyNames.FULL_SCREEN_BARS, "reel video fit", failure);
+            return false;
+        }
+    }
+
+    /**
+     * Handed the reel binder's cover and video once it has sized them, the post's own width and
+     * height, and the viewer's width the binder gave the video. Instagram fits a reel only to that
+     * width, so a reel narrower than the viewer kept the viewer's whole box and was cut at the top and
+     * the bottom. With Show the whole reel on, a view wider than the post at its height is narrowed to
+     * the post's shape and the binder's gravity centers it. A view that needs no narrowing, or every
+     * view once the switch is off, gets back the width it had.
+     *
+     * <p>On a phone the binder can also leave a view taller than the post at the viewer's width, even
+     * with its crop decision answering fit (#969): the viewer's whole height when the account's fit
+     * test is off, or the post's height plus the few percent Instagram adds. The video fills it and
+     * the reel is cut at the sides, so with the switch on that view comes down to the post's height at
+     * the viewer's width. The binder sets both heights on every bind, so there's none to give back.
+     */
+    public static void fitBox(View[] views, Integer postWidth, Integer postHeight, int width) {
+        try {
+            if (views == null) return;
+            boolean fit = Utils.settingsReady() && Settings.FIT_REEL_SCREEN.get();
+            float shape = shapeOf(postWidth, postHeight);
+            boolean narrowed = false;
+            int shortenedFrom = NO_FIT;
+            for (View view : views) {
+                if (view == null) continue;
+                ViewGroup.LayoutParams params = view.getLayoutParams();
+                if (params == null) continue;
+                int target = fit ? fittedWidth(width, params.height, shape) : NO_FIT;
+                if (target == NO_FIT) {
+                    Integer original = FITTED_WIDTHS.remove(view);
+                    if (original != null && original != params.width) {
+                        params.width = original;
+                        view.setLayoutParams(params);
+                    }
+                    int height = fit ? fittedHeight(width, params.height, shape) : NO_FIT;
+                    if (height != NO_FIT) {
+                        shortenedFrom = params.height;
+                        params.height = height;
+                        view.setLayoutParams(params);
+                        narrowed = true;
+                    }
+                    continue;
+                }
+                if (!FITTED_WIDTHS.containsKey(view)) FITTED_WIDTHS.put(view, params.width);
+                if (params.width != target) {
+                    params.width = target;
+                    view.setLayoutParams(params);
+                }
+                narrowed = true;
+            }
+            if (!narrowed) return;
+            HookStatus.counted(FamilyNames.FULL_SCREEN_BARS, COUNT_FITTED_VIDEO);
+            if (shortenedFrom != NO_FIT && !loggedShortenedVideo) {
+                loggedShortenedVideo = true;
+                int from = shortenedFrom;
+                Logger.printDebug(() -> "Reel video kept to its shape: " + postWidth + "x" + postHeight + " in a viewer " + width
+                        + " wide, its box brought down from " + from + " tall");
+            } else if (shortenedFrom == NO_FIT && !loggedFittedVideo) {
+                loggedFittedVideo = true;
+                Logger.printDebug(() -> "Reel video kept to its shape: " + postWidth + "x" + postHeight + " in a viewer " + width + " wide");
+            }
+        } catch (Throwable failure) {
+            HookStatus.threw(FamilyNames.FULL_SCREEN_BARS, "reel video box", failure);
+        }
+    }
+
+    /** A post's shape, width over height, or NaN when either size is missing or not above zero. */
+    static float shapeOf(Integer width, Integer height) {
+        if (width == null || height == null || width <= 0 || height <= 0) return Float.NaN;
+        return width / (float) height;
+    }
+
+    /**
+     * How wide a view of the given height shows a post of the given shape whole: the height times the
+     * shape, when that's narrower than the viewer's width. {@link #NO_FIT} when the post fills the
+     * width at that height, or there's no width, height or shape to go on.
+     */
+    static int fittedWidth(int width, int height, float shape) {
+        if (width <= 0 || height <= 0 || !(shape > 0f) || Float.isInfinite(shape)) return NO_FIT;
+        int fitted = Math.round(height * shape);
+        return fitted > 0 && fitted < width ? fitted : NO_FIT;
+    }
+
+    /**
+     * How tall a view as wide as the viewer shows a post of the given shape whole: the viewer's width
+     * over the shape, when that's more than a pixel shorter than the height the view has (Instagram's
+     * own fit rounds its way). {@link #NO_FIT} when the post fills the view's height at that width, or
+     * there's no width, height or shape to go on.
+     */
+    static int fittedHeight(int width, int height, float shape) {
+        if (width <= 0 || height <= 0 || !(shape > 0f) || Float.isInfinite(shape)) return NO_FIT;
+        int fitted = Math.round(width / shape);
+        return fitted > 0 && height - fitted > 1 ? fitted : NO_FIT;
     }
 
     /**
@@ -183,17 +326,33 @@ public final class ReelFill {
     }
 
     /**
+     * Asked by Instagram's story binder with the story's stickers that share a post or reel (#618), the
+     * list Instagram's own shared-reel check reads, which holds a reshared feed post as well as a
+     * reel. Non-zero when the story has one, so a reshared post keeps its whole frame like a shared
+     * reel. Zero for an empty list, anything that isn't one, and anything that throws.
+     */
+    public static int sharesPost(Object stickers) {
+        try {
+            return stickers instanceof Collection && !((Collection<?>) stickers).isEmpty() ? 1 : 0;
+        } catch (Throwable failure) {
+            HookStatus.threw(FamilyNames.FULL_SCREEN_BARS, "story stickers", failure);
+            return 0;
+        }
+    }
+
+    /**
      * Asked first thing as Instagram's story binder binds a story to an item holder (#618), with the
-     * holder and whether the story shares a reel, non-zero for yes. Remembers that for
-     * {@link #storyFrame}. Non-zero when Stories fill the screen is on, and the binder then lays the
-     * whole screen out right away, before the story's first frame. Instagram's newer story viewer
-     * otherwise leaves that to its state, which for a shared reel arrives about a second later, and the
-     * card with its reply bar shows until then. Zero leaves the binder as it was, and so does anything
-     * that throws.
+     * holder and whether the story shares a reel or post ({@link #sharesPost}), non-zero for yes.
+     * Remembers that for {@link #storyFrame}. Non-zero when Stories fill the screen is on, and the
+     * binder then lays the whole screen out right away, before the story's first frame. Instagram's
+     * newer story viewer otherwise leaves that to its state, which for a shared reel arrives about a
+     * second later, and the card with its reply bar shows until then. Zero leaves the binder as it
+     * was, and so does anything that throws.
      */
     public static int storyBound(Object holder, int sharedReel) {
         try {
             if (holder == null) return 0;
+            StoryWhole.bound(holder);
             SHARED_REELS.put(holder, sharedReel != 0);
             if (!Utils.settingsReady() || !Settings.FILL_STORY_SCREEN.get()) return 0;
             HookStatus.counted(FamilyNames.FULL_SCREEN_BARS, COUNT_STORY_BOUND);
@@ -206,9 +365,11 @@ public final class ReelFill {
 
     /**
      * Asked each time Instagram lays a story out over the whole screen (#618), with the item holder and
-     * its story frame, the rounded frame the picture or video fills. With Stories fill the screen on
-     * and a story that shares a reel, the frame goes back to 9:16, as wide as the screen and centered
-     * with a band above and below, so the reel isn't cut at the sides. A screen wider than 9:16 gets
+     * its story frame, the rounded frame the picture or video fills, and again each time its second
+     * layout sizes that frame to the whole room, which comes right after. With Stories fill the screen on
+     * and a story that shares a reel or post, the frame goes back to 9:16, as wide as the screen and centered
+     * with a band above and below, so its sides aren't cut, or below the story's header when the header
+     * reaches past the band above (#1076). A screen wider than 9:16 gets
      * the frame's full height instead. A holder the binder never saw goes by what the frame last
      * showed. Anything else, or anything that throws, leaves Instagram's whole-screen frame.
      */
@@ -217,33 +378,24 @@ public final class ReelFill {
             if (holder == null || !(frame instanceof View)) return;
             if (!Utils.settingsReady() || !Settings.FILL_STORY_SCREEN.get()) return;
             View view = (View) frame;
+            boolean whole = StoryWhole.laidOut(holder, view);
             Boolean bound = SHARED_REELS.get(holder);
             if (Boolean.TRUE.equals(bound)) {
                 SHARED_FRAMES.put(view, Boolean.TRUE);
             } else if (bound != null) {
                 SHARED_FRAMES.remove(view);
             }
-            if (!SHARED_FRAMES.containsKey(view)) return;
-            int roomWidth = 0;
-            int roomHeight = 0;
-            if (view.getParent() instanceof View) {
-                View room = (View) view.getParent();
-                roomWidth = room.getWidth();
-                roomHeight = room.getHeight();
+            if (!SHARED_FRAMES.containsKey(view)) {
+                // A story Show the whole story in its menu fitted keeps its whole frame (#845).
+                if (whole) frameWhole(view);
+                else forget(view);
+                return;
             }
-            if (roomWidth <= 0 || roomHeight <= 0) {
-                // Not laid out yet when it first binds: the viewer takes the whole screen.
-                DisplayMetrics screen = view.getResources().getDisplayMetrics();
-                roomWidth = screen.widthPixels;
-                roomHeight = screen.heightPixels;
-            }
-            if (roomWidth <= 0 || roomHeight <= 0) return;
-            int[] size = wholeFrame(roomWidth, roomHeight);
-            view.setLayoutParams(new FrameLayout.LayoutParams(size[0], size[1], Gravity.CENTER));
+            if (!frameWhole(view)) return;
             HookStatus.counted(FamilyNames.FULL_SCREEN_BARS, COUNT_SHARED_REEL);
             if (!loggedSharedReel) {
                 loggedSharedReel = true;
-                Logger.printDebug(() -> "Story fill: keeping a shared reel's whole frame");
+                Logger.printDebug(() -> "Story fill: keeping a shared post's whole frame");
             }
         } catch (Throwable failure) {
             HookStatus.threw(FamilyNames.FULL_SCREEN_BARS, "shared reel frame", failure);
@@ -251,9 +403,201 @@ public final class ReelFill {
     }
 
     /**
+     * Gives [view], a story frame, a 9:16 shape as wide as the room holding it, centered with a band
+     * above and below, or the room's full height on a screen wider than 9:16 ({@link #wholeFrame}). A
+     * room not laid out yet, as when a story first binds, goes by the screen, which the viewer takes.
+     * Once the room is laid out, a header reaching past the band above moves the frame down below it
+     * ({@link #belowHeader}), and the frame keeps that layout up to each draw ({@link Placer}). False
+     * when there's no size to go by.
+     */
+    static boolean frameWhole(View view) {
+        FrameLayout.LayoutParams params = wholeParams(view);
+        if (params == null) return false;
+        view.setLayoutParams(params);
+        place(view);
+        return true;
+    }
+
+    /** The layout {@link #frameWhole} gives [view] right now, or null when there's no size to go by. */
+    @Nullable
+    static FrameLayout.LayoutParams wholeParams(View view) {
+        View room = view.getParent() instanceof View ? (View) view.getParent() : null;
+        int roomWidth = room == null ? 0 : room.getWidth();
+        int roomHeight = room == null ? 0 : room.getHeight();
+        boolean laidOut = roomWidth > 0 && roomHeight > 0;
+        if (!laidOut) {
+            DisplayMetrics screen = view.getResources().getDisplayMetrics();
+            roomWidth = screen.widthPixels;
+            roomHeight = screen.heightPixels;
+        }
+        if (roomWidth <= 0 || roomHeight <= 0) return null;
+        int[] size = wholeFrame(roomWidth, roomHeight);
+        if (laidOut && size[1] != ViewGroup.LayoutParams.MATCH_PARENT) {
+            FrameLayout.LayoutParams below = belowHeader(view, room, roomHeight, size[1]);
+            if (below != null) return below;
+        }
+        return new FrameLayout.LayoutParams(size[0], size[1], Gravity.CENTER);
+    }
+
+    /**
+     * A layout that puts [frame], [height] tall and centered in its laid-out [room], below the story's
+     * header when the header reaches past the band above it (#1076). The frame keeps above the reply
+     * box when it shows and above the system's bars at the bottom; with three-button navigation the
+     * room loses the button bar's height, so the band above is too short for the header, and the frame
+     * then shrinks to fit between them, keeping 9:16 and at least {@link #LEAST_SHRINK} of its height.
+     * Null keeps it centered: no header on top of it, or no room below to move into.
+     */
+    @Nullable
+    private static FrameLayout.LayoutParams belowHeader(View frame, View room, int roomHeight, int height) {
+        int header = StoryButtonsRoom.headerBottomIn(room, frame);
+        if (header == Integer.MIN_VALUE) return null;
+        int padTop = room.getPaddingTop();
+        int centered = padTop + (roomHeight - padTop - room.getPaddingBottom() - height) / 2;
+        if (header <= centered) return null;
+        int bottom = Math.min(roomHeight - room.getPaddingBottom(),
+                Math.min(StoryButtonsRoom.footerTopIn(room, frame), roomHeight - StoryButtonsRoom.barsOver(room)));
+        int width = ViewGroup.LayoutParams.MATCH_PARENT;
+        int top = header;
+        if (top + height > bottom) {
+            int fits = bottom - header;
+            if (fits >= height * LEAST_SHRINK) {
+                width = Math.round(fits * REEL_SHAPE);
+                height = fits;
+            } else {
+                top = bottom - height;
+                if (top <= centered) return null;
+            }
+        }
+        FrameLayout.LayoutParams params = new FrameLayout.LayoutParams(width, height, Gravity.TOP | Gravity.CENTER_HORIZONTAL);
+        params.topMargin = top - padTop;
+        return params;
+    }
+
+    /**
+     * Whether [frame] still shows its story whole: Stories fill the screen is on, and Show the whole
+     * story fitted it or the story bound to its page shares a reel or post, the way {@link #storyFrame}
+     * decides.
+     */
+    static boolean keptWhole(View frame) {
+        if (!Utils.settingsReady() || !Settings.FILL_STORY_SCREEN.get()) return false;
+        if (StoryWhole.WHOLE.containsKey(frame)) return true;
+        Object holder = StoryWhole.FRAMES.get(frame);
+        Boolean bound = holder == null ? null : SHARED_REELS.get(holder);
+        return bound != null ? bound : SHARED_FRAMES.containsKey(frame);
+    }
+
+    /** Has [view], a frame laid out whole, keep its layout up to each draw. */
+    private static void place(View view) {
+        Placer placer = PLACERS.get(view);
+        if (placer == null) {
+            placer = new Placer(view);
+            PLACERS.put(view, placer);
+            view.addOnAttachStateChangeListener(placer);
+        }
+        placer.start(view);
+    }
+
+    /** Lets go of [view], a frame that no longer shows its story whole. */
+    static void forget(View view) {
+        Placer placer = PLACERS.remove(view);
+        if (placer == null) return;
+        placer.stop();
+        view.removeOnAttachStateChangeListener(placer);
+    }
+
+    /**
+     * Keeps a whole story frame's layout up to each draw (#618, #1076). On the window's pre-draw, after
+     * layout, a frame whose layout isn't its whole one gets it and the draw waits a pass: Instagram laid
+     * the frame out again since {@link #storyFrame}, or the room and header got laid out after it, which
+     * moves the frame below the header. No drawn frame then shows the story cut or under the header. It
+     * holds back at most {@link #MOST_HELD_DRAWS} draws in a row, then waits for the frame's next layout
+     * from {@link #storyFrame} before it looks again, and it lets go once the frame isn't kept whole.
+     */
+    static final class Placer implements ViewTreeObserver.OnPreDrawListener, View.OnAttachStateChangeListener {
+        private final WeakReference<View> frame;
+        @Nullable
+        private ViewTreeObserver tree;
+        private int held;
+
+        Placer(View frame) {
+            this.frame = new WeakReference<>(frame);
+        }
+
+        void start(View view) {
+            held = 0;
+            if (tree == null && view.isAttachedToWindow()) listen(view);
+        }
+
+        private void listen(View view) {
+            stop();
+            tree = view.getViewTreeObserver();
+            tree.addOnPreDrawListener(this);
+        }
+
+        void stop() {
+            ViewTreeObserver listening = tree;
+            tree = null;
+            if (listening != null && listening.isAlive()) listening.removeOnPreDrawListener(this);
+        }
+
+        @Override
+        public void onViewAttachedToWindow(View view) {
+            held = 0;
+            listen(view);
+        }
+
+        @Override
+        public void onViewDetachedFromWindow(View view) {
+            stop();
+        }
+
+        @Override
+        public boolean onPreDraw() {
+            View view = frame.get();
+            try {
+                if (view == null) {
+                    stop();
+                    return true;
+                }
+                if (!keptWhole(view)) {
+                    forget(view);
+                    return true;
+                }
+                FrameLayout.LayoutParams wanted = wholeParams(view);
+                if (wanted == null || sameFrame(view.getLayoutParams(), wanted)) {
+                    held = 0;
+                    return true;
+                }
+                if (held >= MOST_HELD_DRAWS) {
+                    held = 0;
+                    stop();
+                    return true;
+                }
+                held++;
+                view.setLayoutParams(wanted);
+                HookStatus.counted(FamilyNames.FULL_SCREEN_BARS, COUNT_HELD_DRAW);
+                return false;
+            } catch (Throwable failure) {
+                HookStatus.threw(FamilyNames.FULL_SCREEN_BARS, "whole story frame draw", failure);
+                stop();
+                return true;
+            }
+        }
+    }
+
+    private static boolean sameFrame(@Nullable ViewGroup.LayoutParams now, FrameLayout.LayoutParams wanted) {
+        if (!(now instanceof FrameLayout.LayoutParams)) return false;
+        FrameLayout.LayoutParams at = (FrameLayout.LayoutParams) now;
+        return at.width == wanted.width && at.height == wanted.height && at.gravity == wanted.gravity
+                && at.topMargin == wanted.topMargin && at.bottomMargin == wanted.bottomMargin
+                && at.leftMargin == wanted.leftMargin && at.rightMargin == wanted.rightMargin;
+    }
+
+    /**
      * The width and height of a 9:16 frame as big as fits [roomWidth] by [roomHeight]: the room's whole
      * width on a taller room, its whole height on a wider one, MATCH_PARENT for the side it fills.
      */
+
     static int[] wholeFrame(int roomWidth, int roomHeight) {
         if ((long) roomWidth * 16 <= (long) roomHeight * 9) {
             return new int[] {ViewGroup.LayoutParams.MATCH_PARENT, Math.round(roomWidth / REEL_SHAPE)};

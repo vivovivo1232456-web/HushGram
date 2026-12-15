@@ -29,12 +29,12 @@ internal object Fixtures {
      * build and the others. The one number a new variant drop changes; a test that checks every
      * build asserts against it, so a missing fixture still fails it.
      */
-    const val BUILDS = 11
+    const val BUILDS = 3
 
     /**
      * The builds besides the arm64 one each target's bundle fixture holds. Every ABI's build is
      * declared to Manager (#346), but only the arm64 build is kept as a bundle; the rest are read
-     * from their folders.
+     * from their folders. Zero while APKMirror lists only the declared version's arm64 build.
      */
     val OTHER_BUILDS = BUILDS - AppCompatibilities.instagram().flatMap { it.targets }.count { it.versionCodes.orEmpty().containsKey(SupportedAbi.ARM64_V8A) }
 
@@ -53,21 +53,42 @@ internal object Fixtures {
      * The base APKs of the other builds of each declared Instagram version, sorted by build. Each
      * is in a folder named `instagram-<version>-<version code>` in the fixture folder, and the
      * declared build's own folder is left out. Instagram ships one version as several builds
-     * (the fixtures hold six arm64, two armeabi-v7a, one x86 and two x86_64 builds of 454.0.0.54.77), each compiled on its
-     * own, and the patches find what they change by its shape, so these are read too (#77, #95).
+     * (459.0.0.47.68 as arm64-v8a 386513489, armeabi-v7a 386513438 and x86 386513440), each
+     * compiled on its own, and the patches find what they change by its shape, so these are
+     * read too (#77, #95). Empty while [OTHER_BUILDS] is zero.
      */
     fun otherBuilds(): List<File> {
         val directory = folder()
-        val folders = directory.listFiles()?.filter { it.isDirectory }.orEmpty()
-        val found = AppCompatibilities.instagram().flatMap { it.targets }.flatMap { target ->
-            val version = target.version ?: return@flatMap emptyList()
-            val bundled = target.versionCodes.orEmpty()[SupportedAbi.ARM64_V8A]?.let { "instagram-$version-$it" }
-            folders.filter { it.name.startsWith("instagram-$version-") && it.name != bundled }.map { File(it, "base.apk") }.filter { it.isFile }
-        }.sortedBy { it.parentFile.name }
-        if (found.isEmpty()) {
+        val found = buildFolders(directory).filter { !it.second }.map { File(it.first, "base.apk") }.filter { it.isFile }
+        if (found.isEmpty() && OTHER_BUILDS > 0) {
             fail("$VARIABLE names $directory, which holds no instagram-<version>-<version code> folder with another build's base.apk.")
         }
         return found
+    }
+
+    /**
+     * One build's base APK, for a test that reads a single build where any of the declared version
+     * will do: the first of [otherBuilds], or the declared arm64 build's own folder while there is
+     * no other build.
+     */
+    fun oneBuild(): File {
+        otherBuilds().firstOrNull()?.let { return it }
+        val directory = folder()
+        return buildFolders(directory).filter { it.second }.map { File(it.first, "base.apk") }.firstOrNull { it.isFile }
+            ?: throw AssertionError("$VARIABLE names $directory, which holds no instagram-<version>-<version code> folder with the declared build's base.apk.")
+    }
+
+    /**
+     * The `instagram-<version>-<version code>` folders of each declared version, sorted by name,
+     * each paired with whether it is the declared arm64 build's own.
+     */
+    private fun buildFolders(directory: File): List<Pair<File, Boolean>> {
+        val folders = directory.listFiles()?.filter { it.isDirectory }.orEmpty()
+        return AppCompatibilities.instagram().flatMap { it.targets }.flatMap { target ->
+            val version = target.version ?: return@flatMap emptyList()
+            val bundled = target.versionCodes.orEmpty()[SupportedAbi.ARM64_V8A]?.let { "instagram-$version-$it" }
+            folders.filter { it.name.startsWith("instagram-$version-") }.map { it to (it.name == bundled) }
+        }.sortedBy { it.first.name }
     }
 
     /** The fixture folder; skips the test when [VARIABLE] isn't set. */

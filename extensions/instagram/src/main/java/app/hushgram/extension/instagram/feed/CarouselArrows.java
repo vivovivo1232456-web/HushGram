@@ -35,6 +35,7 @@ import java.util.Iterator;
 import java.util.Map;
 import java.util.WeakHashMap;
 
+import app.hushgram.extension.instagram.misc.AccentColor;
 import app.hushgram.extension.instagram.settings.FamilyNames;
 import app.hushgram.extension.instagram.settings.Settings;
 import app.hushgram.extension.instagram.settings.SettingsStatus;
@@ -58,7 +59,7 @@ import app.hushgram.extension.shared.diagnostics.HookStatus;
  * dots, the page counter and a video's playback follow as they do after a swipe.
  *
  * <p>Its second switch, Page dots on a pill (#419), puts a {@link Pill} of page dots over the bottom
- * of each carousel instead, the page showing in blue, and fades out Instagram's own dots ({@link #DOTS})
+ * of each carousel instead, the page showing in blue or the accent color, and fades out Instagram's own dots ({@link #DOTS})
  * under that carousel while the pill stands in for them. Instagram keeps those dots in another row of
  * the feed, so they're matched to a carousel by where they sit: the nearest set just under it. Like
  * Instagram's own dots, the pill can be held and slid along to move through the pages (#651).
@@ -253,13 +254,44 @@ public final class CarouselArrows {
         }
     }
 
+    /** [view]'s page getters when it's a pager, or null. Main thread only. */
     @Nullable
-    private static Pager kind(View view) {
+    static Pager kind(View view) {
         Class<?> kind = view.getClass();
         if (kinds.containsKey(kind)) return kinds.get(kind);
         Pager pager = Pager.of(kind);
         kinds.put(kind, pager);
         return pager;
+    }
+
+    /**
+     * Whether [pager] is a post's carousel: a photo or video page frame lies within its first
+     * {@link #PAGER_DEPTH} levels and it's the nearest pager above that frame (#1009).
+     */
+    static boolean holdsPage(View pager) {
+        if (!(pager instanceof ViewGroup)) return false;
+        Context context = pager.getContext();
+        String owner = Utils.resourcePackage(context);
+        int id = ids.resolve(context.getResources(), owner, PAGE, false);
+        int video = ids.resolve(context.getResources(), owner, VIDEO_PAGE, false);
+        if (id == 0 && video == 0) return false;
+        View frame = frameIn((ViewGroup) pager, id, video, PAGER_DEPTH);
+        return frame != null && pagerOf(frame) == pager;
+    }
+
+    /** The first view with [id] or [video] under [group], [depth] levels down at most. */
+    @Nullable
+    private static View frameIn(ViewGroup group, int id, int video, int depth) {
+        for (int i = 0; i < group.getChildCount(); i++) {
+            View child = group.getChildAt(i);
+            int own = child.getId();
+            if (own != View.NO_ID && ((id != 0 && own == id) || (video != 0 && own == video))) return child;
+            if (depth > 1 && child instanceof ViewGroup) {
+                View found = frameIn((ViewGroup) child, id, video, depth - 1);
+                if (found != null) return found;
+            }
+        }
+        return null;
     }
 
     /** The pager holding the page frame [frame]: the nearest of its first {@link #PAGER_DEPTH} parents that is one. */
@@ -308,6 +340,21 @@ public final class CarouselArrows {
             turn.to(pager, methods.raw(pager) + page - at);
         } catch (Throwable failure) {
             HookStatus.threw(FamilyNames.CAROUSEL_ARROWS, HOOK + " scrub", failure);
+        }
+    }
+
+    /**
+     * Slides [pager] one page on ([step] 1) or back (-1) through its own animated page change, past its
+     * first or last page too, for a pager that goes round (Endless carousel, #1009). The raw place it's
+     * asked for wraps onto a page of the carousel in the pager itself.
+     */
+    static void slide(View pager, int step) {
+        try {
+            Pager methods = kind(pager);
+            if (methods == null || methods.index(pager) < 0) return;
+            turn.to(pager, methods.raw(pager) + step);
+        } catch (Throwable failure) {
+            HookStatus.threw(FamilyNames.CAROUSEL_ARROWS, HOOK + " wrap", failure);
         }
     }
 
@@ -477,6 +524,8 @@ public final class CarouselArrows {
         private float fadedAlpha = 1f;
         private final Rect bounds = new Rect();
         private final Rect barBounds = new Rect();
+        private final Rect timeBounds = new Rect();
+        private final Rect pageBounds = new Rect();
 
         Arrows(View pager, FrameLayout host) {
             this.host = new WeakReference<>(host);
@@ -567,29 +616,74 @@ public final class CarouselArrows {
             if (back != null && next != null) {
                 float inset = (MARGIN - (TOUCH - BUTTON) / 2) * density;
                 float top = bounds.centerY() - TOUCH * density / 2;
-                place(back, bounds.left + inset, top);
-                place(next, bounds.right - inset - TOUCH * density, top);
+                // Next arrow on the left (#981) trades the two places. Each arrow keeps its look and its way.
+                boolean swapped = Settings.CAROUSEL_ARROWS_SWAPPED.get();
+                place(swapped ? next : back, bounds.left + inset, top);
+                place(swapped ? back : next, bounds.right - inset - TOUCH * density, top);
             }
             if (pill != null) {
-                float left = bounds.centerX() - pill.getLayoutParams().width / 2f;
+                float width = pill.getLayoutParams().width;
+                float left = bounds.centerX() - width / 2f;
                 float top = bounds.bottom - (PILL_MARGIN + PILL_HEIGHT) * density;
-                place(pill, left, Math.min(top, overBar(frame, pager, left, left + pill.getLayoutParams().width, density)));
+                // Peek shrinks the pages about their middles. A carousel tall enough has room under them for the
+                // pill, clear of a video's seek bar, so it sits at one height on photos and videos alike (#450).
+                // A pixel of slack covers the rounding in Peek's page width and in the drawn bounds, which leaves
+                // a square carousel's room a fraction short of the pill's. Half a pixel isn't enough at every density.
+                float room = bounds.bottom - pageBottom(frame, pager);
+                if (room + 1 >= (PILL_HEIGHT + 2 * PILL_OVER_BAR) * density) {
+                    top = bounds.bottom - (room + PILL_HEIGHT * density) / 2;
+                }
+                place(pill, left, overBar(frame, pager, left, top, left + width, density));
                 pill.frost(SystemClock.uptimeMillis());
             }
         }
 
         /**
-         * Where the pill's top goes to sit above the feed seek bar on [pager]'s video, when that bar spans
-         * the pill from [left] to [right] (#471). The bar runs along the bottom of the video, where the
-         * pill sits, so it hid the bar's middle and its thumb. With no bar there, no limit.
+         * The bottom of [pager]'s page nearest its middle, as drawn, in [frame]'s coordinates. Peek shrinks
+         * each page about its middle, which leaves room under it. With no page laid out, the pager's bottom.
          */
-        private float overBar(FrameLayout frame, View pager, float left, float right, float density) {
+        private float pageBottom(FrameLayout frame, View pager) {
+            float bottom = bounds.bottom;
+            if (!(pager instanceof ViewGroup)) return bottom;
+            ViewGroup pages = (ViewGroup) pager;
+            float nearest = Float.MAX_VALUE;
+            for (int i = 0; i < pages.getChildCount(); i++) {
+                View page = pages.getChildAt(i);
+                if (page.getVisibility() != View.VISIBLE || page.getWidth() <= 0 || page.getHeight() <= 0) continue;
+                pageBounds.set(0, 0, page.getWidth(), page.getHeight());
+                AmbientLight.onto(page, frame, pageBounds);
+                float off = Math.abs(pageBounds.centerX() - bounds.centerX());
+                if (off < nearest) {
+                    nearest = off;
+                    bottom = pageBounds.bottom;
+                }
+            }
+            return bottom;
+        }
+
+        /**
+         * Where the pill's top goes, [top] unless the feed seek bar on [pager]'s video spans the pill from
+         * [left] to [right] and the pill there would cover it: then just above the bar (#471). The bar runs
+         * along the bottom of the video, where the pill sits without Peek, so it hid the bar's middle and its
+         * thumb. The bar is measured as drawn, since Peek shrinks it with its page, and a pill already under
+         * it stays put (#450).
+         */
+        private float overBar(FrameLayout frame, View pager, float left, float top, float right, float density) {
             View bar = FeedSeekBar.shownBar();
-            if (bar == null || !bar.isShown() || !within(bar, pager)) return Float.MAX_VALUE;
+            if (bar == null || !bar.isShown() || !within(bar, pager)) return top;
             barBounds.set(0, 0, bar.getWidth(), bar.getHeight());
-            frame.offsetDescendantRectToMyCoords(bar, barBounds);
-            if (barBounds.right <= left || barBounds.left >= right) return Float.MAX_VALUE;
-            return barBounds.top - (PILL_OVER_BAR + PILL_HEIGHT) * density;
+            AmbientLight.onto(bar, frame, barBounds);
+            // The time over the bar's middle (#711) counts as part of it, so the pill goes above both.
+            View time = FeedSeekBar.shownTime();
+            if (time != null && time.isShown() && time.getParent() == bar.getParent()) {
+                timeBounds.set(0, 0, time.getWidth(), time.getHeight());
+                AmbientLight.onto(time, frame, timeBounds);
+                barBounds.union(timeBounds);
+            }
+            if (barBounds.right <= left || barBounds.left >= right) return top;
+            float gap = PILL_OVER_BAR * density, height = PILL_HEIGHT * density;
+            if (top >= barBounds.bottom || top + height + gap <= barBounds.top) return top;
+            return barBounds.top - gap - height;
         }
 
         private static boolean within(View view, View ancestor) {
@@ -632,14 +726,15 @@ public final class CarouselArrows {
     }
 
     /**
-     * A carousel's page dots on a round pill: the page showing in Instagram's blue. Up to {@link #MAX_DOTS}
-     * show, so a longer carousel's dots slide along with its page, an end dot drawn smaller while more pages
-     * lie past it. The view is as wide as the widest pill and draws its pill centered, so a carousel that
-     * grows never lays the post out again.
+     * A carousel's page dots on a round pill: the page showing in Instagram's blue, or in the color Accent
+     * color picked (#187). Up to {@link #MAX_DOTS} show, so a longer carousel's dots slide along with its page,
+     * an end dot drawn smaller while more pages lie past it. The view is as wide as the widest pill and draws
+     * its pill centered, so a carousel that grows never lays the post out again.
      *
      * <p>Its look is Pill look's choice (#471): a light pill with dark dots, as it always was, a see-through
-     * dark one with white dots, or frosted glass ({@link FrostedBackdrop}) that blurs the page under it,
-     * recorded as each frame is about to draw ({@link #frost}).
+     * dark one with white dots, frosted glass ({@link FrostedBackdrop}) that blurs the page under it,
+     * recorded as each frame is about to draw ({@link #frost}), or the white dots alone with no pill, each
+     * over a soft shadow so it still reads on a bright photo (#187).
      */
     static final class Pill extends View {
         static final int BLUE = 0xFF0095F6, DARK = 0xFF3C3C3C, BACK = 0xCCDCDCDC;
@@ -647,6 +742,9 @@ public final class CarouselArrows {
         static final int SEE_THROUGH_BACK = 0x4D000000, LIGHT_DOT = 0xB3FFFFFF;
         /** Over the blur, a lighter shade, so white dots still read on a bright page, and a hairline edge. */
         static final int FROST_TINT = 0x26000000, FROST_EDGE = 0x59FFFFFF;
+        /** The shadow under each dot with no pill behind it, and how far it spreads, in dp. */
+        static final int DOT_SHADOW = 0x80000000;
+        static final float DOT_SHADOW_SPREAD = 2;
 
         private final Paint back = new Paint(Paint.ANTI_ALIAS_FLAG);
         private final Paint edge = new Paint(Paint.ANTI_ALIAS_FLAG);
@@ -705,6 +803,8 @@ public final class CarouselArrows {
                     return SEE_THROUGH_BACK;
                 case FROSTED:
                     return blurred ? FROST_TINT : SEE_THROUGH_BACK;
+                case DOTS_ONLY:
+                    return 0;
                 default:
                     return BACK;
             }
@@ -713,6 +813,11 @@ public final class CarouselArrows {
         /** The colour of a dot for a page not showing, with [look]. */
         static int otherDot(OverlayLook look) {
             return look == OverlayLook.SOLID ? DARK : LIGHT_DOT;
+        }
+
+        /** The colour of the dot for the page showing: Instagram's blue, or Accent color's shade of it (#187). */
+        static int currentDot() {
+            return AccentColor.shade(BLUE);
         }
 
         /** The view's width, which holds the pill of {@link #MAX_DOTS} dots, in pixels. */
@@ -750,19 +855,24 @@ public final class CarouselArrows {
             float left = (getWidth() - wide) / 2f;
             shape.set(left, 0, left + wide, height);
             float radius = height / 2f;
+            boolean bare = look == OverlayLook.DOTS_ONLY;
             boolean blurred = look == OverlayLook.FROSTED && backdrop.draw(canvas, shape, radius);
-            back.setColor(back(look, blurred));
-            canvas.drawRoundRect(shape, radius, radius, back);
+            if (!bare) {
+                back.setColor(back(look, blurred));
+                canvas.drawRoundRect(shape, radius, radius, back);
+            }
             if (look == OverlayLook.FROSTED) {
                 float line = Math.max(1f, density / 2f);
                 edge.setStrokeWidth(line);
                 shape.inset(line / 2f, line / 2f);
                 canvas.drawRoundRect(shape, radius, radius, edge);
             }
-            int other = otherDot(look);
+            if (bare) dot.setShadowLayer(DOT_SHADOW_SPREAD * density, 0, 0, DOT_SHADOW);
+            else dot.clearShadowLayer();
+            int other = otherDot(look), current = currentDot();
             for (int i = 0; i < shown; i++) {
                 boolean more = (i == 0 && from > 0) || (i == shown - 1 && from + shown < count);
-                dot.setColor(from + i == at ? BLUE : other);
+                dot.setColor(from + i == at ? current : other);
                 canvas.drawCircle(left + pad + i * (size + gap) + size / 2, height / 2f, size / 2 * (more ? 0.6f : 1f), dot);
             }
         }

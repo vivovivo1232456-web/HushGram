@@ -4,6 +4,7 @@
  */
 package app.morphe.patches.instagram.misc.comment
 
+import app.morphe.patches.instagram.misc.extension.heldGetter
 import app.morphe.patcher.patch.BytecodePatchContext
 import app.morphe.patcher.patch.PatchException
 import app.morphe.patches.instagram.download.INSTAGRAM_MEDIA
@@ -18,6 +19,7 @@ import com.android.tools.smali.dexlib2.AccessFlags
 import com.android.tools.smali.dexlib2.Opcode
 import com.android.tools.smali.dexlib2.iface.ClassDef
 import com.android.tools.smali.dexlib2.iface.Method
+import com.android.tools.smali.dexlib2.iface.instruction.Instruction
 import com.android.tools.smali.dexlib2.iface.instruction.NarrowLiteralInstruction
 import com.android.tools.smali.dexlib2.iface.instruction.OffsetInstruction
 import com.android.tools.smali.dexlib2.iface.instruction.OneRegisterInstruction
@@ -67,19 +69,21 @@ internal fun BytecodePatchContext.findCommentPhoto(): CommentPhotoPlan = discove
     }
     fun clazz(type: String) = classes[type] ?: refuse("missing native class $type")
     val selected = clazz(surface.selectedType)
-    requirePublicField(selected, surface.rawField)
+    requireRawField(surface, selected)
     val raw = clazz(surface.raw)
     requirePublic(raw)
     val pando = clazz(surface.pando)
 
-    // The selected comment keeps the raw comment its conversion was handed.
-    val converter = methodsBesideCall(selected.type, "<init>", classes).filter { method -> method.returnType == selected.type &&
-        method.parameters().count { it == raw.type } == 1 && method.code().any { instruction ->
-            instruction.call()?.let { it.name == "<init>" && it.definingClass == selected.type } == true }
-    }.toList().one("selected-comment conversion from the raw comment")
-    val kept = constructorField(converter, null, selected.type, classes, valueType = raw.type,
-        incoming = parameterRegister(converter, converter.parameters().indexOf(raw.type)), what = "raw comment")
-    if (kept.toString() != surface.rawField.toString()) refuse("selected comment keeps a different raw comment")
+    // The selected comment keeps the raw comment its conversion was handed, or the patch keeps it there.
+    if (surface.keeping == null) {
+        val converter = methodsBesideCall(selected.type, "<init>", classes).filter { method -> method.returnType == selected.type &&
+            method.parameters().count { it == raw.type } == 1 && method.code().any { instruction ->
+                instruction.call()?.let { it.name == "<init>" && it.definingClass == selected.type } == true }
+        }.toList().one("selected-comment conversion from the raw comment")
+        val kept = constructorField(converter, null, selected.type, classes, valueType = raw.type,
+            incoming = parameterRegister(converter, converter.parameters().indexOf(raw.type)), what = "raw comment")
+        if (kept.toString() != surface.rawField.toString()) refuse("selected comment keeps a different raw comment")
+    }
 
     // Its own media, read through the interface both of the raw comment's classes implement.
     val treeInfo = hashGetter(pando, COMMENT_MEDIA_KEY, null, classes)
@@ -92,8 +96,10 @@ internal fun BytecodePatchContext.findCommentPhoto(): CommentPhotoPlan = discove
         .one("comment's parsed model")
     val parsedInfo = parsedTextField(parsedRaw.methods.filter { it.matches(info) }.one("parsed $COMMENT_MEDIA_KEY getter"),
         parsedRaw.type, info.returnType)
+    // 459's 32-bit builds read the key in a helper of the parser's class (`LX/0014;->A09` on 386513438).
     val commentParser = methodsBesideString(COMMENT_MEDIA_KEY, classes).filter { method -> method.name == "unsafeParseFromJson" &&
-        method.returnType in setOf(OBJECT, parsedRaw.type) && COMMENT_MEDIA_KEY in method.strings() &&
+        method.returnType in setOf(OBJECT, parsedRaw.type) &&
+        (COMMENT_MEDIA_KEY in method.strings() || keyedHelperCalls(method, COMMENT_MEDIA_KEY, classes).isNotEmpty()) &&
         method.code().any { it.call()?.let { call -> call.name == "<init>" && call.definingClass == parsedRaw.type } == true }
     }.toList().one("comment parser")
     val infoModels = classes.values.filter { infoType.type in it.interfaces }
@@ -101,7 +107,7 @@ internal fun BytecodePatchContext.findCommentPhoto(): CommentPhotoPlan = discove
     val infoTree = infoModels.filter { treeBacked(it, classes) }.one("tree-backed $COMMENT_MEDIA_KEY model")
     val infoParser = methodsBesideString("media", classes).filter { method -> method.name == "unsafeParseFromJson" &&
         method.returnType in setOf(OBJECT, infoParsed.type) && "media" in method.strings() &&
-        method.code().any { it.call()?.let { call -> call.name == "<init>" && call.definingClass == infoParsed.type } == true }
+        method.allocates(infoParsed.type)
     }.toList().one("$COMMENT_MEDIA_KEY parser")
     val commentRead = parserKeyedRead(commentParser, COMMENT_MEDIA_KEY, classes, jsonApi(parserInput(commentParser)),
         valueParser = infoParser.definingClass)
@@ -132,11 +138,11 @@ internal fun BytecodePatchContext.findCommentPhoto(): CommentPhotoPlan = discove
     if (!gif.matches(hashGetter(pando, "giphy_media_info", GIPHY, classes))) refuse("raw comment's GIF getter reads another field")
     val mediaType = clazz(MEDIA)
     requirePublic(mediaType)
-    val kind = hashGetter(mediaType, "media_type", INTEGER, classes)
-    val mediaGif = hashGetter(mediaType, "giphy_media_info", GIPHY, classes)
+    val kind = modelGetter(mediaType, "media_type", INTEGER, classes)
+    val mediaGif = modelGetter(mediaType, "giphy_media_info", GIPHY, classes)
     // The server leaves media_type out of a comment's own media, so a video is told apart by these.
-    val videoVersions = hashGetter(mediaType, "video_versions", LIST, classes)
-    val videoDuration = hashGetter(mediaType, "video_duration", DOUBLE, classes)
+    val videoVersions = modelGetter(mediaType, "video_versions", LIST, classes)
+    val videoDuration = modelGetter(mediaType, "video_duration", DOUBLE, classes)
     for (getter in listOf(kind, mediaGif, videoVersions, videoDuration)) {
         if (!getter.publicInstance()) refuse("media getter ${getter.name} isn't public")
     }
@@ -181,7 +187,7 @@ private fun BytecodePatchContext.commentAuthor(raw: ClassDef, pando: ClassDef, c
  * classes implement. Save comment photo names its saves with it and Copy comment's Copy username
  * copies its username. Refuses, naming the patch discovering, when it can't be told.
  */
-internal fun commentUserGetter(raw: ClassDef, pando: ClassDef): Method {
+internal fun BytecodePatchContext.commentUserGetter(raw: ClassDef, pando: ClassDef): Method {
     val userKey = "user".hashCode()
     val stored = pando.methods.flatMap { method ->
         val code = method.code()
@@ -208,6 +214,7 @@ internal fun BytecodePatchContext.applyCommentPhoto(plan: CommentPhotoPlan) = di
     val reads = PHOTO_READS.associate { (name, shape) -> name to stub(PHOTO_NATIVE, name, shape.first, shape.second) }
     val surface = plan.surface
     applyCommentHook(surface)
+    keepRawComment(surface)
     // One native read per bridge. The extension makes them in order and decides between them, so
     // it can count the step that found nothing, a GIF or another kind. Each read is handed only what
     // the read before it answered, so every cast holds.
@@ -296,10 +303,23 @@ private fun Method.loads(literal: Int) = code().any {
  * returns its answer counts when that method holds the hash.
  */
 internal fun hashGetter(type: ClassDef, field: String, returns: String?, classes: Map<String, ClassDef>): Method =
+    hashGetters(type, field, returns, classes).one("$field getter on ${type.type}")
+
+private fun hashGetters(type: ClassDef, field: String, returns: String?, classes: Map<String, ClassDef>): List<Method> =
     type.methods.filter { method -> method.parameterTypes.isEmpty() && !AccessFlags.STATIC.isSet(method.accessFlags) &&
         (returns == null || method.returnType == returns) &&
         (method.loads(field.hashCode()) || method.outlinedRead(classes)?.loads(field.hashCode()) == true)
-    }.one("$field getter on ${type.type}")
+    }
+
+/**
+ * [hashGetter] for a model that 458 may have moved into a holder object: with no getter holding the
+ * hash, the one [heldGetter] writes for the held field.
+ */
+internal fun BytecodePatchContext.modelGetter(type: ClassDef, field: String, returns: String?, classes: Map<String, ClassDef>): Method {
+    val found = hashGetters(type, field, returns, classes)
+    if (found.isEmpty()) heldGetter(type.type, field, returns)?.let { return it }
+    return found.one("$field getter on ${type.type}")
+}
 
 /** The static method this getter's whole body hands itself to and answers from, when it's in [classes]. */
 private fun Method.outlinedRead(classes: Map<String, ClassDef>): Method? {
@@ -322,19 +342,25 @@ private fun Method.outlinedRead(classes: Map<String, ClassDef>): Method? {
  * The media kind meaning a still photo: the enum the media's media_type reads are mapped through,
  * whose PHOTO constant is built, on a path with no branch, with a constant its constructor keeps.
  * The mapping is a static (Integer) call answering the enum, or on 454 that call inlined, a get
- * on a static Map the enum keeps (`LX/07jb;->A01` in `Media;->AM0` on 386014758).
+ * on a static Map the enum keeps (`LX/07jb;->A01` in `Media;->AM0` on 386014758). 457 moved it into
+ * the media's Kotlin extensions, a static taking the Integer first (`MediaExtKt;->A0a(Integer, boolean)`
+ * on 386314341).
  */
 private fun photoKind(media: ClassDef, classes: Map<String, ClassDef>): Int {
-    val kinds = media.methods.filter { it.loads("media_type".hashCode()) }.flatMap { method ->
+    fun mapsIn(code: List<Instruction>) = code.indices.filter { at -> code[at].opcode == Opcode.SGET_OBJECT && code[at].field()?.type == MAP &&
+        code.getOrNull(at + 1)?.let { get -> get.opcode == Opcode.INVOKE_INTERFACE && get.call()?.toString() == MAP_GET &&
+            get.arguments().firstOrNull() == (code[at] as OneRegisterInstruction).registerA } == true
+    }.map { code[it].field()!!.definingClass }
+    val read = media.methods.filter { it.loads("media_type".hashCode()) }.flatMap { method ->
         val code = method.code()
         val calls = code.filter { it.opcode == Opcode.INVOKE_STATIC }.mapNotNull { it.call() }
             .filter { it.parameters() == listOf(INTEGER) }.map { it.returnType }
-        val maps = code.indices.filter { at -> code[at].opcode == Opcode.SGET_OBJECT && code[at].field()?.type == MAP &&
-            code.getOrNull(at + 1)?.let { get -> get.opcode == Opcode.INVOKE_INTERFACE && get.call()?.toString() == MAP_GET &&
-                get.arguments().firstOrNull() == (code[at] as OneRegisterInstruction).registerA } == true
-        }.map { code[it].field()!!.definingClass }
-        (calls + maps).mapNotNull { classes[it] }
-    }.distinctBy { it.type }.filter { type -> AccessFlags.ENUM.isSet(type.accessFlags) &&
+        calls + mapsIn(code)
+    }
+    val extensions = classes["${media.type.removeSuffix(";")}ExtKt;"]?.methods?.toList().orEmpty().filter {
+        AccessFlags.STATIC.isSet(it.accessFlags) && it.parameterTypes.firstOrNull()?.toString() == INTEGER
+    }.flatMap { listOf(it.returnType) + mapsIn(it.code()) }
+    val kinds = (read + extensions).mapNotNull { classes[it] }.distinctBy { it.type }.filter { type -> AccessFlags.ENUM.isSet(type.accessFlags) &&
         type.methods.any { it.name == "<clinit>" && "PHOTO" in it.strings() } }
     val kind = kinds.one("media kind enum")
     val init = kind.methods.filter { it.name == "<clinit>" }.one("media kind initializer")

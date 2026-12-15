@@ -68,6 +68,7 @@ public class BackgroundPlayTest {
     public void restore() {
         BackgroundPlay.resetForTests();
         Settings.KEEP_PLAYING_IN_BACKGROUND.resetToDefault();
+        Settings.KEEP_WINDOW_PLAYING_SCREEN_OFF.resetToDefault();
         BaseSettings.PAUSED.save(false);
         PauseForTests.resume();
         HookStatus.clear();
@@ -378,6 +379,886 @@ public class BackgroundPlayTest {
     }
 
     /**
+     * A story that ended in the background hands the viewer to the next one, whose player parks its
+     * start since the hidden screen has it paused: once Instagram pauses the one that ended, the
+     * parked start plays, and once it starts it takes the session over and the old one is paused.
+     * The held player's own parked start plays too.
+     */
+    @Test
+    public void aStoryReadyInTheBackgroundPlays() {
+        background(player);
+        idle();
+        players.playing.remove(player);
+        assertTrue("the viewer moves off the story that ended", BackgroundPlay.hold(player, "fragment_paused"));
+
+        BackgroundPlay.storyPrepared(other, new Object());
+        assertTrue("posted, not run inside Instagram's callback", players.calls.isEmpty());
+        idle();
+        assertEquals(List.of(other), players.played);
+        assertTrue(players.playing.contains(other));
+
+        BackgroundPlay.started(other);
+        idle();
+        assertTrue("the next story holds the session", BackgroundPlay.hold(other, "fragment_paused"));
+        assertEquals("the one it moved on from is paused", List.of(player), players.pausedPlayers);
+
+        players.playing.remove(other);
+        BackgroundPlay.storyPrepared(other, new Object());
+        idle();
+        assertEquals("the held one's own parked start", List.of(other, other), players.played);
+    }
+
+    /**
+     * Instagram binds the story after the next one ahead of time, and its player parks its start
+     * too: only the first story ready takes over from the held one that ended. Once that one holds
+     * the session and ends in turn, the one after it takes over.
+     */
+    @Test
+    public void onlyOneStoryTakesOverAHeldOneThatEnded() {
+        background(player);
+        idle();
+        players.playing.remove(player);
+        assertTrue(BackgroundPlay.hold(player, "fragment_paused"));
+
+        BackgroundPlay.storyPrepared(other, new Object());
+        BackgroundPlay.storyPrepared(third, new Object());
+        idle();
+        assertEquals(List.of(other), players.played);
+        assertTrue(players.playing.contains(other));
+        assertFalse("the one bound ahead stays parked", players.playing.contains(third));
+
+        BackgroundPlay.started(other);
+        idle();
+        // Its callback came long ago, so the service's check plays it once the viewer moves on.
+        players.playing.remove(other);
+        assertTrue(BackgroundPlay.hold(other, "fragment_paused"));
+        BackgroundPlay.tick();
+        assertEquals("the one after takes over from the next", List.of(other, third), players.played);
+        assertTrue(players.playing.contains(third));
+    }
+
+    /**
+     * #497: the next story's start lands between the held one's pause and the check that pause
+     * posted, and plays nothing. The story keeps its place in line until that start is read, so
+     * the check plays it ahead of the one bound after it.
+     */
+    @Test
+    public void aStartThatPlaysNothingBeforeTheHeldOnesCheckKeepsItsTurn() {
+        background(player);
+        idle();
+        players.playing.remove(player);
+        BackgroundPlay.storyPrepared(other, new Object());
+        BackgroundPlay.storyPrepared(third, new Object());
+        idle();
+        assertEquals("the held one may only be loading", List.of(), players.played);
+
+        assertTrue(BackgroundPlay.hold(player, "fragment_paused"));
+        BackgroundPlay.started(other);
+        idle();
+        assertEquals("the first in line goes first", List.of(other), players.played);
+        assertTrue(players.playing.contains(other));
+        assertFalse(players.playing.contains(third));
+    }
+
+    /**
+     * After Pause in the notification, a start of the held story that plays nothing, as one Tap to
+     * play holds back, leaves the Pause standing: once the held one counts as stalled, no waiting
+     * story plays.
+     */
+    @Test
+    public void aHeldStartThatPlaysNothingLeavesPauseStanding() {
+        background(player);
+        idle();
+        BackgroundPlay.pauseFromNotification();
+        assertFalse(players.playing.contains(player));
+        BackgroundPlay.storyPrepared(other, new Object());
+        idle();
+
+        BackgroundPlay.started(player);
+        idle();
+        BackgroundPlay.pausedSinceForTests(SystemClock.uptimeMillis() - BackgroundPlay.STALLED_MS);
+        BackgroundPlay.tick();
+        idle();
+        assertEquals("nothing plays while paused", List.of(), players.played);
+    }
+
+    /** The held story's start that played nothing parks again before it's read: it still waits its turn. */
+    @Test
+    public void aStartParkedAgainBeforeItsReadStillWaits() {
+        background(player);
+        idle();
+        players.playing.remove(player);
+
+        BackgroundPlay.started(player);
+        BackgroundPlay.storyPrepared(player, new Object());
+        idle();
+        assertEquals("its parked start plays", List.of(player), players.played);
+    }
+
+    /**
+     * After a pause for the audio focus, Instagram starts the held story again itself, and it reads
+     * as playing only after its start was read: two checks that see it playing end that pause.
+     */
+    @Test
+    public void aHeldStoryPlayingAgainOnItsOwnEndsAPause() {
+        background(player);
+        idle();
+        assertFalse(BackgroundPlay.hold(player, "audio_focus_loss"));
+        players.playing.remove(player);
+        BackgroundPlay.started(player);
+        idle();
+        players.playing.add(player);
+        BackgroundPlay.tick();
+        BackgroundPlay.tick();
+
+        players.playing.remove(player);
+        assertTrue(BackgroundPlay.hold(player, "fragment_paused"));
+        BackgroundPlay.storyPrepared(other, new Object());
+        idle();
+        assertEquals("the next story plays", List.of(other), players.played);
+    }
+
+    /** A Pause that lands a moment late still stands through the one check that sees the video playing. */
+    @Test
+    public void aPauseThatLandsLateStillStands() {
+        background(player);
+        idle();
+        BackgroundPlay.tick();
+        BackgroundPlay.pauseFromNotification();
+        players.playing.add(player);
+        BackgroundPlay.tick();
+
+        players.playing.remove(player);
+        assertTrue(BackgroundPlay.hold(player, "fragment_paused"));
+        BackgroundPlay.storyPrepared(other, new Object());
+        idle();
+        assertEquals("nothing plays while paused", List.of(), players.played);
+    }
+
+    /**
+     * A waiting story whose start plays before the held one's check runs takes over once its start
+     * is read, and the check plays none beside it.
+     */
+    @Test
+    public void aWaitingStoryThatStartsPlayingKeepsTheRestWaiting() {
+        background(player);
+        idle();
+        players.playing.remove(player);
+        BackgroundPlay.storyPrepared(other, new Object());
+        BackgroundPlay.storyPrepared(third, new Object());
+        idle();
+
+        assertTrue(BackgroundPlay.hold(player, "fragment_paused"));
+        players.playing.add(other);
+        BackgroundPlay.started(other);
+        idle();
+        assertEquals("none started beside it", List.of(), players.played);
+        assertFalse(players.playing.contains(third));
+        assertTrue("the hold moved to it", BackgroundPlay.hold(other, "fragment_paused"));
+    }
+
+    /**
+     * Stories ready while the held one still plays wait for their turn, the first ready first. The
+     * service's check doesn't start one while the held story may only be loading; once Instagram
+     * pauses the held one in the background, the viewer has moved on and the first waiting one plays.
+     */
+    @Test
+    public void aStoryReadyWhileTheHeldOnePlaysWaitsForItsTurn() {
+        background(player);
+        BackgroundPlay.storyPrepared(other, new Object());
+        BackgroundPlay.storyPrepared(third, new Object());
+        idle();
+        assertEquals("the held one still plays", List.of(), players.calls);
+
+        players.playing.remove(player);
+        BackgroundPlay.tick();
+        assertEquals("it may only be loading", List.of(), players.calls);
+
+        assertTrue(BackgroundPlay.hold(player, "fragment_paused"));
+        BackgroundPlay.tick();
+        assertEquals(List.of(other), players.played);
+        assertTrue("the first ready goes first", players.playing.contains(other));
+        assertFalse(players.playing.contains(third));
+        BackgroundPlay.tick();
+        assertEquals("one at a time", List.of(other), players.played);
+    }
+
+    /** A held story that hasn't played for a while hands over at the check with no pause from Instagram. */
+    @Test
+    public void aStalledStoryHandsOverToTheWaitingOne() {
+        background(player);
+        BackgroundPlay.storyPrepared(other, new Object());
+        idle();
+        players.playing.remove(player);
+        BackgroundPlay.tick();
+        assertEquals(List.of(), players.calls);
+
+        BackgroundPlay.pausedSinceForTests(SystemClock.uptimeMillis() - BackgroundPlay.STALLED_MS);
+        BackgroundPlay.tick();
+        assertEquals(List.of("play"), players.calls);
+        assertTrue(players.playing.contains(other));
+    }
+
+    /**
+     * A story played to take over that doesn't start keeps the others waiting for the settle time,
+     * then gives way and is paused, and the next waiting one takes over.
+     */
+    @Test
+    public void aTakerThatNeverStartsGivesWayAfterTheSettleTime() {
+        background(player);
+        idle();
+        players.playing.remove(player);
+        players.stuck.add(other);
+        assertTrue(BackgroundPlay.hold(player, "fragment_paused"));
+        BackgroundPlay.storyPrepared(other, new Object());
+        BackgroundPlay.storyPrepared(third, new Object());
+        idle();
+        assertEquals("only one takes over", List.of(other), players.played);
+        BackgroundPlay.tick();
+        assertEquals("it still has time to start", List.of(other), players.played);
+
+        idleFor(BackgroundPlay.TAKEOVER_SETTLE_MS);
+        BackgroundPlay.tick();
+        assertEquals(List.of(other, third), players.played);
+        assertEquals("the one that gave way is paused", List.of(other), players.pausedPlayers);
+        assertTrue(players.playing.contains(third));
+    }
+
+    /**
+     * While the story taking over plays and before its start moved the hold, the held one's own
+     * parked start doesn't play beside it: the hold moves to the one playing, and the old one's
+     * start is dropped.
+     */
+    @Test
+    public void theHeldStoryDoesntPlayBesideTheOneTakingOver() {
+        background(player);
+        idle();
+        players.playing.remove(player);
+        assertTrue(BackgroundPlay.hold(player, "fragment_paused"));
+        idle();
+        BackgroundPlay.storyPrepared(other, new Object());
+        idle();
+        assertEquals(List.of(other), players.played);
+
+        BackgroundPlay.storyPrepared(player, new Object());
+        idle();
+        assertEquals(List.of(other), players.played);
+        assertTrue("the one playing holds the session", BackgroundPlay.hold(other, "fragment_paused"));
+        assertFalse(BackgroundPlay.hold(player, "fragment_paused"));
+        players.playing.remove(other);
+        idle();
+        BackgroundPlay.tick();
+        assertEquals("the old one doesn't play again", List.of(other), players.played);
+    }
+
+    /**
+     * Pause in the notification, then Play on a story that had ended: it doesn't start again, so the
+     * story that got ready meanwhile plays at the check.
+     */
+    @Test
+    public void playAfterPauseMovesOnFromAStoryThatEnded() {
+        background(player);
+        BackgroundPlay.pauseFromNotification();
+        BackgroundPlay.tick();
+        BackgroundPlay.storyPrepared(other, new Object());
+        idle();
+        assertEquals(List.of("pause"), players.calls);
+
+        players.stuck.add(player);
+        BackgroundPlay.playFromNotification();
+        assertEquals(List.of("pause", "play"), players.calls);
+        BackgroundPlay.pausedSinceForTests(SystemClock.uptimeMillis() - BackgroundPlay.STALLED_MS);
+        BackgroundPlay.tick();
+        assertEquals(List.of("pause", "play", "play"), players.calls);
+        assertTrue(players.playing.contains(other));
+    }
+
+    /**
+     * A story that loses audio focus is muted rather than paused, through its volume: Play from the
+     * notification ends that mute, so the next story that gets ready plays.
+     */
+    @Test
+    public void playFromTheNotificationEndsAMuteForTheNextStory() {
+        background(player);
+        BackgroundPlay.volume(player, 0f);
+        idle();
+        assertEquals(List.of("pause"), players.calls);
+
+        BackgroundPlay.playFromNotification();
+        assertEquals(List.of("pause", "play"), players.calls);
+        players.playing.remove(player);
+        assertTrue(BackgroundPlay.hold(player, "fragment_paused"));
+        BackgroundPlay.storyPrepared(other, new Object());
+        idle();
+        assertEquals("the next story plays", List.of(player, other), players.played);
+    }
+
+    /**
+     * A story getting ready plays nothing with no start parked, outside a session or before
+     * Instagram is hidden, while the held video still plays, when it's another kind of player, when
+     * it already plays, or with the switch off.
+     */
+    @Test
+    public void aStoryReadyIsLeftAloneOutsideAStoppedSession() {
+        BackgroundPlay.storyPrepared(other, new Object());
+        idle();
+        leaveWith(player);
+        players.playing.remove(player);
+        BackgroundPlay.storyPrepared(other, new Object());
+        idle();
+        assertEquals("not before Instagram is hidden", List.of(), players.calls);
+
+        players.playing.add(player);
+        BackgroundPlay.stopped(screen);
+        players.playing.remove(player);
+        BackgroundPlay.storyPrepared(other, null);
+        idle();
+        assertEquals("nothing parked", List.of(), players.calls);
+        players.playing.add(player);
+        BackgroundPlay.storyPrepared(other, new Object());
+        idle();
+        assertEquals("the held one still plays", List.of(), players.calls);
+        BackgroundPlay.end(false, "test");
+
+        background(player);
+        idle();
+        players.calls.clear();
+        players.playing.remove(player);
+        assertTrue(BackgroundPlay.hold(player, "fragment_paused"));
+        BackgroundPlay.storyPrepared(new StringBuilder(), new Object());
+        players.playing.add(third);
+        BackgroundPlay.storyPrepared(third, new Object());
+        idle();
+        assertEquals("another kind of player, or one already playing", List.of(), players.calls);
+
+        Settings.KEEP_PLAYING_IN_BACKGROUND.save(false);
+        BackgroundPlay.storyPrepared(other, new Object());
+        idle();
+        assertEquals("the switch is off", List.of(), players.calls);
+    }
+
+    /**
+     * The notification's Pause, a lost audio focus or a mute keeps a story that gets ready
+     * meanwhile paused. Play, or Instagram starting the held video again, lets the next one play.
+     */
+    @Test
+    public void aStoryReadyStaysPausedAfterAPauseOnPurpose() {
+        background(player);
+        BackgroundPlay.pauseFromNotification();
+        BackgroundPlay.storyPrepared(other, new Object());
+        idle();
+        assertEquals("the notification's Pause", List.of("pause"), players.calls);
+        BackgroundPlay.playFromNotification();
+        players.playing.remove(player);
+        assertTrue(BackgroundPlay.hold(player, "fragment_paused"));
+        BackgroundPlay.storyPrepared(other, new Object());
+        idle();
+        assertEquals("after Play", List.of(player, other), players.played);
+        BackgroundPlay.end(false, "test");
+
+        players.calls.clear();
+        players.played.clear();
+        players.playing.clear();
+        background(player);
+        assertFalse(BackgroundPlay.hold(player, "audio_focus_loss"));
+        players.playing.remove(player);
+        BackgroundPlay.storyPrepared(other, new Object());
+        idle();
+        assertEquals("a lost audio focus", List.of(), players.calls);
+        BackgroundPlay.started(player);
+        players.playing.add(player);
+        idle();
+        players.playing.remove(player);
+        assertTrue(BackgroundPlay.hold(player, "fragment_paused"));
+        BackgroundPlay.storyPrepared(other, new Object());
+        idle();
+        assertEquals("once Instagram plays it again", List.of(other), players.played);
+        BackgroundPlay.end(false, "test");
+
+        players.calls.clear();
+        players.playing.clear();
+        background(player);
+        BackgroundPlay.volume(player, 0f);
+        idle();
+        BackgroundPlay.storyPrepared(other, new Object());
+        idle();
+        assertEquals("a mute", List.of("pause"), players.calls);
+    }
+
+    /**
+     * A held story that stops for a moment while it loads keeps the session: a story getting ready
+     * meanwhile waits, its callback included. Once Instagram pauses the held one, the viewer moved on
+     * and the first one waiting plays.
+     */
+    @Test
+    public void aHeldStoryThatIsOnlyLoadingKeepsTheSession() {
+        background(player);
+        idle();
+        BackgroundPlay.storyPrepared(other, new Object());
+        idle();
+        players.playing.remove(player);
+        BackgroundPlay.storyPrepared(third, new Object());
+        idle();
+        BackgroundPlay.tick();
+        assertEquals("it may only be loading", List.of(), players.played);
+
+        assertTrue(BackgroundPlay.hold(player, "fragment_paused"));
+        idle();
+        assertEquals("the pause plays the first one waiting", List.of(other), players.played);
+    }
+
+    /**
+     * A held story that stalled with no pause from Instagram is paused as the next one takes over,
+     * so it doesn't play on beside it once it loads.
+     */
+    @Test
+    public void theStoryItMovesOnFromIsPaused() {
+        background(player);
+        idle();
+        BackgroundPlay.storyPrepared(other, new Object());
+        idle();
+        players.playing.remove(player);
+        BackgroundPlay.pausedSinceForTests(SystemClock.uptimeMillis() - BackgroundPlay.STALLED_MS);
+        BackgroundPlay.tick();
+        assertEquals(List.of(other), players.played);
+
+        BackgroundPlay.started(other);
+        idle();
+        assertEquals(List.of(player), players.pausedPlayers);
+        assertTrue(BackgroundPlay.hold(other, "fragment_paused"));
+    }
+
+    /**
+     * Play in the notification and the sound coming back within the mute's limit each give the held
+     * story its time to start: a long pause before them doesn't count as a stall.
+     */
+    @Test
+    public void playAndTheSoundComingBackGiveTheStoryTimeToStart() {
+        background(player);
+        idle();
+        BackgroundPlay.storyPrepared(other, new Object());
+        BackgroundPlay.pauseFromNotification();
+        BackgroundPlay.pausedSinceForTests(SystemClock.uptimeMillis() - BackgroundPlay.STALLED_MS);
+        players.stuck.add(player);
+        BackgroundPlay.playFromNotification();
+        BackgroundPlay.tick();
+        assertEquals("after Play", List.of(player), players.played);
+
+        BackgroundPlay.volume(player, 0f);
+        idle();
+        BackgroundPlay.pausedSinceForTests(SystemClock.uptimeMillis() - BackgroundPlay.STALLED_MS);
+        BackgroundPlay.volume(player, 1f);
+        idle();
+        BackgroundPlay.tick();
+        assertEquals("after the sound came back", List.of(player, player), players.played);
+    }
+
+    /**
+     * A mute longer than the limit leaves the session paused when the sound comes back, so no
+     * waiting story plays by itself; Play then moves on to the story the viewer is on.
+     */
+    @Test
+    public void aLongMuteKeepsTheSessionPaused() {
+        background(player);
+        idle();
+        BackgroundPlay.storyPrepared(other, new Object());
+        BackgroundPlay.volume(player, 0f);
+        idle();
+        assertEquals(List.of(player), players.pausedPlayers);
+
+        idleFor(BackgroundPlay.MUTE_RESUME_MS + 1);
+        BackgroundPlay.volume(player, 1f);
+        idle();
+        assertTrue(BackgroundPlay.hold(player, "fragment_paused"));
+        idle();
+        BackgroundPlay.pausedSinceForTests(SystemClock.uptimeMillis() - BackgroundPlay.STALLED_MS);
+        BackgroundPlay.tick();
+        assertEquals("nothing plays", List.of(), players.played);
+
+        BackgroundPlay.playFromNotification();
+        assertEquals("Play moves on to the story waiting", List.of(other), players.played);
+    }
+
+    /**
+     * A story that gave way and starts late, while the one after it plays, is paused: one story at
+     * a time. The one playing still takes the session over once its own start comes.
+     */
+    @Test
+    public void aTakerThatStartsLateIsPausedBesideTheOneAfterIt() {
+        background(player);
+        idle();
+        players.playing.remove(player);
+        players.stuck.add(other);
+        assertTrue(BackgroundPlay.hold(player, "fragment_paused"));
+        BackgroundPlay.storyPrepared(other, new Object());
+        BackgroundPlay.storyPrepared(third, new Object());
+        idle();
+        idleFor(BackgroundPlay.TAKEOVER_SETTLE_MS);
+        BackgroundPlay.tick();
+        assertEquals(List.of(other, third), players.played);
+
+        players.stuck.remove(other);
+        players.playing.add(other);
+        BackgroundPlay.started(other);
+        idle();
+        assertFalse("the late start is paused", players.playing.contains(other));
+        assertTrue(players.playing.contains(third));
+
+        BackgroundPlay.started(third);
+        idle();
+        assertTrue(BackgroundPlay.hold(third, "fragment_paused"));
+        assertFalse(BackgroundPlay.hold(other, "fragment_paused"));
+    }
+
+    /**
+     * #497: the held story plays again before the one taking over from it started. That one is
+     * paused and waits first in line, a start it still had coming is paused back into line, and its
+     * turn comes once the held one stops.
+     */
+    @Test
+    public void aHeldStoryThatPlaysAgainSendsTheOneTakingOverBackInLine() {
+        players.startsOnPlay = true;
+        background(player);
+        idle();
+        players.playing.remove(player);
+        players.stuck.add(other);
+        assertTrue(BackgroundPlay.hold(player, "fragment_paused"));
+        BackgroundPlay.storyPrepared(other, new Object());
+        idle();
+        assertEquals(List.of(other), players.played);
+
+        players.playing.add(player);
+        BackgroundPlay.started(player);
+        idle();
+        assertEquals("the one taking over waits", List.of(other), players.pausedPlayers);
+
+        players.stuck.remove(other);
+        players.playing.add(other);
+        BackgroundPlay.started(other);
+        idle();
+        assertEquals("its late start is paused", List.of(other, other), players.pausedPlayers);
+        assertTrue(players.playing.contains(player));
+        assertFalse(players.playing.contains(other));
+
+        players.playing.remove(player);
+        assertTrue(BackgroundPlay.hold(player, "fragment_paused"));
+        idle();
+        assertEquals("its turn comes once the held one stops", List.of(other, other), players.played);
+        assertTrue(players.playing.contains(other));
+        assertTrue("and it holds the session", BackgroundPlay.hold(other, "fragment_paused"));
+        assertFalse(BackgroundPlay.hold(player, "fragment_paused"));
+    }
+
+    /**
+     * #497: a held story that was only slow plays again, and then the story played to take over from
+     * it starts. That start is paused, so the two never play at once, and it plays once the held one
+     * stops.
+     */
+    @Test
+    public void aStoryTakingOverThatStartsBesideTheHeldOneWaitsItsTurn() {
+        players.startsOnPlay = true;
+        background(player);
+        BackgroundPlay.storyPrepared(other, new Object());
+        idle();
+        players.playing.remove(player);
+        BackgroundPlay.tick();
+        players.stuck.add(other);
+        BackgroundPlay.pausedSinceForTests(SystemClock.uptimeMillis() - BackgroundPlay.STALLED_MS);
+        BackgroundPlay.tick();
+        assertEquals("the stalled one hands over", List.of(other), players.played);
+
+        players.playing.add(player);
+        players.stuck.remove(other);
+        players.playing.add(other);
+        BackgroundPlay.started(other);
+        idle();
+        assertEquals("the one taking over waits", List.of(other), players.pausedPlayers);
+        assertTrue(players.playing.contains(player));
+        assertTrue("the held one keeps the session", BackgroundPlay.hold(player, "fragment_paused"));
+        idle();
+        assertEquals("nothing plays beside it", List.of(other), players.played);
+
+        players.playing.remove(player);
+        BackgroundPlay.tick();
+        idle();
+        assertEquals("its turn comes once the held one stops", List.of(other, other), players.played);
+        assertTrue(players.playing.contains(other));
+        assertTrue(BackgroundPlay.hold(other, "fragment_paused"));
+    }
+
+    /**
+     * #497: a late start of the video the session moved on from, one that was only slow to load, is
+     * paused while the one that took over plays. Once that one stops, a start of the old one takes over.
+     */
+    @Test
+    public void aLateStartOfTheVideoMovedOnFromIsPausedWhileTheNewOnePlays() {
+        background(player);
+        idle();
+        players.playing.remove(player);
+        BackgroundPlay.started(other);
+        players.playing.add(other);
+        idle();
+        assertEquals("the one it moved on from is paused", List.of(player), players.pausedPlayers);
+
+        players.playing.add(player);
+        BackgroundPlay.started(player);
+        idle();
+        assertEquals("its late start is paused too", List.of(player, player), players.pausedPlayers);
+        assertFalse(players.playing.contains(player));
+        assertTrue(players.playing.contains(other));
+
+        players.playing.remove(other);
+        players.playing.add(player);
+        BackgroundPlay.started(player);
+        idle();
+        assertTrue("it takes over once the other stops", BackgroundPlay.hold(player, "fragment_paused"));
+    }
+
+    /**
+     * #497: the story sent back in line starts late while Pause in the notification holds the
+     * session. It's paused and keeps its turn, so after Play it plays once the held one stops.
+     */
+    @Test
+    public void aWaitingStoryStartingAfterPauseKeepsItsTurn() {
+        players.startsOnPlay = true;
+        background(player);
+        idle();
+        players.playing.remove(player);
+        players.stuck.add(other);
+        assertTrue(BackgroundPlay.hold(player, "fragment_paused"));
+        BackgroundPlay.storyPrepared(other, new Object());
+        idle();
+        players.playing.add(player);
+        BackgroundPlay.started(player);
+        idle();
+        assertEquals("sent back in line", List.of(other), players.pausedPlayers);
+
+        BackgroundPlay.pauseFromNotification();
+        players.stuck.remove(other);
+        players.playing.add(other);
+        BackgroundPlay.started(other);
+        idle();
+        assertFalse("nothing plays while paused", players.playing.contains(other));
+
+        BackgroundPlay.playFromNotification();
+        idle();
+        assertTrue(players.playing.contains(player));
+        assertFalse(players.playing.contains(other));
+
+        players.playing.remove(player);
+        assertTrue(BackgroundPlay.hold(player, "fragment_paused"));
+        idle();
+        assertEquals("its turn comes once the held one stops", List.of(other, player, other), players.played);
+        assertTrue(players.playing.contains(other));
+    }
+
+    /**
+     * #497: a late start of the story sent back in line that plays nothing, as one Tap to play holds
+     * back, leaves it waiting first in line, so it still plays once the held one stops.
+     */
+    @Test
+    public void aWaitingStoryWhoseStartPlaysNothingKeepsItsTurn() {
+        players.startsOnPlay = true;
+        background(player);
+        idle();
+        players.playing.remove(player);
+        players.stuck.add(other);
+        assertTrue(BackgroundPlay.hold(player, "fragment_paused"));
+        BackgroundPlay.storyPrepared(other, new Object());
+        idle();
+        players.playing.add(player);
+        BackgroundPlay.started(player);
+        idle();
+        assertEquals(List.of(other), players.pausedPlayers);
+
+        BackgroundPlay.started(other);
+        idle();
+        assertEquals("nothing else is paused", List.of(other), players.pausedPlayers);
+
+        players.stuck.remove(other);
+        players.playing.remove(player);
+        assertTrue(BackgroundPlay.hold(player, "fragment_paused"));
+        idle();
+        assertEquals("its turn comes once the held one stops", List.of(other, other), players.played);
+        assertTrue(players.playing.contains(other));
+    }
+
+    /**
+     * #497: a start of the held story that plays nothing, as one Tap to play holds back, isn't the
+     * held one playing again: the story taking over from it isn't paused, and takes over once it starts.
+     */
+    @Test
+    public void aHeldStartThatPlaysNothingLeavesTheStoryTakingOverToGoOn() {
+        players.startsOnPlay = true;
+        background(player);
+        idle();
+        players.playing.remove(player);
+        players.stuck.add(other);
+        assertTrue(BackgroundPlay.hold(player, "fragment_paused"));
+        BackgroundPlay.storyPrepared(other, new Object());
+        idle();
+        assertEquals(List.of(other), players.played);
+
+        BackgroundPlay.started(player);
+        idle();
+        assertEquals("the one taking over isn't paused", List.of(), players.pausedPlayers);
+
+        players.stuck.remove(other);
+        players.playing.add(other);
+        BackgroundPlay.started(other);
+        idle();
+        assertTrue(players.playing.contains(other));
+        assertTrue("it takes the session over", BackgroundPlay.hold(other, "fragment_paused"));
+    }
+
+    /**
+     * #497: Play in the notification, once Instagram had moved off the held story, plays the story
+     * after it, and that's a tap, so Tap to play lets its start through.
+     */
+    @Test
+    public void playThatMovesOnToTheNextStoryIsATapOnIt() {
+        Settings.TAP_TO_PLAY.save(true);
+        try {
+            background(player);
+            idle();
+            BackgroundPlay.storyPrepared(other, new Object());
+            idle();
+            BackgroundPlay.pauseFromNotification();
+            assertTrue(BackgroundPlay.hold(player, "fragment_paused"));
+            idle();
+            assertEquals("nothing plays while paused", List.of(), players.played);
+
+            BackgroundPlay.playFromNotification();
+            assertEquals(List.of(other), players.played);
+            assertTrue("the story after it is armed", TapToPlay.armed(other));
+            assertFalse(TapToPlay.armed(player));
+        } finally {
+            Settings.TAP_TO_PLAY.resetToDefault();
+            TapToPlay.forget();
+        }
+    }
+
+    /**
+     * #497: a video that starts while the held one is paused for a mute is paused too and doesn't
+     * take the session over, and the held one plays again when the sound comes back.
+     */
+    @Test
+    public void aVideoStartingDuringAMuteIsPaused() {
+        background(player);
+        idle();
+        BackgroundPlay.volume(player, 0f);
+        idle();
+        assertEquals(List.of(player), players.pausedPlayers);
+
+        players.playing.add(other);
+        BackgroundPlay.started(other);
+        idle();
+        assertEquals("it doesn't take over", List.of(player, other), players.pausedPlayers);
+        assertFalse(players.playing.contains(other));
+        assertTrue("the muted one keeps the session", BackgroundPlay.hold(player, "fragment_paused"));
+
+        BackgroundPlay.volume(player, 1f);
+        idle();
+        assertEquals(List.of(player), players.played);
+    }
+
+    /**
+     * Pause in the notification while a story takes over pauses that one too, and keeps a start it
+     * still had coming paused; Play goes on with it. Stop pauses it as it ends the session.
+     */
+    @Test
+    public void pauseAndStopDuringATakeoverStopTheOneTakingOver() {
+        background(player);
+        idle();
+        players.playing.remove(player);
+        assertTrue(BackgroundPlay.hold(player, "fragment_paused"));
+        idle();
+        BackgroundPlay.storyPrepared(other, new Object());
+        idle();
+        assertTrue(players.playing.contains(other));
+
+        BackgroundPlay.pauseFromNotification();
+        assertFalse("Pause stops the one taking over", players.playing.contains(other));
+        players.playing.add(other);
+        BackgroundPlay.started(other);
+        idle();
+        assertFalse("its start coming after Pause is paused", players.playing.contains(other));
+
+        BackgroundPlay.playFromNotification();
+        assertEquals("Play goes on with it", List.of(other, other), players.played);
+        assertTrue(players.playing.contains(other));
+
+        BackgroundPlay.stopFromNotification();
+        assertEquals(BackgroundPlay.Phase.IDLE, BackgroundPlay.phase());
+        assertFalse("Stop stops it too", players.playing.contains(other));
+    }
+
+    /**
+     * Once the hold moved on, the old story's own parked start never plays again, and neither does
+     * the held one's once Instagram moved off it: the story after it does.
+     */
+    @Test
+    public void theStoryItMovedOnFromDoesntPlayAgain() {
+        background(player);
+        idle();
+        BackgroundPlay.storyPrepared(player, new Object());
+        idle();
+        players.playing.remove(player);
+        BackgroundPlay.started(other);
+        players.playing.add(other);
+        idle();
+        assertTrue("the next story holds the session", BackgroundPlay.hold(other, "fragment_paused"));
+        players.playing.remove(other);
+        idle();
+        BackgroundPlay.tick();
+        assertEquals(List.of(), players.played);
+        BackgroundPlay.end(false, "test");
+
+        players.playing.clear();
+        background(player);
+        idle();
+        BackgroundPlay.storyPrepared(player, new Object());
+        BackgroundPlay.storyPrepared(other, new Object());
+        idle();
+        players.playing.remove(player);
+        assertTrue(BackgroundPlay.hold(player, "fragment_paused"));
+        idle();
+        BackgroundPlay.tick();
+        assertEquals("the story after it plays, not the one that ended", List.of(other), players.played);
+    }
+
+    /**
+     * The pause or stop the screen's own fragments give the held story as Instagram goes to the
+     * background isn't the viewer moving off it, so a story ready while it loads still waits.
+     */
+    @Test
+    public void theScreensOwnStopIsntTheViewerMovingOn() {
+        background(player);
+        assertTrue("held through the screen's stop", BackgroundPlay.hold(player, "fragment_stopped"));
+        idle();
+        BackgroundPlay.storyPrepared(other, new Object());
+        players.playing.remove(player);
+        idle();
+        BackgroundPlay.tick();
+        assertEquals("it may only be loading", List.of(), players.played);
+    }
+
+    /** A story ready as Instagram leaves, before its screen stopped, waits its turn like the rest. */
+    @Test
+    public void aStoryReadyAsInstagramLeavesWaitsItsTurn() {
+        leaveWith(player);
+        BackgroundPlay.storyPrepared(other, new Object());
+        BackgroundPlay.stopped(screen);
+        idle();
+        assertEquals(List.of(), players.played);
+
+        players.playing.remove(player);
+        assertTrue(BackgroundPlay.hold(player, "fragment_paused"));
+        idle();
+        assertEquals(List.of(other), players.played);
+    }
+
+    /**
      * A release held for a reel goes through on that reel as the next one takes over in the
      * background, so its decoder doesn't wait for the session's end. The new one, the reel on screen
      * when you come back, keeps playing, and coming back releases nothing a second time.
@@ -671,6 +1552,217 @@ public class BackgroundPlayTest {
         controller.start().resume();
         assertEquals(BackgroundPlay.Phase.IDLE, BackgroundPlay.phase());
         assertTrue(players.calls.isEmpty());
+    }
+
+    /**
+     * Keep the window playing with the screen off (#497): a video in the picture in picture window
+     * plays on as the screen goes off, its service started before the screen stops, and the screen
+     * coming back on ends the session with the window still playing. It needs only its own switch.
+     */
+    @Test
+    @Config(sdk = 37)
+    public void theWindowKeepsPlayingWithTheScreenOff() {
+        Settings.KEEP_PLAYING_IN_BACKGROUND.save(false);
+        Settings.KEEP_WINDOW_PLAYING_SCREEN_OFF.save(true);
+        try {
+            BackgroundPlay.watch(RuntimeEnvironment.getApplication());
+            playing(player, 1f);
+            BackgroundPlay.interactiveForTests = true;
+            screen.pip = true;
+            controller.pause();
+            assertEquals("going into the window keeps nothing", BackgroundPlay.Phase.IDLE, BackgroundPlay.phase());
+
+            BackgroundPlay.interactiveForTests = false;
+            controller.stop();
+            assertEquals(BackgroundPlay.Phase.BACKGROUND, BackgroundPlay.phase());
+            assertEquals("one start, while the window still showed", 1, BackgroundPlay.serviceStartsForTests);
+            assertTrue("the stop's pause is held", BackgroundPlay.hold(player, "fragment_paused"));
+            assertTrue(BackgroundPlay.keepsWindow(screen));
+
+            BackgroundPlay.interactiveForTests = true;
+            controller.start();
+            assertTrue("the screen's start pauses it, and that's held too", BackgroundPlay.hold(player, "fragment_started"));
+            assertTrue(BackgroundPlay.keepsWindow(screen));
+            idleFor(BackgroundPlay.WAKE_SETTLE_MS);
+            assertEquals(BackgroundPlay.Phase.IDLE, BackgroundPlay.phase());
+            assertFalse(BackgroundPlay.keepsWindow(screen));
+            assertTrue("it plays on in the window: " + players.calls, players.calls.isEmpty());
+        } finally {
+            Settings.KEEP_WINDOW_PLAYING_SCREEN_OFF.resetToDefault();
+        }
+    }
+
+    /** The screen back on over the window: a video that paused anyway, some way no hook saw, plays again. */
+    @Test
+    @Config(sdk = 37)
+    public void aWindowVideoThatPausedAsTheScreenCameBackPlaysAgain() {
+        windowWithTheScreenOff();
+
+        BackgroundPlay.interactiveForTests = true;
+        controller.start();
+        players.playing.remove(player);
+        idleFor(BackgroundPlay.WAKE_SETTLE_MS);
+
+        assertEquals(BackgroundPlay.Phase.IDLE, BackgroundPlay.phase());
+        assertEquals(List.of("play"), players.calls);
+        assertEquals(List.of(player), players.played);
+    }
+
+    /**
+     * The screen back on over the window, as a phone does it (#497): the window's screen starts,
+     * resumes for a moment still in the window, and pauses again. Its resume doesn't end the
+     * session, so every pause on the way is held, and the video plays on once that settles.
+     */
+    @Test
+    @Config(sdk = 37)
+    public void theWindowsResumeAsTheScreenComesBackKeepsItPlaying() {
+        windowWithTheScreenOff();
+
+        BackgroundPlay.interactiveForTests = true;
+        controller.start().resume();
+        assertEquals("the resume in the window keeps the session", BackgroundPlay.Phase.BACKGROUND, BackgroundPlay.phase());
+        assertTrue(BackgroundPlay.hold(player, "fragment_resumed"));
+        controller.pause();
+        assertTrue("the pause after it is held too", BackgroundPlay.hold(player, "fragment_paused"));
+        idleFor(BackgroundPlay.WAKE_SETTLE_MS);
+
+        assertEquals(BackgroundPlay.Phase.IDLE, BackgroundPlay.phase());
+        assertTrue("it plays on in the window: " + players.calls, players.calls.isEmpty());
+    }
+
+    /**
+     * The screen back on over the window (#497): Instagram's Reels viewer resuming behind the window
+     * takes the audio focus, and the window's video would pause for it. That focus is Instagram's
+     * own, so the pause is held and the video plays on.
+     */
+    @Test
+    @Config(sdk = 37)
+    public void aFocusPauseAsTheScreenComesBackIsHeld() {
+        windowWithTheScreenOff();
+
+        BackgroundPlay.interactiveForTests = true;
+        controller.start().resume();
+        assertTrue("the focus pause is held", BackgroundPlay.hold(player, "pip_audio_focus_loss"));
+        idleFor(BackgroundPlay.WAKE_SETTLE_MS);
+
+        assertEquals(BackgroundPlay.Phase.IDLE, BackgroundPlay.phase());
+        assertTrue("it plays on in the window: " + players.calls, players.calls.isEmpty());
+    }
+
+    /**
+     * The screen turned off a second after the window opened (#497): Instagram's Reels viewer behind
+     * the window takes the audio focus about then, and the window's video would pause for it as if
+     * you paused it. That focus is Instagram's own, so the pause is held and the video plays on.
+     */
+    @Test
+    @Config(sdk = 37)
+    public void aFocusPauseJustAfterTheWindowOpensIsHeld() {
+        windowWithTheScreenOff();
+        idleFor(BackgroundPlay.OPEN_SETTLE_MS / 2);
+
+        assertTrue("the focus pause is held", BackgroundPlay.hold(player, "pip_audio_focus_loss"));
+        assertEquals(BackgroundPlay.Phase.BACKGROUND, BackgroundPlay.phase());
+        assertTrue(BackgroundPlay.keepsWindow(screen));
+        assertTrue("it plays on in the window: " + players.calls, players.calls.isEmpty());
+
+        BackgroundPlay.interactiveForTests = true;
+        controller.start();
+        players.playing.remove(player);
+        idleFor(BackgroundPlay.WAKE_SETTLE_MS);
+        assertEquals("not a pause on purpose, so it plays again as the screen comes back", List.of(player), players.played);
+    }
+
+    /** The window opened full screen as the screen came back on: its resume ends the session at once, playing. */
+    @Test
+    @Config(sdk = 37)
+    public void aWindowOpenedFullScreenAsTheScreenCameBackEndsAtOnce() {
+        windowWithTheScreenOff();
+
+        BackgroundPlay.interactiveForTests = true;
+        controller.start();
+        screen.pip = false;
+        controller.resume();
+
+        assertEquals(BackgroundPlay.Phase.IDLE, BackgroundPlay.phase());
+        assertFalse(BackgroundPlay.hold(player, "fragment_resumed"));
+        idleFor(BackgroundPlay.WAKE_SETTLE_MS);
+        assertTrue("nothing paused it: " + players.calls, players.calls.isEmpty());
+    }
+
+    /** One another app's audio focus paused stays paused when the screen comes back on. */
+    @Test
+    @Config(sdk = 37)
+    public void aWindowVideoPausedOnPurposeStaysPaused() {
+        windowWithTheScreenOff();
+        // Past the moments after the window opened, when the focus is Instagram's own.
+        idleFor(BackgroundPlay.OPEN_SETTLE_MS);
+        assertFalse("a pause for the audio focus goes through", BackgroundPlay.hold(player, "audio_focus_loss"));
+        players.playing.remove(player);
+
+        BackgroundPlay.interactiveForTests = true;
+        controller.start();
+        idleFor(BackgroundPlay.WAKE_SETTLE_MS);
+
+        assertEquals(BackgroundPlay.Phase.IDLE, BackgroundPlay.phase());
+        assertTrue("not played again: " + players.calls, players.played.isEmpty());
+    }
+
+    /**
+     * The window closed while the screen came back on: its pause was held, so its video is paused
+     * then. And a screen gone dark again before then keeps the session as it was.
+     */
+    @Test
+    @Config(sdk = 37)
+    public void aWindowClosedAsTheScreenCameBackPausesAndADarkScreenKeepsIt() {
+        windowWithTheScreenOff();
+        BackgroundPlay.interactiveForTests = true;
+        controller.start();
+        BackgroundPlay.interactiveForTests = false;
+        idleFor(BackgroundPlay.WAKE_SETTLE_MS);
+        assertEquals("dark again, it holds on", BackgroundPlay.Phase.BACKGROUND, BackgroundPlay.phase());
+        assertTrue(BackgroundPlay.keepsWindow(screen));
+        assertTrue(players.calls.isEmpty());
+
+        BackgroundPlay.interactiveForTests = true;
+        controller.stop().start();
+        assertTrue(BackgroundPlay.hold(player, "fragment_paused"));
+        screen.pip = false;
+        idleFor(BackgroundPlay.WAKE_SETTLE_MS);
+
+        assertEquals(BackgroundPlay.Phase.IDLE, BackgroundPlay.phase());
+        assertEquals(List.of("pause"), players.calls);
+    }
+
+    /** A video playing in the picture in picture window, held as the screen goes off with the window's switch on. */
+    private void windowWithTheScreenOff() {
+        Settings.KEEP_PLAYING_IN_BACKGROUND.save(false);
+        Settings.KEEP_WINDOW_PLAYING_SCREEN_OFF.save(true);
+        BackgroundPlay.watch(RuntimeEnvironment.getApplication());
+        playing(player, 1f);
+        BackgroundPlay.interactiveForTests = true;
+        screen.pip = true;
+        controller.pause();
+        BackgroundPlay.interactiveForTests = false;
+        controller.stop();
+        assertEquals(BackgroundPlay.Phase.BACKGROUND, BackgroundPlay.phase());
+        assertTrue(BackgroundPlay.keepsWindow(screen));
+    }
+
+    /** With the window's switch off, the screen going off over the window keeps nothing, as before. */
+    @Test
+    @Config(sdk = 37)
+    public void theWindowsSwitchOffKeepsNothing() {
+        BackgroundPlay.watch(RuntimeEnvironment.getApplication());
+        playing(player, 1f);
+        BackgroundPlay.interactiveForTests = true;
+        screen.pip = true;
+        controller.pause();
+        BackgroundPlay.interactiveForTests = false;
+        controller.stop();
+
+        assertEquals(BackgroundPlay.Phase.IDLE, BackgroundPlay.phase());
+        assertEquals(0, BackgroundPlay.serviceStartsForTests);
+        assertFalse(BackgroundPlay.hold(player, "fragment_paused"));
     }
 
     /** A pause with the screen on, like scrolling to another tab, keeps nothing. */
@@ -1029,6 +2121,8 @@ public class BackgroundPlayTest {
         BackgroundPlay.springMoving(null);
         BackgroundPlay.springMoving(new Object());
         BackgroundPlay.started(null);
+        BackgroundPlay.storyPrepared(null, null);
+        BackgroundPlay.storyPrepared(null, new Object());
         BackgroundPlay.volume(null, 1f);
         assertFalse(BackgroundPlay.releasing(null, null));
         BackgroundPlay.restarted(null);
@@ -1126,6 +2220,9 @@ public class BackgroundPlayTest {
         final List<Boolean> heldOwnPause = new ArrayList<>();
         final List<Boolean> heldOwnRelease = new ArrayList<>();
         final List<Object> released = new ArrayList<>();
+        /** Each player played, and each one whose pause went through, in order. */
+        final List<Object> played = new ArrayList<>();
+        final List<Object> pausedPlayers = new ArrayList<>();
         /** Whether a pause lets the player go too, as Instagram's can while its screen is going away. */
         boolean releaseOnPause;
         /** For a player, another Instagram lets go along with it, as one screen's players go together. */
@@ -1156,13 +2253,22 @@ public class BackgroundPlayTest {
             if (heldIt) return;
             if (releaseOnPause) release(player, "paused");
             playing.remove(player);
+            pausedPlayers.add(player);
             calls.add("pause");
         }
 
+        /** Players whose play does nothing, as a story that ended or never loaded. */
+        final Set<Object> stuck = new HashSet<>();
+        /** Whether a play that starts the player calls the start hook, as the patched start does. */
+        boolean startsOnPlay;
+
         @Override
         public void play(Object player) {
-            playing.add(player);
+            played.add(player);
             calls.add("play");
+            if (stuck.contains(player)) return;
+            playing.add(player);
+            if (startsOnPlay) BackgroundPlay.started(player);
         }
     }
 }

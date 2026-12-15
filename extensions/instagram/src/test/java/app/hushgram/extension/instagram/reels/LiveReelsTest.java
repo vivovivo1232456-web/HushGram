@@ -11,11 +11,13 @@ import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertSame;
 import static org.junit.Assert.assertTrue;
 
+import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
 import java.util.List;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.Function;
+import java.util.function.Predicate;
 
 import org.junit.After;
 import org.junit.Before;
@@ -41,11 +43,20 @@ public class LiveReelsTest {
     /** A Reels item; a live one carries a live preview part, as Instagram's item does. */
     static final class Clip {
         final Object preview;
+        final boolean loading;
 
         Clip(Object preview) {
+            this(preview, false);
+        }
+
+        Clip(Object preview, boolean loading) {
             this.preview = preview;
+            this.loading = loading;
         }
     }
+
+    /** Tells the placeholder Instagram puts at the end of a list the way the patch-filled stub does. */
+    private static final Predicate<Object> PLACEHOLDER = item -> item instanceof Clip && ((Clip) item).loading;
 
     @Rule public final SettingsContextRule settings = new SettingsContextRule();
 
@@ -78,7 +89,7 @@ public class LiveReelsTest {
     private static final String REELS_TAB = "clips_viewer_clips_tab";
 
     private List<?> page(List<?> items, String module) {
-        return LiveReels.page(items, module, preview, LiveReels::switchedOn);
+        return LiveReels.page(items, module, preview, PLACEHOLDER, LiveReels::switchedOn);
     }
 
     private static Clip reel() {
@@ -87,6 +98,10 @@ public class LiveReelsTest {
 
     private static Clip live() {
         return new Clip(new Object());
+    }
+
+    private static Clip placeholder() {
+        return new Clip(null, true);
     }
 
     /** On, the lives in a Reels tab page go and the reels around them stay, in order, in a new list. */
@@ -187,8 +202,8 @@ public class LiveReelsTest {
 
         assertSame(items, LiveReels.page(items, REELS_TAB, item -> {
             throw new IllegalStateException("broken item");
-        }, LiveReels::switchedOn));
-        assertSame(items, LiveReels.page(items, REELS_TAB, preview, () -> {
+        }, PLACEHOLDER, LiveReels::switchedOn));
+        assertSame(items, LiveReels.page(items, REELS_TAB, preview, PLACEHOLDER, () -> {
             throw new IllegalStateException("broken switch");
         }));
 
@@ -201,7 +216,210 @@ public class LiveReelsTest {
     public void nullAndUnpatchedPagesStay() {
         assertNull(LiveReels.page(null, REELS_TAB));
         assertNull(LiveReels.livePreview(live()));
+        assertFalse(LiveReels.placeholder(placeholder()));
         List<Clip> items = Arrays.asList(live(), reel());
         assertSame(items, LiveReels.page(items, REELS_TAB));
+        assertNull(LiveReels.added(null, REELS_TAB, 3));
+        assertSame(items, LiveReels.added(items, REELS_TAB, 3));
+    }
+
+    private List<?> added(List<?> items, String module, int held) {
+        return LiveReels.added(items, module, held, preview, PLACEHOLDER, LiveReels::switchedOn);
+    }
+
+    /**
+     * Instagram adds its placeholder to the end of the first list it hands an empty viewer, so a first
+     * list of lives and that placeholder stays whole and the viewer has a live to start on rather than
+     * the placeholder alone. Once the viewer holds items the lives go and the placeholder stays.
+     */
+    @Test
+    public void aFirstListOfLivesAndThePlaceholderIsKeptWhole() {
+        Clip loading = placeholder();
+        List<Clip> items = Arrays.asList(live(), live(), loading);
+
+        assertSame(items, added(items, REELS_TAB, 0));
+        String report = FeedFilterCounters.report().toString();
+        assertTrue(report, report.contains("first list kept whole 1"));
+        assertSame("a page with one is kept whole the same way", items, page(items, REELS_TAB));
+
+        assertEquals(Collections.singletonList(loading), added(items, REELS_TAB, 4));
+
+        Clip reel = reel();
+        assertEquals("a reel among them is enough to start on", Arrays.asList(reel, loading),
+                added(Arrays.asList(live(), reel, loading), REELS_TAB, 0));
+        List<Clip> alone = Collections.singletonList(loading);
+        assertSame("the placeholder alone isn't touched", alone, added(alone, REELS_TAB, 0));
+        assertEquals("a null isn't a placeholder", Collections.singletonList(null),
+                added(Arrays.asList(live(), null), REELS_TAB, 0));
+    }
+
+    /**
+     * An add of only lives and the placeholder, once the viewer holds two or more items, has the viewer
+     * asked for its next page rather than standing on the placeholder (#921), and once the asks in a
+     * row run out the next such add stays whole (#934). An add that keeps a reel, one while the viewer
+     * holds a single item, a page and an item inserted on its own ask nothing.
+     */
+    @Test
+    public void anAddOfOnlyLivesAsksForMore() {
+        List<String> asked = new ArrayList<>();
+        ReelsAdds.forgetAsks();
+        ReelsAdds.pager = (module, family, name) -> asked.add(module + "|" + family);
+        try {
+            Clip loading = placeholder();
+            Clip reel = reel();
+            assertEquals(Arrays.asList(reel, loading), added(Arrays.asList(live(), reel, loading), REELS_TAB, 4));
+            assertEquals(Collections.singletonList(loading), added(Arrays.asList(live(), loading), REELS_TAB, 1));
+            assertEquals(1, LiveReels.single(live(), REELS_TAB, 4, preview, PLACEHOLDER, LiveReels::switchedOn));
+            assertEquals(Collections.emptyList(), asked);
+
+            List<Clip> items = Arrays.asList(live(), live(), loading);
+            for (int ask = 0; ask < ReelsAdds.MOST_ASKS; ask++) {
+                assertEquals(Collections.singletonList(loading), added(items, REELS_TAB, 4));
+            }
+            assertEquals(ReelsAdds.MOST_ASKS, asked.size());
+            assertEquals(REELS_TAB + "|" + FamilyNames.LIVE_REELS, asked.get(0));
+
+            assertSame("the add after the asks run out stays whole", items, added(items, REELS_TAB, 4));
+            assertEquals("and asks nothing", ReelsAdds.MOST_ASKS, asked.size());
+            String report = FeedFilterCounters.report().toString();
+            assertTrue(report, report.contains(ReelsAdds.ASKED + " " + ReelsAdds.MOST_ASKS));
+            assertTrue(report, report.contains(ReelsAdds.ASKS_SPENT + " 1"));
+        } finally {
+            ReelsAdds.pager = ReelsAdds.PAGER;
+            ReelsAdds.forgetAsks();
+        }
+    }
+
+    /** A list the viewer's data source adds loses its lives and keeps the rest in order, counted on its own route. */
+    @Test
+    public void livesAddedToTheViewerAreTakenOut() {
+        Clip first = reel();
+        Clip second = reel();
+        List<Object> items = Arrays.asList(live(), first, null, live(), second);
+
+        List<?> kept = added(items, REELS_TAB, 0);
+
+        assertEquals(Arrays.asList(first, null, second), kept);
+        assertNotSame(items, kept);
+        assertEquals(5, items.size());
+        String report = FeedFilterCounters.report().toString();
+        assertTrue(report, report.contains("Lives added to Reels: 1 lists, 5 items, 2 removed"));
+        assertTrue(report, report.contains("live 2"));
+    }
+
+    /** A list of only lives stays whole while the viewer holds nothing, and goes once it holds something. */
+    @Test
+    public void aListOfOnlyLivesGoesOnceTheViewerHoldsItems() {
+        List<Clip> items = Arrays.asList(live(), live());
+
+        assertSame(items, added(items, REELS_TAB, 0));
+        String report = FeedFilterCounters.report().toString();
+        assertTrue(report, report.contains("first list kept whole 1"));
+
+        List<?> kept = added(items, REELS_TAB, 4);
+        assertTrue(String.valueOf(kept), kept.isEmpty());
+        assertNotSame(items, kept);
+        assertEquals("the list handed in is left as it was", 2, items.size());
+        report = FeedFilterCounters.report().toString();
+        assertTrue(report, report.contains("2 removed"));
+    }
+
+    /** A viewer the user opened, an empty list, or a list without lives comes back as the same list. */
+    @Test
+    public void addedListsOutsideTheFilterStayTheSameList() {
+        List<Clip> items = Arrays.asList(live(), reel());
+        assertSame(items, added(items, "clips_viewer_clips_profile", 5));
+        assertSame(items, added(items, null, 5));
+        assertEquals(0, reads.get());
+
+        List<Clip> none = Collections.emptyList();
+        assertSame(none, added(none, REELS_TAB, 5));
+        List<Object> reels = Arrays.asList(reel(), "a card", reel());
+        assertSame(reels, added(reels, REELS_TAB, 5));
+    }
+
+    /** Off, paused or before the settings are read, an added list comes back as it came. */
+    @Test
+    public void addedListsStayWhenOffPausedOrUnready() {
+        List<Clip> items = Arrays.asList(live(), live());
+
+        Settings.HIDE_LIVE_REELS.save(false);
+        assertSame(items, added(items, REELS_TAB, 5));
+        Settings.HIDE_LIVE_REELS.save(true);
+
+        BaseSettings.PAUSED.save(true);
+        PauseForTests.pause(HushgramPause.Reason.SWITCH);
+        assertSame(items, added(items, REELS_TAB, 5));
+        BaseSettings.PAUSED.save(false);
+        PauseForTests.resume();
+
+        SettingsContextRule.withoutContext(() -> assertSame(items, added(items, REELS_TAB, 5)));
+        assertEquals("an item was read while the switch was off", 0, reads.get());
+    }
+
+    /** A throwing reader leaves the added list as it came and names the add hook. */
+    @Test
+    public void aThrowingReaderKeepsTheAddedListAndIsReported() {
+        List<Clip> items = Arrays.asList(live(), reel());
+
+        assertSame(items, LiveReels.added(items, REELS_TAB, 5, item -> {
+            throw new IllegalStateException("broken item");
+        }, PLACEHOLDER, LiveReels::switchedOn));
+        List<Clip> loading = Arrays.asList(live(), placeholder());
+        assertSame(loading, LiveReels.added(loading, REELS_TAB, 0, preview, item -> {
+            throw new IllegalStateException("broken placeholder check");
+        }, LiveReels::switchedOn));
+
+        String missing = HookStatus.missing(FamilyNames.LIVE_REELS).toString();
+        assertTrue(missing, missing.contains("reels items added"));
+    }
+
+    private int single(Object item, String module, int held) {
+        return LiveReels.single(item, module, held, preview, PLACEHOLDER, LiveReels::switchedOn);
+    }
+
+    /**
+     * A live the adapter inserts on its own into a viewer holding reels is left out, counted on its own
+     * route (#566); a reel, a card, null, the first item of an empty viewer and a viewer the user opened
+     * go in.
+     */
+    @Test
+    public void aLiveInsertedOnItsOwnIsLeftOut() {
+        assertEquals(1, single(live(), REELS_TAB, 12));
+        assertEquals(1, single(live(), "clips_viewer_explore_popular_major_unit", 3));
+        String report = FeedFilterCounters.report().toString();
+        assertTrue(report, report.contains("Lives inserted in Reels: 2 lists, 2 items, 2 removed"));
+
+        assertEquals(0, single(reel(), REELS_TAB, 12));
+        assertEquals(0, single("a suggestion card", REELS_TAB, 12));
+        assertEquals(0, single(null, REELS_TAB, 12));
+        assertEquals(0, single(placeholder(), REELS_TAB, 12));
+        assertEquals("a live as the first item stays, as a first list of lives does", 0, single(live(), REELS_TAB, 0));
+        assertEquals(0, single(live(), "clips_viewer_clips_profile", 12));
+        assertEquals(0, single(live(), null, 12));
+    }
+
+    /** Off, paused, unready or with a throwing reader, an inserted live goes in, and a throw names the insert. */
+    @Test
+    public void anInsertedLiveGoesInWhenOffPausedUnreadyOrBroken() {
+        Settings.HIDE_LIVE_REELS.save(false);
+        assertEquals(0, single(live(), REELS_TAB, 5));
+        Settings.HIDE_LIVE_REELS.save(true);
+
+        BaseSettings.PAUSED.save(true);
+        PauseForTests.pause(HushgramPause.Reason.SWITCH);
+        assertEquals(0, single(live(), REELS_TAB, 5));
+        BaseSettings.PAUSED.save(false);
+        PauseForTests.resume();
+
+        SettingsContextRule.withoutContext(() -> assertEquals(0, single(live(), REELS_TAB, 5)));
+        assertEquals("an item was read while the switch was off", 0, reads.get());
+
+        assertEquals(0, LiveReels.single(live(), REELS_TAB, 5, item -> {
+            throw new IllegalStateException("broken item");
+        }, PLACEHOLDER, LiveReels::switchedOn));
+        String missing = HookStatus.missing(FamilyNames.LIVE_REELS).toString();
+        assertTrue(missing, missing.contains("reels item inserted"));
+        assertEquals("the hook the patch calls is public", 0, LiveReels.single(reel(), REELS_TAB, 5));
     }
 }

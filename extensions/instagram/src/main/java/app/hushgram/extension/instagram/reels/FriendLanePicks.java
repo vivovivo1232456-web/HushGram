@@ -15,8 +15,10 @@ import java.util.Collections;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
+import java.util.Map;
 import java.util.Set;
 import java.util.TreeSet;
+import java.util.concurrent.atomic.AtomicInteger;
 
 import app.hushgram.extension.instagram.settings.FamilyNames;
 import app.hushgram.extension.instagram.settings.Settings;
@@ -29,8 +31,9 @@ import app.hushgram.extension.shared.settings.HushgramPause;
 
 /**
  * Hold the Friends tab on Reels to pick friends, and the tab keeps the reels they're on (#503).
- * Nothing new is asked of Instagram: the list holds the friends named on the pages the tab has
- * already loaded this run, and the filter works over those same pages.
+ * The list holds the friends named on the pages the tab has already loaded this run, and the filter
+ * works over those same pages. The one thing it asks of Instagram is the Friends tab's own next page,
+ * when a page leaves the tab nothing new to show.
  *
  * A friend is on a reel when the reel's social context names them, either among its faces or as its
  * source, or when its top likers do. That's the same data the bubble on a Friends tab reel is drawn
@@ -38,11 +41,14 @@ import app.hushgram.extension.shared.settings.HushgramPause;
  *
  * An empty page isn't safe to hand back: Instagram stores an empty state for the Friends tab when
  * it gets one, and nothing scrolls to ask for the next page. So a page with none of the picks keeps
- * its first reel. A page that names nobody at all comes back as it was, since that means there's
- * nothing here to judge by.
+ * its first reel, and {@link #added} takes that reel off the viewer once it holds others. A page
+ * that names nobody at all comes back as it was, since that means there's nothing here to judge by.
  */
 public final class FriendLanePicks {
     static final String ROUTE = "Friends tab picks";
+
+    /** The diagnostic counter route for the lists the viewer's data source adds once it holds reels. */
+    static final String ADDED_ROUTE = "Friends tab picks added";
 
     /** The module name of the Friends tab's viewer, the only pages this filters. */
     static final String FRIENDS_LANE = "clips_viewer_friends_lane";
@@ -62,14 +68,32 @@ public final class FriendLanePicks {
     /** The kind counted for a page left whole because no reel on it names anyone. */
     static final String PAGE_KEPT = "page kept whole";
 
+    /** The kind counted for a list that left the viewer no reel, so its next page was asked for. */
+    static final String ASKED = "next page asked for";
+
+    /**
+     * How many lists in a row may leave the viewer no reel, each asking for the next page, before one
+     * keeps a reel to stand on. That one shows, and scrolling to it has Instagram load on as it does.
+     */
+    static final int MOST_ASKS = 8;
+
+    /** How long after a list that left nothing the viewer is asked, so the load it came from is done. */
+    static final long ASK_AFTER_MS = 300;
+
+    /** The lists in a row that left the viewer no reel. */
+    private static final AtomicInteger ASKS = new AtomicInteger();
+
     /** Status count for each reel taken out. */
     static final String REMOVED = "Friends tab reels left out";
 
     /** How many names the list remembers in one run. */
     static final int MOST_SEEN = 500;
 
-    /** The friends the tab has named this run. */
+    /** The friends the tab has named, this run and the ones before it. */
     private static final Set<String> SEEN = Collections.synchronizedSet(new LinkedHashSet<>());
+
+    /** Whether {@link #SEEN} holds the names kept from earlier runs yet. Guarded by SEEN. */
+    private static boolean loaded;
 
     /** Reads what decides an item; the patch-filled stubs below outside tests. */
     interface Reader {
@@ -116,6 +140,18 @@ public final class FriendLanePicks {
         }
     };
 
+    /** Asks the Friends tab's viewer for its next page; the patch-filled stubs below outside tests. */
+    interface Pager {
+        /** Has the viewer asked for its next page a moment from now. False when this build can't. */
+        boolean ask();
+    }
+
+    static final Pager PAGER = () -> {
+        if (!(ReelsAdds.viewerRegistries() instanceof Map)) return false;
+        Utils.runOnMainThreadDelayed(FriendLanePicks::nextPage, ASK_AFTER_MS);
+        return true;
+    };
+
     private FriendLanePicks() {
     }
 
@@ -146,6 +182,7 @@ public final class FriendLanePicks {
             int going = 0;
             int firstReel = -1;
             int at = 0;
+            boolean learned = false;
             for (Object item : items) {
                 if (at >= size) return items;
                 Object media = item == null ? null : reader.media(item);
@@ -162,7 +199,7 @@ public final class FriendLanePicks {
                             String name = clean(friend);
                             if (name == null) continue;
                             anyone = true;
-                            remember(name);
+                            learned |= remember(name);
                             picked |= picks.contains(name);
                         }
                     }
@@ -175,6 +212,7 @@ public final class FriendLanePicks {
                 }
                 at++;
             }
+            if (learned) keepSeen();
             // A list that changed size while it was read isn't one this can rebuild.
             if (at != size || picks.isEmpty() || going == 0) return items;
             if (named == 0) {
@@ -201,6 +239,120 @@ public final class FriendLanePicks {
             return kept;
         } catch (Throwable failure) {
             HookStatus.threw(FamilyNames.REEL_DECLUTTER, "Friends tab picks", failure);
+            return items;
+        }
+    }
+
+    /**
+     * Injected first thing where the Reels viewer's data source adds a list to its items or inserts
+     * one among them, with the viewer's module name and [held], how many items it holds already.
+     * {@link #page} keeps one reel in a page without any of the picks, so the network side never gets
+     * an empty page, but with few picks most pages came down to that one reel, which showed between
+     * the picked ones and kept the tab from ever looking filtered (#503). Once the Friends tab's viewer
+     * holds more than one item, every reel none of the picks are on goes here, even when nothing else
+     * in the list stays. The first add, while it holds nothing, keeps its first reel, the one the tab
+     * opens on, and the next, while it holds only that reel, stays whole when it would lose every reel
+     * ({@link ReelsAdds}). Answers [items] itself for any other viewer, when nothing's been picked,
+     * when no reel in the list names anyone, when nothing goes, when the switch is off or paused, or
+     * when anything goes wrong. Never throws.
+     *
+     * <p>A list that leaves the viewer no reel adds nothing it can scroll to, so Instagram, which loads
+     * on as you near the end, never asked again and the tab stood on its loading placeholder (#503).
+     * Such a list has the viewer asked for its next page instead, up to {@link #MOST_ASKS} in a row,
+     * and the one after that keeps its first reel, so there's always something to scroll on to. A
+     * build where the viewer can't be asked keeps that reel every time.
+     *
+     * <p>Whatever it answers, the friends a Friends tab list names go on the list the hold opens. A
+     * tab Instagram brings back from its own store never passes through {@link #page}, and that left
+     * the hold with nobody to offer (#503).
+     */
+    public static List<?> added(List<?> items, String module, int held) {
+        return added(items, module, held, PATCHED, PAGER);
+    }
+
+    static List<?> added(List<?> items, String module, int held, Reader reader, Pager pager) {
+        if (items == null) return null;
+        try {
+            if (!FRIENDS_LANE.equals(module) || !on()) return items;
+            held = ReelsAdds.added(held);
+            int size = items.size();
+            FeedFilterCounters.sawList(ADDED_ROUTE, size);
+            if (size == 0) return items;
+            Set<String> picks = picks();
+            if (picks.isEmpty()) {
+                learn(items, reader);
+                return items;
+            }
+
+            boolean[] goes = new boolean[size];
+            int reels = 0;
+            int named = 0;
+            int going = 0;
+            int firstReel = -1;
+            int at = 0;
+            boolean learned = false;
+            for (Object item : items) {
+                if (at >= size) return items;
+                Object media = item == null ? null : reader.media(item);
+                if (media != null) {
+                    if (firstReel < 0) firstReel = at;
+                    reels++;
+                    boolean picked = false;
+                    boolean anyone = false;
+                    Collection<String> friends = reader.friends(media);
+                    if (friends != null) {
+                        for (String friend : friends) {
+                            String name = clean(friend);
+                            if (name == null) continue;
+                            anyone = true;
+                            learned |= remember(name);
+                            picked |= picks.contains(name);
+                        }
+                    }
+                    if (anyone) named++;
+                    if (!picked && !ReelsAdds.keepsOpening(held, firstReel == at, ADDED_ROUTE, "Friends tab picks")) {
+                        goes[at] = true;
+                        going++;
+                    }
+                }
+                at++;
+            }
+            if (learned) keepSeen();
+            // A list that changed size while it was read isn't one this can rebuild.
+            if (at != size) return items;
+            if (going == 0 || named == 0) {
+                if (reels > 0) ASKS.set(0);
+                if (going > 0) FeedFilterCounters.sawKind(ADDED_ROUTE, PAGE_KEPT);
+                return items;
+            }
+            if (going == reels && ReelsAdds.keepsWhole(held, size, true, ADDED_ROUTE, "Friends tab picks")) return items;
+            if (going < reels) {
+                ASKS.set(0);
+            } else if (ASKS.get() < MOST_ASKS && pager.ask()) {
+                int asked = ASKS.incrementAndGet();
+                FeedFilterCounters.sawKind(ADDED_ROUTE, ASKED);
+                Logger.printDebug(() -> "Friends tab picks: nothing left to show, asking for the next page (" + asked + " in a row)");
+            } else {
+                ASKS.set(0);
+                goes[firstReel] = false;
+                going--;
+                FeedFilterCounters.sawKind(ADDED_ROUTE, ONE_KEPT);
+                if (going == 0) return items;
+            }
+
+            List<Object> kept = new ArrayList<>(size - going);
+            at = 0;
+            for (Object item : items) {
+                if (!goes[at++]) kept.add(item);
+            }
+            FeedFilterCounters.removed(ADDED_ROUTE, going, NOT_PICKED);
+            for (int count = 0; count < going; count++) HookStatus.counted(FamilyNames.REEL_DECLUTTER, REMOVED);
+            int left = kept.size();
+            int removed = going;
+            Logger.printDebug(() -> "Friends tab picks: took " + removed + " of " + size + " added items out, " + left + " left");
+            return kept;
+        } catch (Throwable failure) {
+            HookStatus.threw(FamilyNames.REEL_DECLUTTER, "Friends tab picks added", failure);
             return items;
         }
     }
@@ -287,6 +439,7 @@ public final class FriendLanePicks {
         Set<String> picks = new TreeSet<>(picks());
         Set<String> others = new TreeSet<>();
         synchronized (SEEN) {
+            load();
             others.addAll(SEEN);
         }
         others.removeAll(picks);
@@ -315,15 +468,67 @@ public final class FriendLanePicks {
         return String.join("\n", names);
     }
 
-    /** Forgets the friends named so far, for tests. */
-    static void forgetSeen() {
-        SEEN.clear();
+    /** Forgets how many lists in a row left the viewer nothing, as a restart does, for tests. */
+    static void forgetAsks() {
+        ASKS.set(0);
     }
 
-    private static void remember(String name) {
+    /**
+     * Has the viewer showing the Friends tab load its next page, the way it does as you near the end
+     * ({@link ReelsAdds#nextPage}). True once it's been asked. Runs on the main thread. Never throws.
+     */
+    static boolean nextPage() {
+        return ReelsAdds.nextPage(FRIENDS_LANE, FamilyNames.REEL_DECLUTTER, "Friends tab picks");
+    }
+
+    /** Forgets the friends named in this run, as a restart does, for tests. The kept ones stay kept. */
+    static void forgetSeen() {
         synchronized (SEEN) {
-            if (SEEN.size() < MOST_SEEN) SEEN.add(name);
+            SEEN.clear();
+            loaded = false;
         }
+    }
+
+    /** Puts the friends a Friends tab list names on the list the hold opens, and nothing else. */
+    private static void learn(List<?> items, Reader reader) {
+        boolean learned = false;
+        for (Object item : items) {
+            Object media = item == null ? null : reader.media(item);
+            Collection<String> friends = media == null ? null : reader.friends(media);
+            if (friends == null) continue;
+            for (String friend : friends) {
+                String name = clean(friend);
+                if (name != null) learned |= remember(name);
+            }
+        }
+        if (learned) keepSeen();
+    }
+
+    /** Adds [name] to the friends named, and says whether it's new there. */
+    private static boolean remember(String name) {
+        synchronized (SEEN) {
+            load();
+            return SEEN.size() < MOST_SEEN && SEEN.add(name);
+        }
+    }
+
+    /** Fills {@link #SEEN} with the names kept from earlier runs, once. Holding SEEN's lock. */
+    private static void load() {
+        if (loaded) return;
+        loaded = true;
+        for (String name : parse(Settings.FRIENDS_TAB_SEEN.get())) {
+            if (SEEN.size() >= MOST_SEEN) break;
+            SEEN.add(name);
+        }
+    }
+
+    /** Keeps the friends named for the next run. */
+    private static void keepSeen() {
+        String text;
+        synchronized (SEEN) {
+            text = join(SEEN);
+        }
+        Settings.FRIENDS_TAB_SEEN.save(text);
     }
 
     private static String clean(String name) {

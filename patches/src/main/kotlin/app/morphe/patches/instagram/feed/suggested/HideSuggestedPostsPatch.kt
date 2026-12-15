@@ -13,16 +13,25 @@ import app.morphe.patcher.util.proxy.mutableTypes.MutableMethod
 import app.morphe.patches.instagram.download.MEDIA
 import app.morphe.patches.instagram.download.USER
 import app.morphe.patches.instagram.download.pandoGetter
+import app.morphe.patches.instagram.download.throughInterface
+import app.morphe.patches.instagram.feed.emptiedPageHeaderPatch
 import app.morphe.patches.instagram.feed.filterParsedFeedItems
 import app.morphe.patches.instagram.feed.home.HomeFeedReads
 import app.morphe.patches.instagram.feed.home.findHomeFeedReads
 import app.morphe.patches.instagram.misc.extension.EXTENSION_PACKAGE
 import app.morphe.patches.instagram.misc.extension.classesHolding
 import app.morphe.patches.instagram.misc.extension.enableStatus
+import app.morphe.patches.instagram.misc.extension.heldGetter
 import app.morphe.patches.instagram.misc.extension.instagramExtensionPatch
 import app.morphe.patches.instagram.misc.extension.patchLog
 import app.morphe.patches.instagram.misc.extension.requireStatusMethod
 import app.morphe.patches.instagram.misc.settings.settingsPatch
+import app.morphe.patches.instagram.profile.friendship.FRIENDSHIP_STATUS_KEY
+import app.morphe.patches.instagram.profile.friendship.RELATIONSHIP
+import app.morphe.patches.instagram.profile.friendship.holdsString
+import app.morphe.patches.instagram.reels.lowviews.FOLLOWING_FIELD
+import app.morphe.patches.instagram.reels.lowviews.PANDO_RELATIONSHIP
+import app.morphe.patches.instagram.stories.seen.userIdGetter
 import app.morphe.patches.shared.compat.AppCompatibilities
 import com.android.tools.smali.dexlib2.AccessFlags
 import com.android.tools.smali.dexlib2.Opcode
@@ -79,7 +88,7 @@ val hideSuggestedPostsPatch = bytecodePatch(
     category("Feed")
     dependsOn(settingsPatch)
     compatibleWith(*AppCompatibilities.instagram())
-    dependsOn(instagramExtensionPatch, emptiedFeedEndPatch)
+    dependsOn(instagramExtensionPatch, emptiedFeedEndPatch, emptiedPageHeaderPatch)
 
     execute {
         requireStatusMethod(FEED_TYPES_STATUS)
@@ -87,7 +96,7 @@ val hideSuggestedPostsPatch = bytecodePatch(
         // Found before anything changes, so a build where Explore's sections or the products
         // indicator moved stops the patch with Home's filter not yet written.
         val exploreShops = findExploreShopSections()
-        val productTags = findProductTagIndicator()
+        val productTags = findProductTagIndicators()
         // Where Home's row builder adds the "Are you interested in this post?" row, found with the rest.
         val interest = findInterestQuestion()
         // And where the feed item binder group adds the same row, which Home can be built with too (#131).
@@ -116,7 +125,7 @@ val hideSuggestedPostsPatch = bytecodePatch(
         caughtUpCard?.write(this)
         channelJoinBar?.write(this)
         exploreShops.write(this)
-        productTags.write(this)
+        productTags.forEach { it.write(this) }
         interest.write(this)
         groupedInterest.write(this)
         reelsInterest?.write(this)
@@ -129,8 +138,14 @@ val hideSuggestedPostsPatch = bytecodePatch(
             val requestSource = homeRequestSourceOrWarn()
             // Hide posts from business and creator accounts (#579) reads the author's account type.
             val professional = homeProfessionalOrWarn()
+            // Only accounts you follow's post filter (#952) reads the author and coauthors the line above fills.
+            val following = professional?.let { homeFollowingOrWarn() }
+            // The marks of a suggestion on a post, which Following loses with the author unfollowed (#989).
+            val marks = homeSuggestionMarksOrWarn()
             it.write()
             professional?.write()
+            following?.write()
+            marks?.write()
             // Hidden accounts tells signed-in accounts apart when Home's cache source is found too.
             // Without it, one list counts for every account.
             homeAccountOrWarn()?.write()
@@ -212,8 +227,8 @@ internal class HomeFeedTypes(
         target.addInstructionsWithLabels(
             0,
             """
-                check-cast p0, $MEDIA
-                invoke-virtual { p0 }, $MEDIA->${getter.name}()${getter.returnType}
+                check-cast p0, ${getter.definingClass}
+                invoke-virtual { p0 }, ${getter.definingClass}->${getter.name}()${getter.returnType}
                 move-result-object p0
                 if-nez p0, :boxed
                 const/4 p0, 0x0
@@ -235,14 +250,14 @@ internal class HomeFeedTypes(
         postAuthorStub.addInstructionsWithLabels(
             0,
             """
-                check-cast p0, $MEDIA
-                invoke-virtual { p0 }, $MEDIA->${owner.name}()${owner.returnType}
+                check-cast p0, ${owner.definingClass}
+                invoke-virtual { p0 }, ${owner.definingClass}->${owner.name}()${owner.returnType}
                 move-result-object p0
                 if-nez p0, :user
                 const/4 p0, 0x0
                 return-object p0
                 :user
-                invoke-virtual { p0 }, $USER->${username.name}()${username.returnType}
+                invoke-virtual { p0 }, ${username.definingClass}->${username.name}()${username.returnType}
                 move-result-object p0
                 return-object p0
             """,
@@ -280,8 +295,8 @@ internal class HomeProfessional(
         target.addInstructions(
             0,
             """
-                check-cast p0, $MEDIA
-                invoke-virtual { p0 }, $MEDIA->${getter.name}()${getter.returnType}
+                check-cast p0, ${getter.definingClass}
+                invoke-virtual { p0 }, ${getter.definingClass}->${getter.name}()${getter.returnType}
                 move-result-object p0
                 return-object p0
             """,
@@ -297,8 +312,8 @@ internal class HomeProfessional(
         target.addInstructionsWithLabels(
             0,
             """
-                check-cast p0, $USER
-                invoke-virtual { p0 }, $USER->${getter.name}()${getter.returnType}
+                check-cast p0, ${getter.definingClass}
+                invoke-virtual { p0 }, ${getter.definingClass}->${getter.name}()${getter.returnType}
                 move-result-object p0
                 if-nez p0, :boxed
                 const/4 p0, 0x0
@@ -330,6 +345,149 @@ internal fun BytecodePatchContext.homeProfessionalOrWarn(): HomeProfessional? = 
     )
 } catch (moved: PatchException) {
     patchLog.warning("${moved.message}. Hide suggested posts goes in without Hide posts from business and creator accounts.")
+    null
+}
+
+/**
+ * Only accounts you follow's post filter (#952), found: the user's friendship status getter and the
+ * status's following answer, by the name the tree-backed status gives the interface method. [write]
+ * fills FeedSuggestions.following, read through the post's user and coauthors [HomeProfessional] fills,
+ * and FeedSuggestions.userId through the User id getter its hashCode reads, so your own posts stay.
+ */
+internal class HomeFollowing(
+    private val stub: MutableMethod,
+    private val friendship: Method,
+    private val following: String,
+    private val idStub: MutableMethod,
+    private val id: Method,
+) {
+    fun write() {
+        // The user's id, so the extension knows a post of your own, which no follow covers.
+        idStub.addInstructions(
+            0,
+            """
+                check-cast p0, ${id.definingClass}
+                invoke-virtual { p0 }, ${id.definingClass}->${id.name}()$STRING
+                move-result-object p0
+                return-object p0
+            """,
+        )
+        // 2 for an account you follow, 1 for one you don't, 0 with no status. Each way out returns on its own.
+        stub.addInstructionsWithLabels(
+            0,
+            """
+                check-cast p0, ${friendship.definingClass}
+                invoke-virtual { p0 }, ${friendship.definingClass}->${friendship.name}()$RELATIONSHIP
+                move-result-object p0
+                if-eqz p0, :unsaid
+                invoke-interface { p0 }, $RELATIONSHIP->$following()Ljava/lang/Boolean;
+                move-result-object p0
+                if-eqz p0, :unsaid
+                invoke-virtual { p0 }, Ljava/lang/Boolean;->booleanValue()Z
+                move-result p0
+                add-int/lit8 p0, p0, 0x1
+                return p0
+                :unsaid
+                const/4 p0, 0x0
+                return p0
+            """,
+        )
+    }
+}
+
+/**
+ * Finds what Only accounts you follow's post filter needs, or answers null after the patch log says
+ * why, and Hide suggested posts goes in without it: Home then keeps a post from an account you
+ * don't follow, as Instagram sends it.
+ */
+internal fun BytecodePatchContext.homeFollowingOrWarn(): HomeFollowing? = try {
+    val stub = staticStub(FEED_SUGGESTIONS, "following", "I")
+    val user = classDefByOrNull(USER) ?: throw PatchException("$PATCH: $USER isn't in this build")
+    val friendships = user.methods.filter {
+        !AccessFlags.STATIC.isSet(it.accessFlags) && it.parameterTypes.isEmpty() && it.returnType == RELATIONSHIP &&
+            it.holdsString(FRIENDSHIP_STATUS_KEY)
+    }
+    // 458's User keeps the status in the object its tree is copied into, with no getter of its own.
+    val friendship = friendships.singleOrNull() ?: (if (friendships.isEmpty()) heldGetter(USER, FRIENDSHIP_STATUS_KEY, RELATIONSHIP) else null)
+        ?: throw PatchException(
+            "$PATCH: expected one getter in $USER answering a $RELATIONSHIP and loading $FRIENDSHIP_STATUS_KEY, found ${friendships.size}",
+        )
+    if (!AccessFlags.PUBLIC.isSet(friendship.accessFlags)) throw PatchException("$PATCH: ${friendship.definingClass}->${friendship.name} isn't public")
+    val relationship = classDefByOrNull(RELATIONSHIP) ?: throw PatchException("$PATCH: $RELATIONSHIP isn't in this build")
+    if (!AccessFlags.PUBLIC.isSet(relationship.accessFlags)) throw PatchException("$PATCH: $RELATIONSHIP isn't public")
+    val following = throughInterface(PATCH, RELATIONSHIP, PANDO_RELATIONSHIP, FOLLOWING_FIELD, "Ljava/lang/Boolean;")
+        .substringAfter("->").substringBefore("()")
+    val id = userIdGetter { throw PatchException("$PATCH: $it") }
+    HomeFollowing(stub, friendship, following, staticStub(FEED_SUGGESTIONS, "userId", STRING), id)
+} catch (moved: PatchException) {
+    patchLog.warning("${moved.message}. Hide suggested posts goes in without Only accounts you follow's post filter.")
+    null
+}
+
+/**
+ * The marks Instagram puts on a post it suggests (#989), found: the post's inventory_source getter,
+ * its is_ayf_media getter when the build has one ([flag]), and the extension's stubs reading them.
+ * [write] fills FeedSuggestions.inventorySource and FeedSuggestions.suggestedFlag, which Start Home on
+ * Following and Hide suggested posts read to take such a post from an account you don't follow out
+ * of Following.
+ */
+internal class HomeSuggestionMarks(
+    private val sourceStub: MutableMethod,
+    private val flagStub: MutableMethod,
+    private val source: Method,
+    private val flag: Method?,
+) {
+    fun write() {
+        sourceStub.addInstructions(
+            0,
+            """
+                check-cast p0, ${source.definingClass}
+                invoke-virtual { p0 }, ${source.definingClass}->${source.name}()$STRING
+                move-result-object p0
+                return-object p0
+            """,
+        )
+        val flag = flag ?: return
+        // 1 when is_ayf_media says so, 0 when it says not or doesn't say. Each way out returns on its own.
+        flagStub.addInstructionsWithLabels(
+            0,
+            """
+                check-cast p0, ${flag.definingClass}
+                invoke-virtual { p0 }, ${flag.definingClass}->${flag.name}()Ljava/lang/Boolean;
+                move-result-object p0
+                if-nez p0, :boxed
+                const/4 p0, 0x0
+                return p0
+                :boxed
+                invoke-virtual { p0 }, Ljava/lang/Boolean;->booleanValue()Z
+                move-result p0
+                return p0
+            """,
+        )
+    }
+}
+
+/**
+ * Finds what the marks of a suggestion need, or answers null after the patch log says why, and
+ * Following keeps a marked post from an account you don't follow unless Only accounts you follow is
+ * on. A build without is_ayf_media's getter reads the inventory source alone.
+ */
+internal fun BytecodePatchContext.homeSuggestionMarksOrWarn(): HomeSuggestionMarks? = try {
+    val sourceStub = staticStub(FEED_SUGGESTIONS, "inventorySource", STRING)
+    val flagStub = staticStub(FEED_SUGGESTIONS, "suggestedFlag", "I")
+    classDefByOrNull(MEDIA) ?: throw PatchException("$PATCH: $MEDIA isn't in this build")
+    val source = publicGetter(MEDIA, "inventory_source", STRING)
+    val flag = try {
+        publicGetter(MEDIA, "is_ayf_media", "Ljava/lang/Boolean;")
+    } catch (moved: PatchException) {
+        patchLog.warning("${moved.message}. Following reads a post's inventory source alone for the mark of a suggestion.")
+        null
+    }
+    HomeSuggestionMarks(sourceStub, flagStub, source, flag)
+} catch (moved: PatchException) {
+    patchLog.warning(
+        "${moved.message}. Hide suggested posts and Start Home on Following leave posts Instagram marks as suggestions in Following.",
+    )
     null
 }
 

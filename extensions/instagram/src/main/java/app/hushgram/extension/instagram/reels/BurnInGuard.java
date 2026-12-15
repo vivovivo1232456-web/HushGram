@@ -26,6 +26,7 @@ import android.view.ViewGroup;
 import android.view.ViewParent;
 import android.view.ViewTreeObserver;
 import android.view.Window;
+import android.widget.SeekBar;
 
 import androidx.annotation.NonNull;
 import androidx.annotation.Nullable;
@@ -71,6 +72,12 @@ import app.hushgram.extension.shared.settings.HushgramPause;
  * Reels screen is a touch, swipes to the next reel included: the wait runs from arriving on Reels, and
  * once dimmed the controls stay dimmed until you leave it (#162).
  *
+ * <p>The double tap heart (#937): it's drawn inside the reel's overlay, so while the controls are
+ * dimmed it played dimmed too, and a like by accident was easy to miss. When it starts playing
+ * ({@link #heartPlayed}, told by the Change the like animation patch's hook) the dimmed view it's
+ * drawn in goes back to Instagram's alpha for {@link #HEART_MS}, and what's beside the heart's way
+ * down from it dims in its place, so the heart alone comes out bright. Then that view dims again.
+ *
  * <p>The shift moves the window's content around a small square, {@link #STEP_DP} at a time, every
  * {@link #SHIFT_EVERY_MS}. It's one view's translation, the content frame's, which Instagram doesn't
  * animate, where each control's would be fought over with Instagram's own animations. The strips a step
@@ -114,6 +121,11 @@ public final class BurnInGuard {
     static final long KEEP_MS = 1_000L;
     /** The most views looked at in one search, so a strange tree can't make a long one. */
     static final int MAX_VIEWS = 4000;
+    /**
+     * How long the double tap heart is drawn bright after it starts playing (#937). Instagram's heart
+     * plays for about a second, and a grown one settles in {@code LikeHeartGrowth}'s 1.2 s.
+     */
+    static final long HEART_MS = 1_500L;
 
     /**
      * The ids of what dims, as Instagram 450 and 451 name them: a reel's overlay and its parts (the
@@ -159,6 +171,9 @@ public final class BurnInGuard {
      */
     static final String STORY_ID = "reel_viewer_root";
 
+    /** A story's progress bar, which draws a seek bar shape past its few pixels of height (#630). */
+    static final String STORY_BAR_ID = "reel_viewer_progress_bar";
+
     /**
      * The ids of what dims on a story, as Instagram 453 names them (#479): the progress bar, the header
      * (picture, name, time and the row of buttons at its end, where HushGram's eye, Download and speed
@@ -166,7 +181,7 @@ public final class BurnInGuard {
      * one already dimmed is left alone, as on Reels.
      */
     static final String[] STORY_DIMMED_IDS = {
-            "reel_viewer_progress_bar", "reel_viewer_header_container", "reel_viewer_header",
+            STORY_BAR_ID, "reel_viewer_header_container", "reel_viewer_header",
             "reel_header_extras_container", "reel_viewer_message_composer_container", "reel_item_toolbar_container",
             "viewer_reel_item_toolbar_container", "self_reel_item_toolbar_container",
             "reel_item_toolbar_footer_container"
@@ -186,12 +201,20 @@ public final class BurnInGuard {
     static final String COUNT_PAUSED = "Reels controls kept bright while the reel is paused";
     static final String COUNT_STAY_DIM = "Reels touch left the controls dimmed (Stay dim when I tap)";
     static final String COUNT_STORY_DIMMED = "Story controls dimmed while idle";
+    static final String COUNT_HEART = "Reels like heart drawn bright over the dimmed controls";
 
     private static final HashMap<String, Integer> IDS = new HashMap<>();
     private static volatile boolean registered;
     private static final Map<Window, Boolean> WRAPPED = new WeakHashMap<>();
     /** Views this class dimmed: the alpha they had, then the alpha written here. */
     private static final Map<View, float[]> DIMMED = new WeakHashMap<>();
+    /** The dimmed view the playing heart is drawn in, back at Instagram's alpha while it plays (#937). */
+    private static WeakReference<View> lifted = new WeakReference<>(null);
+    /** What dims in its place meanwhile, the views beside the heart's way down, with their alpha before and after. */
+    private static final Map<View, float[]> SPLIT = new WeakHashMap<>();
+    private static final Runnable LAND = BurnInGuard::land;
+    /** Dimmed bars that draw past their edges, and the overlapping rendering each had (see {@link #drawWhole}). */
+    private static final Map<View, Boolean> FLATTENED = new WeakHashMap<>();
     /** Content views this class moved: the [x, y] they had, then the [x, y] written here. */
     private static final Map<View, float[]> MOVED = new WeakHashMap<>();
     /** Decor views whose overlay holds the black over what the shift left bare (#669). */
@@ -266,6 +289,11 @@ public final class BurnInGuard {
     /** Dim stories too (#479): the guard looks after a story the way it does the Reels screen. */
     static boolean stories() {
         return Settings.BURN_IN_STORIES.get();
+    }
+
+    /** Dim the like animation too (#937): a double tap's heart plays as dim as the controls around it. */
+    static boolean dimHeart() {
+        return Settings.BURN_IN_DIM_HEART.get();
     }
 
     /**
@@ -506,7 +534,8 @@ public final class BurnInGuard {
         int seen = 0;
         while (!pending.isEmpty() && seen++ < MAX_VIEWS) {
             View view = pending.poll();
-            if (view.getVisibility() != View.VISIBLE || beside.contains(view)) continue;
+            // A column Reel buttons in a row hid still dims: its stand-ins take their fade from it (#954, #955).
+            if (view.getVisibility() != View.VISIBLE && !ReelButtonRow.hid(view) || beside.contains(view)) continue;
             if (dims(view, ids)) {
                 dim(view, count);
                 if (column != 0 && view.getId() == column) dimBeside(view, beside);
@@ -537,32 +566,159 @@ public final class BurnInGuard {
         return false;
     }
 
-    /** Dims [view], counting it under [count] the first time. */
+    /** Dims [view], counting it under [count] the first time. The one a playing heart is drawn in waits for it. */
     private static void dim(View view, String count) {
+        if (view == lifted.get()) return;
+        if (hold(DIMMED, view)) HookStatus.counted(FamilyNames.REEL_DECLUTTER, count);
+        drawWhole(view);
+    }
+
+    /** Dims [view], keeping its alpha before and after in [kept]. True the first time. */
+    private static boolean hold(Map<View, float[]> kept, View view) {
         float alpha = view.getAlpha();
-        float[] held = DIMMED.get(view);
-        if (held == null) {
+        float[] held = kept.get(view);
+        boolean first = held == null;
+        if (first) {
             held = new float[]{alpha, alpha * IDLE_LEVEL};
-            DIMMED.put(view, held);
-            HookStatus.counted(FamilyNames.REEL_DECLUTTER, count);
+            kept.put(view, held);
         } else if (alpha != held[1]) {
             // Instagram set its own since; that's what the dim is taken from now.
             held[0] = alpha;
             held[1] = alpha * IDLE_LEVEL;
         }
-        if (alpha != held[1]) view.setAlpha(held[1]);
+        if (alpha != held[1]) write(view, held[1]);
+        return first;
+    }
+
+    /** Puts back each view in [kept] whose alpha is still the one written here, and forgets them all. */
+    private static void putBack(Map<View, float[]> kept) {
+        if (kept.isEmpty()) return;
+        for (Map.Entry<View, float[]> entry : kept.entrySet()) {
+            View view = entry.getKey();
+            float[] held = entry.getValue();
+            if (view != null && view.getAlpha() == held[1]) write(view, held[0]);
+        }
+        kept.clear();
+    }
+
+    /**
+     * Gives [view] [alpha]. A view that doesn't show asks for no frame when its alpha changes, so its
+     * parent asks: Reel buttons in a row's stand-ins read their fade from the column it hid as each
+     * frame starts, and otherwise kept the old one until something else drew (#954).
+     */
+    private static void write(View view, float alpha) {
+        view.setAlpha(alpha);
+        if (view.getVisibility() != View.VISIBLE && view.getParent() instanceof View) ((View) view.getParent()).invalidate();
+    }
+
+    /**
+     * Injected through {@code LikeHeartGrowth.played} as the double tap heart [heart] starts playing
+     * (#937). While the controls are dimmed, the dimmed view it's drawn in goes back to Instagram's
+     * alpha for {@link #HEART_MS}, and what's beside the heart dims in its place: each view beside its
+     * way down from that one, and the views inside the one it's drawn on, since the heart is that
+     * view's own drawing. A heart drawn outside the dimmed views is bright already and changes nothing.
+     * With Dim the like animation too on ({@link #dimHeart}), the heart stays as dim as the controls.
+     * Never throws.
+     */
+    public static void heartPlayed(@Nullable Object heart) {
+        try {
+            if (!dimming || !(heart instanceof Drawable) || dimHeart()) return;
+            View host = hostOf((Drawable) heart);
+            if (host != null) lift(host);
+        } catch (Throwable failure) {
+            HookStatus.threw(FamilyNames.REEL_DECLUTTER, "burn-in guard heart", failure);
+        }
+    }
+
+    /** The view [heart] draws in, through any drawable it's wrapped in, or null when it isn't in one. */
+    @Nullable
+    static View hostOf(Drawable heart) {
+        Object callback = heart.getCallback();
+        for (int i = 0; i < 8 && callback instanceof Drawable; i++) callback = ((Drawable) callback).getCallback();
+        return callback instanceof View ? (View) callback : null;
+    }
+
+    private static void lift(View host) {
+        View dimmed = null;
+        for (View view = host; view != null; view = view.getParent() instanceof View ? (View) view.getParent() : null) {
+            if (DIMMED.containsKey(view)) {
+                dimmed = view;
+                break;
+            }
+        }
+        if (dimmed == null) return;
+        Handler main = handler();
+        main.removeCallbacks(LAND);
+        if (lifted.get() != dimmed) {
+            land();
+            if (host instanceof ViewGroup) split((ViewGroup) host, null);
+            for (View view = host; view != dimmed; view = (View) view.getParent()) {
+                split((ViewGroup) view.getParent(), view);
+            }
+            float[] held = DIMMED.get(dimmed);
+            lifted = new WeakReference<>(dimmed);
+            if (held != null && dimmed.getAlpha() == held[1]) dimmed.setAlpha(held[0]);
+            HookStatus.counted(FamilyNames.REEL_DECLUTTER, COUNT_HEART);
+        }
+        // Another double tap while it plays keeps it bright from then.
+        main.postDelayed(LAND, HEART_MS);
+    }
+
+    /** Dims the shown children of [group] but [keep], leaving any already dimmed on their own. */
+    private static void split(ViewGroup group, @Nullable View keep) {
+        for (int i = 0; i < group.getChildCount(); i++) {
+            View child = group.getChildAt(i);
+            if (child == keep || child.getVisibility() != View.VISIBLE || DIMMED.containsKey(child)) continue;
+            hold(SPLIT, child);
+        }
+    }
+
+    /** The heart is done (#937): what dimmed beside it comes back, and the view it was drawn in dims again. */
+    private static void land() {
+        View view = lifted.get();
+        lifted = new WeakReference<>(null);
+        putBack(SPLIT);
+        if (view != null && dimming && DIMMED.containsKey(view)) dim(view, COUNT_DIMMED);
+    }
+
+    /**
+     * Has [view] take its dim on each thing it draws when it's a seek bar or a story's progress bar
+     * whose parent lets it draw past its edges (#450, #586). A view below full alpha with overlapping
+     * rendering is drawn into a layer the size of the view, which cuts off whatever it draws past its
+     * edges, however its parents clip. A reel's bar is a few pixels high and the wave runs over and
+     * under it, so dimmed it was cut flat along the bar's top, the handle too. Where a bar draws over
+     * itself (the played part over the track) that part comes out a touch brighter while dimmed. The
+     * flag is put back as {@link View#getHasOverlappingRendering} read it, so it stays forced after:
+     * a bar's answer never changes. {@link #undim} gives it back.
+     */
+    private static void drawWhole(View view) {
+        if (FLATTENED.containsKey(view)) return;
+        ViewParent parent = view.getParent();
+        if (!(parent instanceof ViewGroup) || ((ViewGroup) parent).getClipChildren()) return;
+        if (!(view instanceof SeekBar)) {
+            int bar = id(view.getContext(), STORY_BAR_ID);
+            if (bar == 0 || view.getId() != bar) return;
+        }
+        FLATTENED.put(view, view.getHasOverlappingRendering());
+        view.forceHasOverlappingRendering(false);
     }
 
     /** Brings back each view dimmed here, if its alpha is still the one written here. */
     private static void undim() {
         dimming = false;
-        if (DIMMED.isEmpty()) return;
-        for (Map.Entry<View, float[]> entry : DIMMED.entrySet()) {
-            View view = entry.getKey();
-            float[] held = entry.getValue();
-            if (view != null && view.getAlpha() == held[1]) view.setAlpha(held[0]);
+        if (lifted.get() != null || !SPLIT.isEmpty()) {
+            handler().removeCallbacks(LAND);
+            lifted = new WeakReference<>(null);
+            putBack(SPLIT);
         }
-        DIMMED.clear();
+        if (!FLATTENED.isEmpty()) {
+            for (Map.Entry<View, Boolean> entry : FLATTENED.entrySet()) {
+                View view = entry.getKey();
+                if (view != null) view.forceHasOverlappingRendering(entry.getValue());
+            }
+            FLATTENED.clear();
+        }
+        putBack(DIMMED);
     }
 
     private static void place(Activity activity, boolean shifting, long now) {
@@ -808,6 +964,10 @@ public final class BurnInGuard {
         View[] topmost = new View[1];
         View hit = landsOn(decor, x, y, new int[1], new int[2], topmost);
         View from = hit != null ? hit : topmost[0];
+        // A stand-in of Reel buttons in a row counts as its button in the column it hid (#955).
+        if (from instanceof ReelButtonRow.Button && ((ReelButtonRow.Button) from).original != null) {
+            from = ((ReelButtonRow.Button) from).original;
+        }
         int column = id(context, COLUMN_ID);
         int[] waking = ids(context, WAKING_IDS);
         int[] quietIds = ids(context, QUIET_IDS);
@@ -889,8 +1049,15 @@ public final class BurnInGuard {
         if (DIMMED.isEmpty()) return;
         for (Map.Entry<View, float[]> entry : DIMMED.entrySet()) {
             View view = entry.getKey();
+            if (view == null) continue;
             // Already counted when it was first dimmed.
-            if (view != null && view.getAlpha() != entry.getValue()[1]) dim(view, COUNT_DIMMED);
+            if (view.getAlpha() != entry.getValue()[1]) dim(view, COUNT_DIMMED);
+            // A bar whose room was made after it dimmed.
+            else drawWhole(view);
+        }
+        for (Map.Entry<View, float[]> entry : SPLIT.entrySet()) {
+            View view = entry.getKey();
+            if (view != null && view.getAlpha() != entry.getValue()[1]) hold(SPLIT, view);
         }
     }
 
@@ -1028,12 +1195,18 @@ public final class BurnInGuard {
 
     static void resetForTests() {
         leave();
-        if (handler != null) handler.removeCallbacks(TICK);
+        if (handler != null) {
+            handler.removeCallbacks(TICK);
+            handler.removeCallbacks(LAND);
+        }
+        lifted = new WeakReference<>(null);
+        SPLIT.clear();
         tickAt = -1L;
         touchedAt = 0L;
         paused = false;
         LAYOUT.lastLook = Long.MIN_VALUE / 2;
         DIMMED.clear();
+        FLATTENED.clear();
         MOVED.clear();
         GAPS.clear();
         WRAPPED.clear();

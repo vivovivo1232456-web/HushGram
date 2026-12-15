@@ -105,7 +105,7 @@ public final class CommentPhoto {
     static final String GIF_STICKER = "GIF sticker";
     /**
      * Instagram's media types are single digits (1 photo, 2 video, 8 carousel). Anything else shares
-     * one name, so a strange value can't use up the sixteen names a family's counts keep.
+     * one name, so a strange value can't use up the names a family's counts keep.
      */
     private static final int KINDS_NAMED = 10;
 
@@ -333,6 +333,11 @@ public final class CommentPhoto {
                     text(reads.gifMp4(rendition)), size(reads.gifWidth(rendition)), size(reads.gifHeight(rendition))));
         }
         return files;
+    }
+
+    /** {@link #gifFiles(Object, PhotoReads)} through Instagram's own reads, for a GIF {@link #gifOrSticker(Object)} answered. */
+    static List<CommentPhotoDownload.GifFile> gifFiles(Object gif) {
+        return gifFiles(gif, READS);
     }
 
     private static String text(Object value) {

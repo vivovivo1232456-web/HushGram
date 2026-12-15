@@ -76,9 +76,11 @@ class ChangeVersionCodeTest {
             "$lookup->version" to listOf("4 REAL"),
             "$crash->report" to listOf("6 REAL long"),
             "$crash->wide" to listOf("7 REAL long"),
+            "$crash->nullable" to listOf("11 REAL long"),
             "$other->foreign" to listOf("6 OTHER"),
             "$other->named" to listOf("5 OTHER"),
             "$other->given" to listOf("0 OTHER"),
+            "$other->nothing" to listOf("1 OTHER"),
             "$other->either" to listOf("9 OTHER"),
             "$other->item" to listOf("7 OTHER"),
             "$other->wrapped" to listOf("1 OTHER long"),
@@ -103,6 +105,7 @@ class ChangeVersionCodeTest {
         assertRead(wide, 7, READ_LONG, holder = 16, result = null)
         assertEquals(Opcode.INVOKE_STATIC_RANGE, wide[7].opcode)
         assertEquals(Opcode.MOVE_RESULT_WIDE, wide[8].opcode)
+        assertRead(context.code(crash, "nullable"), 11, READ_LONG, holder = 2, result = null)
 
         for (type in listOf(other, kept)) for (method in context.classDefBy(type).methods) {
             assertTrue("$type->${method.name}", method.implementation!!.instructions.none { it.reference()?.startsWith(helper) == true })
@@ -188,18 +191,24 @@ class ChangeVersionCodeTest {
 
     @Test
     fun eachOtherBuildChangesTheVersionCodeToo() {
-        for (base in Fixtures.otherBuilds()) builds(base, base.parentFile.name)
+        // Every build is checked before any failure is reported, so one run shows each build's counts.
+        val failures = Fixtures.otherBuilds().mapNotNull { base ->
+            runCatching { builds(base, base.parentFile.name) }.exceptionOrNull()?.let { "[${base.parentFile.name}] ${it.message}" }
+        }
+        assertTrue(failures.joinToString("\n"), failures.isEmpty())
     }
 
     /**
-     * The armeabi-v7a and x86 builds (386014704, 386014757 and 386014759) have minSdk 26
-     * where the arm64 builds have 28, so their crash reporter keeps getLongVersionCode's fallback for
+     * The builds with minSdk 26 where the arm64 builds have 28 (456.1's armeabi-v7a and x86 builds,
+     * 386215121 and 386215123), whose crash reporter keeps getLongVersionCode's fallback for
      * Android 8: below API 28 it reads versionCode from the same PackageInfo instead. That's Instagram's
      * own code too, one more own read. The declared arm64 build is the .apks bundle, the others are
-     * folders named by version code.
+     * folders named by version code. On 457 only the armeabi-v7a build, 386314340, had minSdk 26;
+     * 458's one build was arm64 at 28. 459's armeabi-v7a and x86 builds, 386513438 and 386513440,
+     * list minSdk 26.
      */
     private fun hasPre28Fallback(label: String) =
-        label.substringAfterLast('-') in setOf("386014704", "386014757", "386014759")
+        label.substringAfterLast('-') in setOf("386513438", "386513440")
 
     private fun builds(bundle: File, label: String) {
         val code = realVersionCode(label.removeSuffix(".apks").substringAfterLast('-'))
@@ -244,16 +253,42 @@ class ChangeVersionCodeTest {
         assertEquals("the job scheduler check's two reads", 2,
             prepared.reads.count { read -> read.method.implementation!!.instructions.any { it.string()?.startsWith(SCHEDULER_CHECK) == true } })
         val fallback = hasPre28Fallback(label)
-        // 453 reads its own code in two more places than 452 did, on every build.
-        assertEquals("own reads", if (fallback) 18 else 17, prepared.reads.size)
-        assertEquals("own long reads", 1, prepared.reads.count { it.long })
-        val longRead = prepared.reads.single { it.long }
-        val beside = prepared.reads.filter { !it.long && it.method == longRead.method }
+        // On the arm64 builds 456 reads its own code in two more places than 455 did: the Iglu shader
+        // prewarmer reads it twice as a long (LX/0Nxj;->run on 386214574) to key its cache, beside the crash
+        // reporter's one long read (LX/01A8;->GvU). The armeabi-v7a and x86 builds read it there through a
+        // helper handed the PackageInfo, which isn't proven to be Instagram's own, so theirs stay at 455's.
+        // 457 reads it in two more: an int read in 0q6z.A01, and a long one in 0q7a.A01 (on 386314341).
+        // 457's armeabi-v7a keeps the pre-28 fallback beside both of its long reads (LX/01a8;->GqM
+        // and LX/0fIg;->A00 on 386314340), so its count matches the arm64 builds' with two fewer longs.
+        // 458 adds one more long read: a timed one between two clock reads in LX/0T3S;->invoke (on 386421780),
+        // beside the crash reporter's (LX/01cn;->GnL), the prewarmer's two (LX/0Yfl;->run) and 457's (LX/0YHB;->A01).
+        // On 459's 386513489 those are LX/01bu;->GhS, LX/0nRa;->run twice, the scenex guard's in LX/0Y2V;->invoke
+        // and the hero_sw_aac_fallback cache's in LX/0yFm;->A01. 386513438 and 386513440 read three of them:
+        // the crash reporter's and the aac cache's with their pre-28 fallbacks (LX/01fr;->GnB and LX/0yiZ;->A00
+        // on 386513438), and the scenex guard's (LX/0ohz;->A00), which only runs on 28 and up and drops its
+        // answer, so it has no fallback. Their prewarmer (LX/0hQm;->run) reads it through a compat helper
+        // handed the PackageInfo (LX/00Ow;->A00), which stays as it is.
+        val all = prepared.reads.map { "${it.method.definingClass}->${it.method.name}${if (it.long) " (long)" else ""}" }
+        assertEquals("own reads: $all", 22, prepared.reads.size)
+        val longReads = prepared.reads.filter { it.long }
+        val where = longReads.map { "${it.method.definingClass}->${it.method.name}" }
+        assertEquals("own long reads: $where", if (fallback) 3 else 5, longReads.size)
+        val beside = longReads.associateWith { long -> prepared.reads.filter { !it.long && it.method == long.method } }
+            .filterValues { it.isNotEmpty() }
         if (fallback) {
-            assertEquals("${label}: the pre-28 fallback beside the long read", 1, beside.size)
-            assertEquals("${label}: it reads the long read's PackageInfo", longRead.holder, beside.single().holder)
+            // A long read whose answer nothing keeps has no fallback to keep.
+            val kept = longReads.filter { long ->
+                long.method.implementation!!.instructions.toList().getOrNull(long.index + 1)?.opcode == Opcode.MOVE_RESULT_WIDE
+            }
+            assertEquals("${label}: the long reads that drop their answer: $where", 1, longReads.size - kept.size)
+            assertEquals("${label}: a pre-28 fallback beside each long read kept: $where", kept.toSet(), beside.keys)
+            for ((longRead, ints) in beside) {
+                val at = "${longRead.method.definingClass}->${longRead.method.name}"
+                assertEquals("${label}: the pre-28 fallback beside $at", 1, ints.size)
+                assertEquals("${label}: it reads $at's PackageInfo", longRead.holder, ints.single().holder)
+            }
         } else {
-            assertTrue("${label}: no int read beside the long read", beside.isEmpty())
+            assertTrue("${label}: no int read beside a long read: $where", beside.isEmpty())
         }
         assertEquals("kept raised", listOf(
             "held against the manifest of Instagram's own APK file, which is raised too",
@@ -397,6 +432,28 @@ class ChangeVersionCodeTest {
                 move-result-wide v0
                 return-wide v0
             """),
+            // 459's LX/0yiZ;->A00 on 386513438: no PackageManager leaves the PackageInfo null.
+            method(crash, "nullable", listOf("Landroid/content/Context;"), "J", 5, public, """
+                invoke-virtual { p1 }, $contextManager
+                move-result-object v1
+                if-eqz v1, :none
+                invoke-virtual { p1 }, $contextName
+                move-result-object v0
+                const/4 v2, 0x0
+                invoke-virtual { v1, v0, v2 }, $getInfo
+                move-result-object v2
+                goto :read
+                :none
+                const/4 v2, 0x0
+                :read
+                if-eqz v2, :done
+                invoke-virtual { v2 }, $LONG_VERSION_CODE
+                move-result-wide v0
+                return-wide v0
+                :done
+                const-wide/16 v0, 0x0
+                return-wide v0
+            """),
         )),
         clazz(item, methods = listOf(method(item, "getPackageName", emptyList(), "Ljava/lang/String;", 2, public,
             "const-string v0, \"$own\"\nreturn-object v0"))),
@@ -412,6 +469,7 @@ class ChangeVersionCodeTest {
                 return v0
             """),
             method(other, "given", listOf(PACKAGE_INFO), "I", 3, public, "iget v0, p1, $VERSION_CODE_FIELD\nreturn v0"),
+            method(other, "nothing", emptyList(), "I", 2, public, "const/4 v0, 0x0\niget v0, v0, $VERSION_CODE_FIELD\nreturn v0"),
             method(other, "either", listOf("Landroid/content/Context;", "Z"), "I", 6, public, """
                 invoke-virtual { p1 }, $contextName
                 move-result-object v1

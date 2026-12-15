@@ -23,6 +23,8 @@ import app.morphe.patches.instagram.direct.seen.MARK_AS_UNREAD
 import app.morphe.patches.instagram.direct.seen.AccountIdBridge
 import app.morphe.patches.instagram.direct.seen.STORE_SEEN_MISSING
 import app.morphe.patches.instagram.direct.seen.THREAD_KEY
+import app.morphe.patches.instagram.direct.seen.chatMenuActionHandlers
+import app.morphe.patches.instagram.direct.seen.chatMenuControllerRegister
 import app.morphe.patches.instagram.direct.seen.findAccountId
 import app.morphe.patches.instagram.misc.extension.EXTENSION_PACKAGE
 import app.morphe.patches.instagram.misc.extension.classesLoadingString
@@ -39,6 +41,7 @@ import app.morphe.patches.instagram.misc.extension.uniqueMethod
 import app.morphe.patches.instagram.misc.settings.settingsPatch
 import app.morphe.patches.shared.compat.AppCompatibilities
 import app.morphe.util.addInstructionsAtControlFlowLabel
+import app.morphe.util.readOnly
 import com.android.tools.smali.dexlib2.AccessFlags
 import com.android.tools.smali.dexlib2.Opcode
 import com.android.tools.smali.dexlib2.iface.ClassDef
@@ -76,7 +79,7 @@ private fun refuse(why: String): Nothing = throw PatchException("$PREVIEW_CHATS_
 private fun <T> List<T>.one(what: String): T = singleOrNull() ?: refuse("expected one $what, found $size")
 private fun Method.parameters() = parameterTypes.map(Any::toString)
 private fun Method.static() = AccessFlags.STATIC.isSet(accessFlags)
-private fun Method.code() = implementation?.instructions?.toList() ?: emptyList()
+private fun Method.code() = readOnly().implementation?.instructions?.toList() ?: emptyList()
 private fun Instruction.call() = (this as? ReferenceInstruction)?.reference as? MethodReference
 private fun Instruction.field() = (this as? ReferenceInstruction)?.reference as? FieldReference
 private fun MethodReference.signature() = "$name(${parameterTypes.joinToString("")})$returnType"
@@ -126,7 +129,8 @@ internal class PreviewTargets(
 val previewChatsPatch = bytecodePatch(
     name = "Preview chats",
     description = "Long press a chat in your messages and tap Preview to read its newest messages without opening " +
-        "it, so nobody sees Seen. You can reply from there too. Starts off. Turn it on in HushGram settings > Messages.",
+        "it, so nobody sees Seen. You can reply from there too. Starts off. Turn it on in HushGram settings > Messages. " +
+        "Either way, a chat's menu opens above the chat when it wouldn't fit between the chat and the tab bar.",
 ) {
     category("Messages")
     dependsOn(settingsPatch, instagramExtensionPatch)
@@ -136,7 +140,9 @@ val previewChatsPatch = bytecodePatch(
         requireStatusMethod("previewChats")
         // Every finder refuses before any code changes.
         val found = findPreview()
+        val shows = findMenuShows()
         writePreview(found)
+        placeMenus(shows)
         enableStatus("previewChats")
     }
 }
@@ -146,7 +152,7 @@ internal fun BytecodePatchContext.findPreview(): PreviewTargets {
     val classes = mutableListOf<ClassDef>()
     classDefForEach { classes += it }
     val byType = classes.associateBy { it.type }
-    val methods = classes.asSequence().flatMap { it.methods.asSequence() }.filter { it.implementation != null }.toList()
+    val methods = classes.asSequence().flatMap { it.methods.asSequence().map(Method::readOnly) }.filter { it.implementation != null }.toList()
 
     val menuInit = uniqueMethod(PREVIEW_CHATS_PATCH, "chat menu action enum", ChatMenuActionsFingerprint)
     val menu = menuInit.definingClass
@@ -175,10 +181,8 @@ internal fun BytecodePatchContext.findPreview(): PreviewTargets {
         refuse("the chat menu label builder keeps its rows or labels past v15")
     }
 
-    // The tap handler: the one instance method handed one row of the menu enum.
-    val actionRef = methods.filter { method ->
-        !method.static() && method.name != "<init>" && method.returnType == "V" && method.parameters().count { it == menu } == 1
-    }.one("chat menu action handler")
+    // The tap handler: the one method handed one row of the menu enum, `this` or a parameter its controller.
+    val actionRef = chatMenuActionHandlers(methods, menu).one("chat menu action handler")
     val action = mutableMethod(actionRef)
     val parameters = action.parameters()
     if (parameters.count { it == THREAD_KEY } != 1) refuse("chat menu action handler doesn't take one chat key")
@@ -353,7 +357,7 @@ internal fun writePreview(found: PreviewTargets) {
     found.action.addInstructionsWithLabels(
         0,
         """
-            move-object/from16 v$answer, p0
+            move-object/from16 v$answer, ${found.action.chatMenuControllerRegister()}
             iget-object v$answer, v$answer, ${found.session}
             move-object/from16 v$chosen, ${found.action.parameterRegister(found.chosen)}
             move-object/from16 v$key, ${found.action.parameterRegister(found.key)}

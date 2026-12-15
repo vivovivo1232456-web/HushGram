@@ -14,6 +14,8 @@ import static app.hushgram.extension.instagram.settings.HushgramPreferenceFragme
 import static app.hushgram.extension.instagram.settings.HushgramPreferenceFragment.favoritesTabRow;
 import static app.hushgram.extension.instagram.settings.HushgramPreferenceFragment.feedAutoScrollTimeRow;
 import static app.hushgram.extension.instagram.settings.HushgramPreferenceFragment.feedSeekBarLookRow;
+import static app.hushgram.extension.instagram.settings.HushgramPreferenceFragment.captionLinesRow;
+import static app.hushgram.extension.instagram.settings.HushgramPreferenceFragment.feedSeekShapeRow;
 import static app.hushgram.extension.instagram.settings.HushgramPreferenceFragment.feedSkipLengthRow;
 import static app.hushgram.extension.instagram.settings.HushgramPreferenceFragment.homeSwipeRow;
 import static app.hushgram.extension.instagram.settings.HushgramPreferenceFragment.onFlip;
@@ -41,6 +43,12 @@ import app.hushgram.extension.shared.L10n;
 final class FeedCategory {
     private FeedCategory() { }
 
+    /** What Time in the top corner does, which its row shows again once Time under the tags button goes off (#788). */
+    static String timeTopSummary() {
+        return L10n.t("Puts the time in the top corner of the video instead of over the bar, just below anything "
+                + "Instagram shows there, like its countdown.");
+    }
+
     static void add(HushgramPreferenceFragment page, PreferenceScreen screen, Context context, Set<PatchFamily> build) {
         boolean suggestions = build.contains(PatchFamily.FEED_SUGGESTIONS);
         boolean following = build.contains(PatchFamily.FOLLOWING_FEED);
@@ -66,27 +74,38 @@ final class FeedCategory {
         boolean fullScreen = build.contains(PatchFamily.FULL_SCREEN_BARS);
         boolean feedFollow = build.contains(PatchFamily.FEED_FOLLOW);
         boolean editsLabel = build.contains(PatchFamily.EDITS_LABEL);
+        boolean headerLine = build.contains(PatchFamily.FEED_HEADER_LINE);
+        boolean homeReels = build.contains(PatchFamily.HOME_REELS_BELOW_NAME);
         boolean feedSave = build.contains(PatchFamily.FEED_SAVE);
+        boolean menuItems = build.contains(PatchFamily.MENU_ITEMS);
         boolean watchAgain = build.contains(PatchFamily.WATCH_AGAIN);
         boolean hideCaptions = build.contains(PatchFamily.HIDE_CAPTIONS);
+        boolean expandCaptions = build.contains(PatchFamily.EXPAND_CAPTIONS);
         boolean feedAudioIcon = build.contains(PatchFamily.FEED_AUDIO_ICON);
         boolean feedAutoScroll = build.contains(PatchFamily.FEED_AUTO_SCROLL);
+        boolean blockedPosts = build.contains(PatchFamily.BLOCKED_POSTS);
         boolean homeTopBar = build.contains(PatchFamily.HOME_TOP_BAR);
         boolean activityBubbles = build.contains(PatchFamily.ACTIVITY_BUBBLES);
-        PreferenceCategory feed = suggestions || following || swipe || fullResolution || homeFeed || tabSwipe
+        boolean feedViewHistory = build.contains(PatchFamily.FEED_VIEW_HISTORY);
+        boolean fastScroll = build.contains(PatchFamily.SAVED_ON_PROFILE);
+        PreferenceCategory feed = suggestions || following || swipe || fullResolution || homeFeed || feedViewHistory || tabSwipe
+                || fastScroll
                 || askLike || askRefresh || saveTray || postTime || hiddenLikes || backHome || homePlace || feedSound || feedTapPause || feedHoldFast || feedSeekBar || longPressZoom
                 || roundedCorners || carouselArrows || ambientLight
-                || fullScreen || feedFollow || editsLabel || feedSave || watchAgain || hideCaptions || feedAudioIcon || feedAutoScroll || homeTopBar
-                || activityBubbles
+                || fullScreen || feedFollow || editsLabel || headerLine || homeReels || feedSave || watchAgain || hideCaptions || expandCaptions || feedAudioIcon || feedAutoScroll || homeTopBar
+                || activityBubbles || menuItems || blockedPosts
                 ? category(screen, L10n.t("Feed"), SettingsIcons.FEED,
                         L10n.t("Choose what Home shows and how it behaves.")) : null;
         if (following) {
             feed.addPreference(toggle(context, Settings.START_ON_FOLLOWING, L10n.t("Start Home on Following"),
                     L10n.t("Opens Home on posts from accounts you follow instead of For you. Tap the top of Home to "
                             + "switch. Restart Instagram to see the change.")));
+            feed.addPreference(toggle(context, Settings.START_ON_FAVORITES, L10n.t("Start Home on Favorites"),
+                    L10n.t("Opens Home on your Favorites, with your stories row still at the top. It wins over Start "
+                            + "Home on Following. Restart Instagram to see the change.")));
             feed.addPreference(toggle(context, Settings.ONLY_FOLLOWING, L10n.t("Only accounts you follow"),
-                    L10n.t("Removes For you from the choices at the top of Home, so it stays on Following or "
-                            + "Favorites. Needs Start Home on Following. Restart Instagram to see the change.")));
+                    L10n.t("Keeps Home to accounts you follow. For you leaves the choices at the top of Home, and a "
+                            + "post from an account you don't follow is left out. Restart Instagram to see the change.")));
             feed.addPreference(toggle(context, Settings.LOGO_ON_FOLLOWING, L10n.t("Instagram logo on Home"),
                     L10n.t("Keeps Instagram's logo at the top of Home in place of the feed's name. Tap it to switch "
                             + "feeds. Restart Instagram to see the change.")));
@@ -157,6 +176,13 @@ final class FeedCategory {
                             L10n.t("Hide posts from business and creator accounts"), professional));
                 }
                 feed.addPreference(page.hiddenAccountsRow(context));
+                feed.addPreference(toggle(context, Settings.HIDDEN_KEEP_REELS, L10n.t("Keep hidden accounts' reels"),
+                        L10n.t("Reels and videos from your hidden accounts still show in Home, and their photos and "
+                                + "carousels stay hidden. Pull down on Home to refresh after changing it.")));
+                feed.addPreference(toggle(context, Settings.HIDDEN_KEEP_POSTS,
+                        L10n.t("Keep hidden accounts' photos and carousels"),
+                        L10n.t("Photos and carousels from your hidden accounts still show in Home, and their reels "
+                                + "and videos stay hidden. Pull down on Home to refresh after changing it.")));
                 if (PatchFamily.favoritesSourceInBuild()) {
                     feed.addPreference(toggle(context, Settings.HIDDEN_IN_FAVORITES,
                             L10n.t("Keep hidden accounts in Favorites"),
@@ -170,10 +196,17 @@ final class FeedCategory {
                     L10n.t("Empties Home on purpose, so you see the stories row and nothing under it. Profiles, "
                             + "Explore and Reels still show posts. Pull down on Home to refresh after changing it.")));
         }
+        if (feedViewHistory) {
+            feed.addPreference(toggle(context, Settings.DONT_SEND_FEED_VIEW_HISTORY, L10n.t("Don't send feed view history"),
+                    L10n.t("Stops telling Instagram which posts in Home you looked at and for how long. Instagram uses "
+                            + "that to pick what Home shows. Posts you've seen may come back.")));
+        }
         if (swipe) {
             feed.addPreference(toggle(context, Settings.STOP_SWIPE_TO_CREATE, L10n.t("Stop swipe to create"),
                     L10n.t("A sideways swipe on Home no longer opens the camera. The + button and every other way "
                             + "into the camera still work.")));
+            feed.addPreference(toggle(context, Settings.STOP_SWIPE_TO_MESSAGES, L10n.t("Stop swipe to Messages"),
+                    L10n.t("A swipe left on Home no longer opens Messages. The Messages button still does.")));
             feed.addPreference(homeSwipeRow(context));
             if (PatchFamily.homeLeftSwipeInBuild()) {
                 feed.addPreference(toggle(context, Settings.SWIPE_LEFT_MESSAGES, L10n.t("Swipe left for Messages"),
@@ -235,14 +268,30 @@ final class FeedCategory {
         }
         if (feedSound) {
             feed.addPreference(toggle(context, Settings.START_FEED_VIDEOS_WITH_SOUND, L10n.t("Start feed videos with sound"),
-                    L10n.t("Videos on Home play with their sound on, the same as tapping a video's speaker. Mute one and the "
-                            + "ones after it stay muted. Your phone's ringer and volume still count, so on silent or with "
-                            + "the volume down, they stay quiet.")));
+                    L10n.t("Videos on Home play with their sound on, the same as tapping a video's speaker, and so do songs on "
+                            + "photo posts. Mute one and the ones after it stay muted. Your phone's ringer and volume still count, "
+                            + "so on silent or with the volume down, they stay quiet.")));
+            feed.addPreference(toggle(context, Settings.START_FEED_VIDEOS_ON_SILENT, L10n.t("Even on silent"),
+                    L10n.t("Feed videos start with sound with the phone on silent or vibrate too. Only the media "
+                            + "volume counts.")));
+            feed.addPreference(toggle(context, Settings.START_FEED_VIDEOS_MUTED, L10n.t("Start feed videos muted"),
+                    L10n.t("Videos on Home start silent, even after you turn the sound on in Reels, so reels keep their "
+                            + "sound. Tap a video's speaker to hear that one. Wins over Start feed videos with sound.")));
         }
         if (feedTapPause) {
             feed.addPreference(toggle(context, Settings.TAP_FEED_VIDEO_TO_PAUSE, L10n.t("Tap a feed video to pause it"),
                     L10n.t("Tap the video playing in a feed to pause it in place instead of opening it in Reels, and tap it "
                             + "again to play it. Ads keep Instagram's own tap.")));
+            feed.addPreference(toggle(context, Settings.FEED_TAPS_STAY_IN_FEED, L10n.t("Taps on feed videos stay in the feed"),
+                    L10n.t("A tap on a feed video, or on the screen it shows when it ends, no longer opens it full screen "
+                            + "in Reels. Tap a feed video to pause it still pauses it, and the buttons on that screen still work.")));
+            feed.addPreference(toggle(context, Settings.FEED_TAP_MIDDLE_ONLY, L10n.t("Only the middle pauses it"),
+                    L10n.t("Only a tap in the middle of the video, where Instagram puts its play button, pauses or plays "
+                            + "it. A tap anywhere else opens it in Reels, unless Taps on feed videos stay in the feed is on.")));
+            feed.addPreference(toggle(context, Settings.FEED_TAP_BUTTON_FIRST, L10n.t("Show the pause button first"),
+                    L10n.t("A tap on the playing video shows a pause button and the video keeps playing. Tap the button "
+                            + "to pause it. A tap anywhere else while it shows opens the video in Reels, even with Taps on "
+                            + "feed videos stay in the feed on.")));
         }
         if (watchAgain) {
             feed.addPreference(toggle(context, Settings.WATCH_AGAIN_IN_FEED, L10n.t("Watch again in the feed"),
@@ -254,6 +303,23 @@ final class FeedCategory {
         if (feedHoldFast) {
             feed.addPreference(toggle(context, Settings.HOLD_FEED_VIDEO_FAST, L10n.t("Hold for 2x on feed videos"),
                     L10n.t("Press and hold a video in a feed to play it at 2x, and let go to go back to normal speed.")));
+            feed.addPreference(toggle(context, Settings.HOLD_FEED_VIDEO_KEEP, L10n.t("Keep 2x after you let go"),
+                    L10n.t("A feed video you hold for 2x keeps playing at 2x after you let go. Hold it again to go back "
+                            + "to normal speed.")));
+            feed.addPreference(toggle(context, Settings.HOLD_FEED_VIDEO_KEEP_LONG, L10n.t("Only after a long hold"),
+                    L10n.t("Keeps 2x only when you hold the video for about 3 seconds. Let go sooner and it goes back "
+                            + "to normal speed.")));
+            feed.addPreference(toggle(context, Settings.HOLD_FEED_VIDEO_KEEP_BADGE, L10n.t("Show 2x after you let go"),
+                    L10n.t("A feed video that keeps playing at 2x shows a 2x label at the top until it goes back to "
+                            + "normal speed.")));
+            feed.addPreference(toggle(context, Settings.HOLD_FEED_VIDEO_KEEP_NAME, L10n.t("Keep the name while you hold"),
+                    L10n.t("The name over a feed video stays while you hold it for 2x. Instagram's 2x and time labels "
+                            + "don't show then.")));
+            if (feedTapPause) {
+                feed.addPreference(toggle(context, Settings.HOLD_FEED_VIDEO_MIDDLE_PAUSES, L10n.t("Hold the middle to pause it"),
+                        L10n.t("Holding the middle of a feed video pauses it until you let go. Hold its left or right "
+                                + "side for 2x.")));
+            }
         }
         if (feedSeekBar) {
             feed.addPreference(toggle(context, Settings.FEED_SEEK_BAR, L10n.t("Seek bar on feed videos"),
@@ -264,16 +330,33 @@ final class FeedCategory {
                             + "It works with Seek bar on feed videos on or off.")));
             feed.addPreference(feedSeekBarLookRow(context));
             feed.addPreference(seekShapeRow(context));
+            feed.addPreference(feedSeekShapeRow(context));
+            feed.addPreference(toggle(context, Settings.FEED_SEEK_SKIP_MUSIC_PHOTOS, L10n.t("No seek bar on photos with music"),
+                    L10n.t("Photo posts that play a song don't get the seek bar, its button or the time. Videos keep theirs.")));
             feed.addPreference(toggle(context, Settings.SEEK_PREVIEW, L10n.t("Preview while you drag a seek bar"),
                     L10n.t("Shows the time above your finger while you drag a seek bar on a feed video, story or reel, "
                             + "and a small picture of that moment when Instagram has one for the video.")));
             feed.addPreference(toggle(context, Settings.FEED_SEEK_BAR_ON_EDGE, L10n.t("Seek bar on the bottom edge"),
                     L10n.t("Puts the seek bar right on the bottom edge of the video, so it's harder to touch by "
                             + "accident while you scroll.")));
+            feed.addPreference(toggle(context, Settings.FEED_SEEK_TIME, L10n.t("Time on the seek bar"),
+                    L10n.t("Shows the time played and the video's length over the seek bar on feed videos, like "
+                            + "0:12 / 0:45. Tap the time to see the time left instead.")));
+            feed.addPreference(toggle(context, Settings.FEED_SEEK_TIME_LEFT, L10n.t("Show the time left"),
+                    L10n.t("The time on the seek bar counts down what's left of the video, like -0:33 / 0:45. "
+                            + "A tap on the time switches back.")));
+            feed.addPreference(toggle(context, Settings.FEED_SEEK_TIME_UNDER_TAGS, L10n.t("Time under the tags button"),
+                    L10n.t("Puts the time in the corner under the tags button instead of the middle of the bar.")));
+            feed.addPreference(toggle(context, Settings.FEED_SEEK_TIME_TOP, L10n.t("Time in the top corner"), timeTopSummary()));
+            feed.addPreference(toggle(context, Settings.FEED_HIDE_COUNTDOWN, L10n.t("Hide Instagram's countdown"),
+                    L10n.t("Hides the time left Instagram counts down in the top corner of feed videos, so a video "
+                            + "with the time on its seek bar doesn't show it twice.")));
             feed.addPreference(toggle(context, Settings.FEED_DOUBLE_TAP_SKIP, L10n.t("Double tap to skip on feed videos"),
                     L10n.t("Double tap the left side of the video playing in a feed to go back, or the right side to go "
                             + "ahead, as far as Skip length says. A double tap in the middle works as before.")));
             feed.addPreference(feedSkipLengthRow(context));
+            feed.addPreference(toggle(context, Settings.FEED_SKIP_ARROWS, L10n.t("Show the skip arrows"),
+                    L10n.t("Two arrows flash on the side you double tapped, with the seconds skipped under them.")));
         }
         if (longPressZoom) {
             feed.addPreference(toggle(context, Settings.LONG_PRESS_TO_ZOOM, L10n.t("Long press a photo to zoom"),
@@ -286,7 +369,8 @@ final class FeedCategory {
             feed.addPreference(toggle(context, Settings.LONG_PRESS_FULL_SCREEN, L10n.t("Long press a post for full screen"),
                     L10n.t("Press and hold a post in a feed to open it full screen. Pinch a photo to zoom and tap it "
                             + "to close. A video plays with a slider and a Close button. While this is on, it goes "
-                            + "before the zoom and Instagram's own long press.")));
+                            + "before the zoom and Instagram's own long press. With Hold for 2x on feed videos on, "
+                            + "holding a video's left or right third plays it at 2x.")));
         }
         if (roundedCorners) {
             feed.addPreference(toggle(context, Settings.ROUNDED_POST_CORNERS, L10n.t("Rounded corners on posts"),
@@ -308,14 +392,20 @@ final class FeedCategory {
             feed.addPreference(onFlip(toggle(context, Settings.CAROUSEL_ARROWS, L10n.t("Carousel arrows"),
                     L10n.t("Puts a back and a next arrow on a carousel post's photos and videos. Tap one to move a "
                             + "page without swiping.")), CarouselArrows::switchChanged));
+            feed.addPreference(onFlip(toggle(context, Settings.CAROUSEL_ARROWS_SWAPPED, L10n.t("Next arrow on the left"),
+                    L10n.t("Swaps the two arrows, so next sits on a carousel's left edge and back on its right. "
+                            + "Handy when your left thumb does the tapping.")), CarouselArrows::switchChanged));
             feed.addPreference(onFlip(toggle(context, Settings.CAROUSEL_DOTS_PILL, L10n.t("Page dots on a pill"),
                     L10n.t("Moves a carousel post's page dots onto a round pill at the bottom of its photo or video, "
-                            + "with the page you're on in blue. Hold the pill and slide left or right to move through the pages.")),
+                            + "with the page you're on in blue, or your accent color when Accent color is on. Hold the pill "
+                            + "and slide left or right to move through the pages.")),
                     CarouselArrows::switchChanged));
             feed.addPreference(carouselPillLookRow(context));
             feed.addPreference(onFlip(toggle(context, Settings.CAROUSEL_HIDE_NUMBER, L10n.t("Hide page number"),
                     L10n.t("Takes the number like 3/5 off the corner of a carousel post's photo or video.")),
                     CarouselArrows::switchChanged));
+            feed.addPreference(toggle(context, Settings.CAROUSEL_ENDLESS, L10n.t("Endless carousel"),
+                    L10n.t("Swipe past a carousel post's last page to go back to its first, or back from the first to reach the last.")));
         }
         if (ambientLight) {
             feed.addPreference(onFlip(toggle(context, Settings.AMBIENT_LIGHT, L10n.t("Ambient light"),
@@ -346,6 +436,18 @@ final class FeedCategory {
                     L10n.t("Takes the \"Made with Edits\" label out of the line under a post's author. The song, the "
                             + "place and the other labels keep taking turns there.")));
         }
+        if (headerLine) {
+            feed.addPreference(toggle(context, Settings.HIDE_FEED_HEADER_LINE, L10n.t("Hide the line under names"),
+                    L10n.t("Takes the song, the place and the other labels off the line under the "
+                            + "name on posts in your feed. Sponsored and Paid partnership stay. Posts already on screen "
+                            + "change when they load again.")));
+            feed.addPreference(page.headerLineRow(context, false));
+        }
+        if (homeReels) {
+            feed.addPreference(toggle(context, Settings.HOME_REELS_BELOW_NAME, L10n.t("Reels on Home below the name"),
+                    L10n.t("Shows reels on Home like other posts, with the name and the three-dot menu above the video "
+                            + "instead of on top of it. Posts already on screen change when they load again.")));
+        }
         if (feedSave) {
             feed.addPreference(toggle(context, Settings.SAVE_IN_POST_MENU, L10n.t("Save in the post menu"),
                     L10n.t("Adds Save to the menu behind a post's three dots, or Remove from saved when you saved it already.")));
@@ -355,6 +457,19 @@ final class FeedCategory {
             feed.addPreference(onFlip(toggle(context, Settings.HIDE_FEED_LIKE_BUTTON, L10n.t("Hide the Like button"),
                     L10n.t("Takes the heart and the like count off the bottom of posts in your feed. Double tap still likes a post.")),
                     FeedSaveRow::switchChanged));
+            feed.addPreference(toggle(context, Settings.HIDE_FEED_COUNTS, L10n.t("Hide counts on posts"),
+                    L10n.t("Takes the like, comment, share and repost numbers off posts in your feed. The buttons stay. "
+                            + "Posts already on screen change when they load again.")));
+            feed.addPreference(toggle(context, Settings.HIDE_LIKED_BY, L10n.t("Hide Liked by"),
+                    L10n.t("Takes the \"Liked by\" line off posts in your feed.")));
+        }
+        if (menuItems) {
+            feed.addPreference(page.menuItemsRow(context));
+            feed.addPreference(page.menuOrderRow(context));
+        }
+        if (menuItems && PatchFamily.interestedEverywhereInBuild()) {
+            feed.addPreference(toggle(context, Settings.INTERESTED_EVERYWHERE, L10n.t("Interested on every post and reel"),
+                    L10n.t("Adds Interested to the three-dot menu of posts and reels that leave it out, like reels from accounts you follow.")));
         }
         if (activityBubbles) {
             feed.addPreference(toggle(context, Settings.HIDE_ACTIVITY_BUBBLES, L10n.t("Hide activity bubbles"),
@@ -367,23 +482,46 @@ final class FeedCategory {
                             + "still shows it.")),
                     HideCaptions::switchChanged));
         }
+        if (expandCaptions) {
+            feed.addPreference(toggle(context, Settings.EXPAND_CAPTIONS, L10n.t("Expand captions"),
+                    L10n.t("Shows more of a post's caption in your feed before \"more\", the whole caption to start. "
+                            + "Reels and stories stay as they are.")));
+            feed.addPreference(captionLinesRow(context));
+            feed.addPreference(toggle(context, Settings.HIDE_FEED_HASHTAGS, L10n.t("Hide hashtags in captions"),
+                    L10n.t("Takes the #tags out of captions on posts in your feed. Mentions and links stay, and copying "
+                            + "or sharing a post gives its whole caption.")));
+        }
         if (homeTopBar) {
             feed.addPreference(toggle(context, Settings.KEEP_HOME_TOP_BAR, L10n.t("Keep Home's top bar"),
                     L10n.t("Keeps the Instagram logo and the buttons beside it at the top of Home while you scroll, "
                             + "instead of sliding them away.")));
-            feed.addPreference(toggle(context, Settings.SEE_THROUGH_HOME_TOP_BAR, L10n.t("See-through top bar"),
-                    L10n.t("Shows your feed blurred under Home's top bar, like frosted glass.")));
         }
         if (feedAudioIcon) {
             feed.addPreference(toggle(context, Settings.HIDE_FEED_AUDIO_ICON, L10n.t("Hide the audio icon on posts"),
                     L10n.t("Takes the speaker icon off videos in your feed. Tapping the video still turns the sound on "
                             + "or off. Posts already on screen change when they load again.")));
+            feed.addPreference(toggle(context, Settings.HIDE_FEED_TAG_ICON, L10n.t("Hide the tag icon on posts"),
+                    L10n.t("Takes the little person icon off posts with people tagged in them. Tapping the photo "
+                            + "still shows who's tagged.")));
         }
         if (feedAutoScroll) {
             feed.addPreference(toggle(context, Settings.FEED_AUTO_SCROLL, L10n.t("Auto scroll in Home"),
                     L10n.t("Moves Home on to the next post by itself. A video moves on when it ends, a photo or "
                             + "carousel after Time on each post. Touch the screen to hold it.")));
             feed.addPreference(feedAutoScrollTimeRow(context));
+        }
+        if (fastScroll) {
+            feed.addPreference(toggle(context, Settings.FAST_SCROLL_HOME, L10n.t("Fast scroll on Home"),
+                    L10n.t("Shows a handle at the right edge of Home while it scrolls. Drag it to jump down your "
+                            + "feed and back to the top.")));
+        }
+        if (blockedPosts) {
+            feed.addPreference(toggle(context, Settings.HIDE_BLOCKED_POSTS, L10n.t("Hide posts when you block someone"),
+                    L10n.t("When you block someone, their posts in Home go away right away instead of after you "
+                            + "refresh it.")));
+            feed.addPreference(toggle(context, Settings.SKIP_BLOCK_MESSAGE, L10n.t("Skip the message after you block someone"),
+                    L10n.t("The message Instagram shows at the bottom of the screen once you block someone doesn't "
+                            + "show. The block goes through as always.")));
         }
     }
 }

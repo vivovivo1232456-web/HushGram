@@ -41,7 +41,7 @@ public class HomeTopBarSettingsTest {
         BaseSettings.PAUSED.save(false);
         PauseForTests.resume();
         BaseSettings.SAFE_MODE.save(false);
-        Settings.SIGN_IN_NOTICE_HIDDEN.save(true);
+        HushgramPreferenceFragment.riskNoticeOffForTests = true;
     }
     @After public void close() throws Exception {
         if (controller != null) controller.close();
@@ -51,7 +51,7 @@ public class HomeTopBarSettingsTest {
         Settings.SEE_THROUGH_HOME_TOP_BAR.resetToDefault();
         BaseSettings.PAUSED.save(false);
         PauseForTests.resume();
-        Settings.SIGN_IN_NOTICE_HIDDEN.resetToDefault();
+        HushgramPreferenceFragment.riskNoticeOffForTests = false;
     }
     private void open(EnumSet<PatchFamily> build) throws Exception {
         PatchFamily.inBuildForTests = build;
@@ -86,26 +86,41 @@ public class HomeTopBarSettingsTest {
         assertFalse(row.isChecked());
         assertFalse(Settings.KEEP_HOME_TOP_BAR.get());
         assertTrue("Home hands its header over as it opens, so a flip needs a restart", Settings.KEEP_HOME_TOP_BAR.rebootApp);
-        assertEquals(Arrays.asList(Settings.KEEP_HOME_TOP_BAR, Settings.SEE_THROUGH_HOME_TOP_BAR),
+        assertEquals(Arrays.asList(Settings.KEEP_HOME_TOP_BAR, Settings.SEE_THROUGH_HOME_TOP_BAR, Settings.GLASS_SOFT_FADE),
                 PatchFamily.HOME_TOP_BAR.switches);
         assertEquals("Keep Home's top bar", PatchFamily.HOME_TOP_BAR.patchName);
         assertTrue(ConfigurationBackup.eligible().containsKey(Settings.KEEP_HOME_TOP_BAR.key));
     }
-    /** See-through top bar (#418): right under Keep Home's top bar, off to start, asks for a restart. */
-    @Test public void seeThroughStartsOffRightUnderKeep() throws Exception {
+    /**
+     * See-through top bar (#418): under Liquid glass with the other glass rows (#912), Soft fade right after it, off to
+     * start, asks for a restart.
+     */
+    @Test public void seeThroughStartsOffUnderLiquidGlass() throws Exception {
         open(EnumSet.of(PatchFamily.FEED_FOLLOW, PatchFamily.HIDE_CAPTIONS, PatchFamily.HOME_TOP_BAR));
-        SwitchPreference keep = (SwitchPreference) page.getPreferenceScreen().findPreference(Settings.KEEP_HOME_TOP_BAR.key);
+        SwitchPreference soft = (SwitchPreference) page.getPreferenceScreen().findPreference(Settings.GLASS_SOFT_FADE.key);
         SwitchPreference row = (SwitchPreference) page.getPreferenceScreen().findPreference(Settings.SEE_THROUGH_HOME_TOP_BAR.key);
         assertNotNull(row);
         assertEquals("See-through top bar", row.getTitle().toString());
         assertEquals("Shows your feed blurred under Home's top bar, like frosted glass.", row.getSummary().toString());
-        PreferenceGroup feed = row.getParent();
-        assertEquals("Feed", feed.getTitle().toString());
-        assertEquals("right after Keep Home's top bar", indexOf(feed, keep) + 1, indexOf(feed, row));
+        PreferenceGroup glass = row.getParent();
+        assertEquals("Liquid glass", glass.getTitle().toString());
+        assertNotNull(soft);
+        assertEquals("Soft fade under glass top bars", soft.getTitle().toString());
+        assertEquals("Soft fade right after it", indexOf(glass, row) + 1, indexOf(glass, soft));
+        assertFalse(soft.isChecked());
+        assertTrue(ConfigurationBackup.eligible().containsKey(Settings.GLASS_SOFT_FADE.key));
         assertFalse(row.isChecked());
         assertFalse(Settings.SEE_THROUGH_HOME_TOP_BAR.get());
         assertTrue("the glass goes on as Home hands its header over", Settings.SEE_THROUGH_HOME_TOP_BAR.rebootApp);
         assertTrue(ConfigurationBackup.eligible().containsKey(Settings.SEE_THROUGH_HOME_TOP_BAR.key));
+    }
+    /** #1070: with the glass tab bar's patch in too, the row says the Messages, Explore and profile top bars frost as well. */
+    @Test public void seeThroughNamesTheOtherTopBarsWithTheGlassTabBarsPatch() throws Exception {
+        open(EnumSet.of(PatchFamily.HOME_TOP_BAR, PatchFamily.GLASS_TAB_BAR));
+        SwitchPreference row = (SwitchPreference) page.getPreferenceScreen().findPreference(Settings.SEE_THROUGH_HOME_TOP_BAR.key);
+        assertNotNull(row);
+        assertEquals("Shows your feed blurred under Home's top bar, like frosted glass. Messages, Explore and profiles "
+                + "blur softly just under their top bars too.", row.getSummary().toString());
     }
     @Test public void missingPatchHasNoSeeThroughSwitch() throws Exception {
         open(EnumSet.of(PatchFamily.HIDE_CAPTIONS));

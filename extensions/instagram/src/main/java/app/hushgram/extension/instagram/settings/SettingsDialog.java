@@ -13,8 +13,14 @@ import android.app.Fragment;
 import android.app.FragmentManager;
 import android.graphics.Color;
 import android.graphics.Typeface;
+import android.media.AudioAttributes;
+import android.media.AudioFocusRequest;
+import android.media.AudioManager;
 import android.os.Build;
 import android.os.Bundle;
+import android.os.Handler;
+import android.os.Looper;
+import android.os.SystemClock;
 import android.text.TextUtils;
 import android.util.TypedValue;
 import android.view.Gravity;
@@ -33,6 +39,8 @@ import android.widget.ScrollView;
 import android.widget.TextView;
 
 import app.hushgram.extension.instagram.direct.MessagesLock;
+import app.hushgram.extension.instagram.explore.SearchMapButton;
+import app.hushgram.extension.instagram.media.SettingsPause;
 import app.hushgram.extension.instagram.misc.Fonts;
 import app.hushgram.extension.shared.L10n;
 import app.hushgram.extension.shared.Logger;
@@ -51,6 +59,11 @@ public final class SettingsDialog extends DialogFragment {
     static final int CONTAINER_ID = 0x48474301;
     /** The bar under the page that restarts Instagram while a change waits on it. */
     static final int RESTART_ID = 0x48474302;
+    /** The bar under the page with Undo, after Reset to defaults (#970), and its Undo. */
+    static final int UNDO_ID = 0x48474303;
+    static final int UNDO_ACTION_ID = 0x48474304;
+    /** How long Undo stays when a screen reader asks for no more time than usual. */
+    static final int UNDO_SHOWN_MS = 8000;
     private static final String PAGE_FAILED = "hushgram.page_failed";
     /** The argument naming the inline section to expand after Restart now. */
     static final String START_PAGE = "hushgram_start_page";
@@ -61,6 +74,12 @@ public final class SettingsDialog extends DialogFragment {
     private Button retry;
     private TextView heading;
     private TextView restart;
+    private LinearLayout undoBar;
+    private final Handler undoTimer = new Handler(Looper.getMainLooper());
+    private final Runnable undoExpires = this::hideUndo;
+    private ImageButton backArrow;
+    /** Whether this screen counts as up for the settings' own colours. */
+    private boolean countedOpen;
     /** The lock's checks on this dialog's window while it's started. */
     private Window lockWindow;
     private ViewTreeObserver.OnPreDrawListener lockDraw;
@@ -68,6 +87,14 @@ public final class SettingsDialog extends DialogFragment {
     /** The picked font's check on this dialog's window while it's started. */
     private Window fontWindow;
     private FontDraw fontDraw;
+    /** The audio focus this screen holds while it's started, so the feed behind it goes quiet. */
+    private AudioManager quietAudio;
+    private AudioFocusRequest quietFocus;
+    private long quietSince;
+    private int quietRetakes;
+    static final long QUIET_RETAKE_WINDOW_MS = 6000;
+    static final long QUIET_RETAKE_DELAY_MS = 300;
+    static final int QUIET_RETAKES = 2;
 
     /**
      * The screen, expanding the section whose row has the key [page]. Null or a key no row
@@ -92,6 +119,10 @@ public final class SettingsDialog extends DialogFragment {
 
     @Override
     public void onCreate(Bundle savedInstanceState) {
+        // Before anything is built: Light settings page keeps to this screen (#762), and
+        // Instagram settings page takes the screen's dark or light (#797).
+        ScreenColors.followNight(getActivity());
+        countOpen(true);
         failed = savedInstanceState != null && savedInstanceState.getBoolean(PAGE_FAILED);
         try {
             super.onCreate(savedInstanceState);
@@ -102,7 +133,13 @@ public final class SettingsDialog extends DialogFragment {
             failed = true;
             Logger.printException(() -> "Could not restore the preference list", failure);
         }
-        setStyle(STYLE_NO_TITLE, android.R.style.Theme_Material_NoActionBar);
+        setStyle(STYLE_NO_TITLE, ScreenColors.current().theme());
+    }
+
+    @Override
+    public void onDestroy() {
+        countOpen(false);
+        super.onDestroy();
     }
 
     @Override
@@ -119,7 +156,9 @@ public final class SettingsDialog extends DialogFragment {
         };
         Window window = dialog.getWindow();
         if (window != null) {
-            window.setBackgroundDrawable(new android.graphics.drawable.ColorDrawable(ScreenColors.current().background));
+            ScreenColors palette = ScreenColors.current();
+            window.setBackgroundDrawable(new android.graphics.drawable.ColorDrawable(palette.background));
+            // The bar icons wait for onStart: the window has no decor view yet.
             window.setLayout(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT);
             // With three-button navigation Android lays a grey scrim under the buttons; the
             // screen is black edge to edge, so the scrim only shows as a grey band. Android 9 has
@@ -140,7 +179,7 @@ public final class SettingsDialog extends DialogFragment {
             closing = true;
             return new FrameLayout(getContext());
         }
-        ScreenColors palette = ScreenColors.DEFAULT;
+        ScreenColors palette = ScreenColors.current();
         LinearLayout root = new LinearLayout(getContext()) {
             /**
              * Focus that arrives from nowhere (the first key press, a field giving its focus up) goes
@@ -155,6 +194,8 @@ public final class SettingsDialog extends DialogFragment {
         };
         root.setOrientation(LinearLayout.VERTICAL);
         root.setBackgroundColor(palette.background);
+        // The picked Settings language's way, so English on an Arabic phone reads left to right (#947).
+        root.setLayoutDirection(rightToLeft() ? View.LAYOUT_DIRECTION_RTL : View.LAYOUT_DIRECTION_LTR);
 
         LinearLayout bar = new LinearLayout(getContext());
         bar.setOrientation(LinearLayout.HORIZONTAL);
@@ -163,14 +204,9 @@ public final class SettingsDialog extends DialogFragment {
         bar.setPaddingRelative(dp(4), dp(4), dp(18), dp(4));
 
         ImageButton back = new ImageButton(getContext());
-        android.graphics.drawable.Drawable arrow = SettingsIcons.icon(getContext(), SettingsIcons.BACK, palette.title);
-        arrow.setBounds(0, 0, dp(24), dp(24));
-        arrow.setLayoutDirection(rightToLeft() ? View.LAYOUT_DIRECTION_RTL : View.LAYOUT_DIRECTION_LTR);
-        back.setImageDrawable(arrow);
+        backArrow = back;
         back.setPadding(dp(12), dp(12), dp(12), dp(12));
-        back.setBackground(new android.graphics.drawable.RippleDrawable(
-                android.content.res.ColorStateList.valueOf(ScreenColors.half(palette.heading)), null,
-                new android.graphics.drawable.ColorDrawable(Color.WHITE)));
+        paintBack(back, palette);
         back.setMinimumWidth(dp(48));
         back.setMinimumHeight(dp(48));
         back.setContentDescription(L10n.t(getContext(), "Back"));
@@ -191,7 +227,8 @@ public final class SettingsDialog extends DialogFragment {
 
         TextView title = new TextView(getContext());
         heading = title;
-        title.setText("HushGram");
+        // HushGram, or the name typed for the page's header (#872).
+        title.setText(SettingsHeader.name());
         ShimmerTitle.wear(title);
         title.setTypeface(Typeface.create("sans-serif", Typeface.BOLD));
         title.setTextSize(TypedValue.COMPLEX_UNIT_SP, 22);
@@ -205,7 +242,8 @@ public final class SettingsDialog extends DialogFragment {
         FrameLayout container = new FrameLayout(getContext());
         container.setId(CONTAINER_ID);
         root.addView(container, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
-        root.addView(restartBar(palette), restartBarSpace());
+        root.addView(undoBar(palette), restartBarSpace());
+        root.addView(restartBar(), restartBarSpace());
 
         keepOffTheBars(root);
         // A newly opened screen must not steal focus and raise the keyboard.
@@ -240,27 +278,21 @@ public final class SettingsDialog extends DialogFragment {
      * row under the finger (S25, 2026-10-13). Down here it's in view on every page, and the page
      * only gets shorter from the bottom.
      */
-    private TextView restartBar(ScreenColors palette) {
+    private TextView restartBar() {
         TextView bar = new TextView(getContext());
         restart = bar;
         bar.setId(RESTART_ID);
-        bar.setText(L10n.t(getContext(), "Some changes apply when Instagram restarts. Tap to restart it now."));
-        bar.setTextColor(palette.title);
+        bar.setText(L10n.t(getContext(), "Tap to apply changes"));
         bar.setTextSize(TypedValue.COMPLEX_UNIT_SP, 15);
-        bar.setGravity(Gravity.CENTER_VERTICAL);
+        bar.setTypeface(Typeface.create("sans-serif", Typeface.BOLD));
+        // In the middle of the bar (Matt, 2026-12-03). The text centres between the glyph's tile and
+        // the chevron, so both ends keep the same padding and paintRestart gives the chevron the
+        // tile's width: the gap on each side matches and the middle of the text is the bar's.
+        bar.setGravity(Gravity.CENTER);
         bar.setMinHeight(dp(56));
-        bar.setPaddingRelative(dp(16), dp(12), dp(20), dp(12));
-        // A restart arrow and the heading blue's edge mark it as something to tap, not a notice.
-        android.graphics.drawable.Drawable arrow = SettingsIcons.icon(getContext(), SettingsIcons.TOOLS, palette.heading);
-        arrow.setBounds(0, 0, dp(24), dp(24));
-        bar.setCompoundDrawablesRelative(arrow, null, null, null);
+        bar.setPaddingRelative(dp(16), dp(12), dp(16), dp(12));
         bar.setCompoundDrawablePadding(dp(14));
-        android.graphics.drawable.GradientDrawable surface = new android.graphics.drawable.GradientDrawable();
-        surface.setColor(palette.card);
-        surface.setCornerRadius(dp(12));
-        surface.setStroke(dp(1), palette.heading);
-        bar.setBackground(new android.graphics.drawable.RippleDrawable(
-                android.content.res.ColorStateList.valueOf(ScreenColors.half(palette.heading)), surface, surface));
+        paintRestart(bar);
         bar.setFocusable(true);
         bar.setClickable(true);
         bar.setAccessibilityDelegate(new View.AccessibilityDelegate() {
@@ -276,6 +308,169 @@ public final class SettingsDialog extends DialogFragment {
         });
         bar.setVisibility(View.GONE);
         return bar;
+    }
+
+    /** The Back arrow in [palette]'s title colour, mirrored in a right-to-left language. */
+    private void paintBack(ImageButton back, ScreenColors palette) {
+        android.graphics.drawable.Drawable arrow = SettingsIcons.icon(getContext(), SettingsIcons.BACK, palette.title);
+        arrow.setBounds(0, 0, dp(24), dp(24));
+        arrow.setLayoutDirection(rightToLeft() ? View.LAYOUT_DIRECTION_RTL : View.LAYOUT_DIRECTION_LTR);
+        back.setImageDrawable(arrow);
+        back.setBackground(new android.graphics.drawable.RippleDrawable(
+                android.content.res.ColorStateList.valueOf(ScreenColors.half(palette.heading)), null,
+                new android.graphics.drawable.ColorDrawable(Color.WHITE)));
+    }
+
+    /** Restart now's green (Material green 800): white text on it stays above 4.5:1. */
+    static final int RESTART_GREEN = 0xFF2E7D32;
+    /** The see-through white the glyph's tile and the press ripple use on that green. */
+    static final int RESTART_TINT = 0x40FFFFFF;
+
+    /**
+     * Restart now's colours: a solid green button in every look, with white bold text, the restart
+     * glyph on a lighter tile and a white chevron, so a change that waits on a restart stands out
+     * from the rows above it (#970 had it as a row-coloured card; Matt, 2026-12-03, asked for it
+     * green and more obviously important). The page's look no longer changes it.
+     */
+    private void paintRestart(TextView bar) {
+        bar.setTextColor(Color.WHITE);
+        android.graphics.drawable.Drawable glyph = SettingsIcons.icon(getContext(), SettingsIcons.TOOLS, Color.WHITE);
+        int inset = dp(CategoryTiles.GLYPH_INSET_DP);
+        android.graphics.drawable.LayerDrawable tile = new android.graphics.drawable.LayerDrawable(new android.graphics.drawable.Drawable[]{
+                CategoryTiles.tile(getContext(), RESTART_TINT),
+                new android.graphics.drawable.InsetDrawable(glyph, inset)});
+        tile.setBounds(0, 0, dp(CategoryTiles.TILE_DP), dp(CategoryTiles.TILE_DP));
+        ScreenColors.Chevron chevron = new ScreenColors.Chevron(Color.WHITE, dp(2), 0);
+        // As wide as the tile, so the centred text sits in the middle of the bar. The chevron draws
+        // in the middle of its bounds, the same distance from its edge as the tile's middle.
+        chevron.setBounds(0, 0, dp(CategoryTiles.TILE_DP), dp(24));
+        bar.setCompoundDrawablesRelative(tile, null, chevron, null);
+        android.graphics.drawable.GradientDrawable surface = new android.graphics.drawable.GradientDrawable();
+        surface.setColor(RESTART_GREEN);
+        surface.setCornerRadius(dp(ScreenColors.CARD_RADIUS_DP));
+        bar.setBackground(new android.graphics.drawable.RippleDrawable(
+                android.content.res.ColorStateList.valueOf(RESTART_TINT), surface, surface));
+        bar.setElevation(dp(6));
+    }
+
+    /**
+     * Undo after Reset to defaults (#970), under the page like Restart now, so the rows stay where
+     * they are when it comes and goes. It goes by itself after a while, longer when the phone's
+     * accessibility settings ask for more time to act.
+     */
+    private LinearLayout undoBar(ScreenColors palette) {
+        LinearLayout bar = new LinearLayout(getContext());
+        undoBar = bar;
+        bar.setId(UNDO_ID);
+        bar.setOrientation(LinearLayout.HORIZONTAL);
+        bar.setGravity(Gravity.CENTER_VERTICAL);
+        bar.setPaddingRelative(dp(16), dp(4), dp(4), dp(4));
+        bar.setMinimumHeight(dp(56));
+        TextView message = new TextView(getContext());
+        message.setTextSize(TypedValue.COMPLEX_UNIT_SP, 15);
+        message.setTextAlignment(View.TEXT_ALIGNMENT_VIEW_START);
+        // Said when it comes in, as a snackbar is.
+        message.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
+        bar.addView(message, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1));
+        TextView undo = new TextView(getContext());
+        undo.setId(UNDO_ACTION_ID);
+        undo.setText(L10n.t(getContext(), "Undo"));
+        undo.setTextSize(TypedValue.COMPLEX_UNIT_SP, 15);
+        undo.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
+        undo.setGravity(Gravity.CENTER);
+        undo.setMinWidth(dp(64));
+        undo.setMinimumWidth(dp(64));
+        undo.setMinHeight(dp(48));
+        undo.setMinimumHeight(dp(48));
+        undo.setPaddingRelative(dp(16), 0, dp(16), 0);
+        undo.setFocusable(true);
+        undo.setClickable(true);
+        undo.setAccessibilityDelegate(new View.AccessibilityDelegate() {
+            @Override
+            public void onInitializeAccessibilityNodeInfo(View host, AccessibilityNodeInfo info) {
+                super.onInitializeAccessibilityNodeInfo(host, info);
+                info.setClassName(Button.class.getName());
+            }
+        });
+        bar.addView(undo, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+        paintUndo(bar, palette);
+        bar.setVisibility(View.GONE);
+        return bar;
+    }
+
+    private void paintUndo(LinearLayout bar, ScreenColors palette) {
+        android.graphics.drawable.GradientDrawable surface = new android.graphics.drawable.GradientDrawable();
+        surface.setColor(palette.rows);
+        surface.setCornerRadius(dp(ScreenColors.CARD_RADIUS_DP));
+        surface.setStroke(Math.max(1, dp(1)), palette.flat ? palette.outline : palette.divider);
+        bar.setBackground(surface);
+        bar.setElevation(dp(4));
+        ((TextView) bar.getChildAt(0)).setTextColor(palette.title);
+        TextView undo = bar.findViewById(UNDO_ACTION_ID);
+        undo.setTextColor(ScreenColors.dimmedWhenDisabled(palette.heading));
+        android.graphics.drawable.GradientDrawable focus = new android.graphics.drawable.GradientDrawable();
+        focus.setColor(Color.TRANSPARENT);
+        focus.setCornerRadius(dp(12));
+        focus.setStroke(dp(2), palette.interactionOutline(Color.TRANSPARENT));
+        undo.setBackground(new android.graphics.drawable.RippleDrawable(
+                ScreenColors.interactionRipple(palette.heading), focus, null).mutate());
+    }
+
+    /** Shows [message] with Undo under the page; a tap on Undo runs [undo] and takes the bar away. */
+    void showUndo(CharSequence message, Runnable undo) {
+        LinearLayout bar = undoBar;
+        if (bar == null) return;
+        ((TextView) bar.getChildAt(0)).setText(message);
+        bar.findViewById(UNDO_ACTION_ID).setOnClickListener(tapped -> {
+            hideUndo();
+            undo.run();
+        });
+        bar.setVisibility(View.VISIBLE);
+        undoTimer.removeCallbacks(undoExpires);
+        int shown = UNDO_SHOWN_MS;
+        android.view.accessibility.AccessibilityManager accessibility = getContext() == null ? null
+                : getContext().getSystemService(android.view.accessibility.AccessibilityManager.class);
+        if (accessibility != null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            shown = accessibility.getRecommendedTimeoutMillis(UNDO_SHOWN_MS,
+                    android.view.accessibility.AccessibilityManager.FLAG_CONTENT_TEXT
+                            | android.view.accessibility.AccessibilityManager.FLAG_CONTENT_CONTROLS);
+        }
+        undoTimer.postDelayed(undoExpires, shown);
+    }
+
+    /** Takes Undo away, if it's there. */
+    void hideUndo() {
+        undoTimer.removeCallbacks(undoExpires);
+        LinearLayout bar = undoBar;
+        if (bar == null || bar.getVisibility() == View.GONE) return;
+        bar.setVisibility(View.GONE);
+        bar.findViewById(UNDO_ACTION_ID).setOnClickListener(null);
+    }
+
+    /** Whether Undo is under the page, for the tests. */
+    boolean undoShown() {
+        return undoBar != null && undoBar.getVisibility() == View.VISIBLE;
+    }
+
+    /**
+     * Paints this screen's own parts again after Black or Light settings page flipped (#762): the
+     * page, the window under it, the bar icons, Back and Restart now. The rows repaint themselves.
+     */
+    void repaint() {
+        View root = getView();
+        if (closing || root == null) return;
+        ScreenColors palette = ScreenColors.current();
+        root.setBackgroundColor(palette.background);
+        Dialog dialog = getDialog();
+        Window window = dialog == null ? null : dialog.getWindow();
+        if (window != null) {
+            window.setBackgroundDrawable(new android.graphics.drawable.ColorDrawable(palette.background));
+            palette.paintBars(window);
+        }
+        if (backArrow != null) paintBack(backArrow, palette);
+        if (restart != null) paintRestart(restart);
+        if (undoBar != null) paintUndo(undoBar, palette);
+        if (heading != null) heading.invalidate();
     }
 
     private LinearLayout.LayoutParams restartBarSpace() {
@@ -300,7 +495,7 @@ public final class SettingsDialog extends DialogFragment {
     void showTitle(@androidx.annotation.Nullable CharSequence title, boolean pageHeader) {
         TextView bar = heading;
         if (bar == null) return;
-        CharSequence text = title == null ? "HushGram" : title;
+        CharSequence text = title == null ? SettingsHeader.name() : title;
         // A new text asks for a layout, which a scroll in the middle of one shouldn't.
         if (!TextUtils.equals(text, bar.getText())) bar.setText(text);
         // Invisible rather than gone, so the bar keeps its height and a search doesn't move the rows.
@@ -325,6 +520,7 @@ public final class SettingsDialog extends DialogFragment {
     public void onDismiss(android.content.DialogInterface dialog) {
         super.onDismiss(dialog);
         GhostHeaderButton.settingsClosed();
+        SearchMapButton.settingsClosed();
     }
 
     @Override
@@ -353,9 +549,15 @@ public final class SettingsDialog extends DialogFragment {
 
     @Override
     public void onStart() {
+        ScreenColors.followNight(getActivity());
+        countOpen(true);
         super.onStart();
+        Dialog shown = getDialog();
+        if (shown != null) ScreenColors.current().paintBars(shown.getWindow());
         watchLock();
         watchFont();
+        quietFeed();
+        SettingsPause.opened();
         ShortcutCover.offOnceDrawn(getDialog());
     }
 
@@ -363,7 +565,99 @@ public final class SettingsDialog extends DialogFragment {
     public void onStop() {
         unwatchLock();
         unwatchFont();
+        unquietFeed();
+        // The video under the settings plays again once they close (#762). A stop under them
+        // (Home, another app) keeps it paused for when they close, and a finishing screen has
+        // nothing left to play.
+        Activity activity = getActivity();
+        if (isRemoving()) SettingsPause.closed();
+        else if (activity == null || activity.isFinishing()) SettingsPause.dropped();
+        else SettingsPause.hidden();
         super.onStop();
+        countOpen(false);
+    }
+
+    /**
+     * Counts this screen as up for {@link ScreenColors#current()}, from onCreate, so the page
+     * builds in its own colours, until it stops or goes. A dialog over the Instagram screen that
+     * covers stopped settings keeps its own look (#762).
+     */
+    private void countOpen(boolean open) {
+        if (open == countedOpen) return;
+        countedOpen = open;
+        if (open) ScreenColors.settingsOpened();
+        else ScreenColors.settingsClosed();
+    }
+
+    /**
+     * A feed video kept playing its sound under this screen (#725): it's a dialog, so the feed
+     * behind it never pauses. Holding the audio focus while the screen shows quiets Instagram's
+     * players the way a call or another app does, and their sound comes back when it closes.
+     */
+    private void quietFeed() {
+        if (quietFocus != null) return;
+        try {
+            Activity activity = getActivity();
+            AudioManager audio = activity == null ? null
+                    : activity.getApplicationContext().getSystemService(AudioManager.class);
+            if (audio == null) return;
+            AudioFocusRequest request = new AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN_TRANSIENT)
+                    .setAudioAttributes(new AudioAttributes.Builder()
+                            .setUsage(AudioAttributes.USAGE_MEDIA)
+                            .setContentType(AudioAttributes.CONTENT_TYPE_UNKNOWN)
+                            .build())
+                    .setOnAudioFocusChangeListener(this::quietFocusChanged, new Handler(Looper.getMainLooper()))
+                    .build();
+            if (audio.requestAudioFocus(request) != AudioManager.AUDIOFOCUS_REQUEST_GRANTED) return;
+            quietAudio = audio;
+            quietFocus = request;
+            quietSince = SystemClock.uptimeMillis();
+            quietRetakes = 0;
+        } catch (Exception ex) {
+            Logger.printException(() -> "Settings: could not quiet the feed", ex);
+        }
+    }
+
+    /**
+     * When the page opens through an intent (the restart button lands back here), Instagram's
+     * activity pauses and resumes under it, and the feed starts its video again about a second and a
+     * half later, asking for the focus back with sound on. Taking it back once more right after quiets
+     * that video too. Only in the first seconds and only twice, so a music app the user starts while
+     * the page is open keeps playing.
+     */
+    private void quietFocusChanged(int change) {
+        if (change >= 0) return;
+        AudioManager audio = quietAudio;
+        AudioFocusRequest request = quietFocus;
+        if (audio == null || request == null) return;
+        if (!retakesQuiet(SystemClock.uptimeMillis() - quietSince, quietRetakes)) return;
+        quietRetakes++;
+        new Handler(Looper.getMainLooper()).postDelayed(() -> {
+            if (quietFocus != request) return;
+            try {
+                audio.requestAudioFocus(request);
+            } catch (Exception ex) {
+                Logger.printException(() -> "Settings: could not quiet the feed again", ex);
+            }
+        }, QUIET_RETAKE_DELAY_MS);
+    }
+
+    /** Whether a focus lost {@code sinceOpen} ms after the page took it, {@code retaken} times already, is taken back. */
+    static boolean retakesQuiet(long sinceOpen, int retaken) {
+        return sinceOpen >= 0 && sinceOpen <= QUIET_RETAKE_WINDOW_MS && retaken < QUIET_RETAKES;
+    }
+
+    private void unquietFeed() {
+        AudioManager audio = quietAudio;
+        AudioFocusRequest request = quietFocus;
+        quietAudio = null;
+        quietFocus = null;
+        if (audio == null || request == null) return;
+        try {
+            audio.abandonAudioFocusRequest(request);
+        } catch (Exception ex) {
+            Logger.printException(() -> "Settings: could not give the sound back", ex);
+        }
     }
 
     /**
@@ -515,6 +809,9 @@ public final class SettingsDialog extends DialogFragment {
         retry = null;
         heading = null;
         restart = null;
+        undoTimer.removeCallbacks(undoExpires);
+        undoBar = null;
+        backArrow = null;
         super.onDestroyView();
     }
 
@@ -586,7 +883,7 @@ public final class SettingsDialog extends DialogFragment {
     private void showFailure(View owner) {
         // No page, so no header: the bar names the screen again.
         showTitle(null, false);
-        ScreenColors palette = ScreenColors.DEFAULT;
+        ScreenColors palette = ScreenColors.current();
         ScrollView scroll = new ScrollView(getContext());
         LinearLayout content = new LinearLayout(getContext());
         content.setOrientation(LinearLayout.VERTICAL);
@@ -647,8 +944,8 @@ public final class SettingsDialog extends DialogFragment {
                 getResources().getDisplayMetrics()));
     }
 
-    /** Whether the phone's language reads right to left, so the way back points right. */
+    /** Whether these screens read right to left (the picked language's way, or the phone's), so the way back points right. */
     private boolean rightToLeft() {
-        return getResources().getConfiguration().getLayoutDirection() == View.LAYOUT_DIRECTION_RTL;
+        return L10n.rightToLeft(getContext());
     }
 }
