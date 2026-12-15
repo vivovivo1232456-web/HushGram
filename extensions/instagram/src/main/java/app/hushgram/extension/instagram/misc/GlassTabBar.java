@@ -1253,6 +1253,14 @@ public final class GlassTabBar {
      */
     static final int FIT_GAP_DP = 1;
     /**
+     * The most of Instagram's own padding on a side of the bar that {@link #paddingKeptPx} keeps. Kept from the
+     * fork's own take on a bar Instagram floats itself; the bar's geometry is worked out from {@link #keptSidePadding}
+     * now, this is only what {@link #paddingKeptPx} measures against.
+     */
+    static final int PADDING_KEPT_DP = 12;
+    /** The tallest the bar is taken to be when {@link #barBasePx} sizes a floating pill from it, in dp. */
+    static final int BAR_BASE_MAX_DP = 56;
+    /**
      * The room a reel's seek bar keeps above the pill's slot on the Reels tab ({@link #reelsBandLift}, #187),
      * unless Instagram put the seek bar in a strip of its own under the video ({@link #seekBarUnderItsVideo}, #827).
      */
@@ -1372,6 +1380,8 @@ public final class GlassTabBar {
     static final String COUNT_CHAT_ASIDE = "Bar hidden over a chat";
     /** Counted once for each bar whose Search tab the liquid look puts in a circle of its own (#65). */
     static final String COUNT_SEARCH_APART = "Search put in its own circle";
+    /** Counted each time a glass took over a bar a glass had shaped already, and went on from what Instagram had given it. */
+    static final String COUNT_SHAPE_KEPT = "took over a bar already shaped";
     /** Counted each time tabs Instagram moved out of the bar, as into a foldable's side rail, are put back (#764). */
     static final String COUNT_TABS_LEFT = "Tabs out of the bar put back";
     /** Counted each time a tab badge's ring, new to the glass, is made clear (#315). */
@@ -2676,6 +2686,14 @@ public final class GlassTabBar {
         /** The padding Instagram gave the bar, and what this last put on it, to tell their changes from ours. */
         private int originalLeft, originalRight, originalTop, originalBottom;
         private int lastLeft = -1, lastRight = -1, lastTop = -1, lastBottom = -1;
+        /** The height this last gave the bar. */
+        private int lastHeight = -1;
+        /**
+         * Whether this frame's look gave the bar a new height or new padding, so the frame is laid out again before it's
+         * drawn. Instagram puts its own back as a screen opens, and a frame drawn before the bar is laid out by ours
+         * shows the pill and the tabs where neither is meant to be.
+         */
+        private boolean barReshaped;
         /** The part of Instagram's side padding the tabs keep ({@link #keptSidePadding}), as of the last frame. */
         private int keptLeft, keptRight;
         /** Instagram's room above and under its tabs, which the pill leaves out, as of the last frame. */
@@ -3759,7 +3777,7 @@ public final class GlassTabBar {
                 barReshaped = true;
             }
             int gaveHeight = params != null && params.height > 0 ? params.height : -1;
-            if (adopted || left != lastLeft || right != lastRight || above != lastTop || under != lastBottom
+            if (left != lastLeft || right != lastRight || above != lastTop || under != lastBottom
                     || gaveHeight != lastHeight) {
                 remember(new Shape(originalBarHeight, gaveHeight, new int[] {originalLeft, originalTop, originalRight, originalBottom},
                         new int[] {left, above, right, under}));
@@ -4172,6 +4190,7 @@ public final class GlassTabBar {
                 footerMoved = false;
                 reelsMoved = false;
                 screensMoved = false;
+                barReshaped = false;
                 keep();
                 // Laid out at the height or padding Instagram just gave it, the bar would show for a frame as it is
                 // about to stop being: held back, it is first laid out as the glass has it.
@@ -4788,7 +4807,7 @@ public final class GlassTabBar {
                 boolean dark = isDark(base);
                 float radius = rect.height() / 2f;
                 underlay(canvas);
-                shadow(canvas, rect, radius);
+                shadow(canvas, rect, radius, 1f);
                 int surface = materialPair(dark)[0];
                 fill.setColor((surface & 0x00ffffff) | (scaledAlpha(Color.alpha(surface), opacityScale()) << 24));
                 canvas.drawRoundRect(rect, radius, radius, fill);
