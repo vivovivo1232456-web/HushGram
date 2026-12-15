@@ -17,7 +17,6 @@ import java.util.List;
 import java.util.Set;
 
 import app.hushgram.extension.instagram.misc.ScreenReport;
-import app.hushgram.extension.instagram.misc.SheetReport;
 import app.hushgram.extension.instagram.misc.VersionCode;
 import app.hushgram.extension.shared.L10n;
 import app.hushgram.extension.shared.Logger;
@@ -120,7 +119,6 @@ public enum PatchFamily {
             Settings.HIDE_PLUS_DRAW, Settings.MOVE_TO_PLUS_MENU),
     GLASS_CHAT(FamilyNames.GLASS_CHAT, "glassChat", null, Settings.GLASS_CHAT, Settings.GLASS_CHAT_TOP_BAR,
             Settings.GLASS_STORY_REPLY_BOX),
-    GLASS_SCREENS(FamilyNames.GLASS_SCREENS, "glassScreens", null, Settings.GLASS_SHEETS),
     ASK_BEFORE_LIKE(FamilyNames.ASK_BEFORE_LIKE, "askBeforeLike", null, Settings.ASK_BEFORE_LIKE),
     ASK_BEFORE_REFRESH(FamilyNames.ASK_BEFORE_REFRESH, "askBeforeRefresh", null, Settings.ASK_BEFORE_REFRESH),
     ASK_BEFORE_FOLLOW(FamilyNames.ASK_BEFORE_FOLLOW, "askBeforeFollow", null, Settings.ASK_BEFORE_FOLLOW),
@@ -831,13 +829,12 @@ public enum PatchFamily {
     }
 
     /**
-     * Registers the [PATCHES], [SCREEN] and [SHEET] report sections, and tells Hook status which families no
+     * Registers the [PATCHES] and [SCREEN] report sections, and tells Hook status which families no
      * pause reaches, so a paused export marks only the ones a switch runs. Registering twice keeps one.
      */
     public static void registerDiagnostics() {
         LogBufferManager.registerReportSection(REPORT);
         LogBufferManager.registerReportSection(ScreenReport.SECTION);
-        LogBufferManager.registerReportSection(SheetReport.SECTION);
         for (PatchFamily family : values()) {
             if (family.switches.isEmpty() && family.staysWhilePaused != null) HookStatus.runsWhilePaused(family.patchName);
         }

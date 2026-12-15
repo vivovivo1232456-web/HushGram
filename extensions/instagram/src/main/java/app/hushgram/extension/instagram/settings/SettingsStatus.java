@@ -738,11 +738,6 @@ public final class SettingsStatus {
         return false;
     }
 
-    /** Rewritten by the Glass screens patch. */
-    public static boolean glassScreens() {
-        return false;
-    }
-
     public static boolean askBeforeLike() {
         return false;
     }

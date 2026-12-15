@@ -1632,9 +1632,9 @@ public class GlassTabBarTest {
         float limit = GlassTabBar.pullLimitPx(outer, inset, width, density, lean);
         assertTrue("it can give", limit >= 1.5f * density);
         assertTrue("never more than the cap", limit <= GlassTabBar.EDGE_PULL_MAX_DP * density);
-        float swell = Math.max(0f, GlassTabBar.BUBBLE_HELD_SWELL / 2f * width - inset);
+        float swell = Math.max(0f, GlassTabBar.PULL_ROOM_SWELL / 2f * width - inset);
         float reach = swell + lean * GlassTabBar.LEAN_NEAR
-                + limit * GlassTabBar.EDGE_PULL_CAPSULE * (1f + GlassTabBar.BUBBLE_HELD_SWELL / 2f);
+                + limit * GlassTabBar.EDGE_PULL_CAPSULE * (1f + GlassTabBar.PULL_ROOM_SWELL / 2f);
         assertTrue("the capsule ends inside the room", reach <= outer - GlassTabBar.EDGE_PULL_MARGIN_DP * density + 0.01f);
         assertTrue("with more room it gives more", GlassTabBar.pullLimitPx(outer * 2f, inset, width, density, lean) > limit);
         assertTrue("the more the glass leans, the less the capsule reaches",
@@ -2927,7 +2927,7 @@ public class GlassTabBarTest {
         }
     }
 
-    /** #289: the liquid bubble's spring goes a little past the tab, comes back, and rests with no visible step. */
+    /** #289: the liquid bubble's size spring goes a little past its size, comes back, and rests with no visible step. */
     @Test
     public void theBubblesSpringGoesALittlePastItsTabAndRests() {
         assertEquals(0f, GlassTabBar.springProgress(0), 0f);
@@ -2936,8 +2936,8 @@ public class GlassTabBarTest {
         assertEquals(1f, GlassTabBar.springProgress(GlassTabBar.SPRING_MS * 3), 0f);
         float peak = 0f;
         for (long t = 0; t < GlassTabBar.SPRING_MS; t += 7) peak = Math.max(peak, GlassTabBar.springProgress(t));
-        assertTrue("past the tab: " + peak, peak > 1.05f);
-        assertTrue("only a little: " + peak, peak < 1.09f);
+        assertTrue("past its size: " + peak, peak > 1.05f);
+        assertTrue("only a little: " + peak, peak < 1.12f);
         assertEquals("no step when it rests", 1f, GlassTabBar.springProgress(GlassTabBar.SPRING_MS - 1), 0.004f);
     }
 
@@ -2958,14 +2958,38 @@ public class GlassTabBarTest {
                 GlassTabBar.squashKept(GlassTabBar.BUBBLE_STRETCH_MAX_DP * 2f), 0.0001f);
     }
 
+    /** The capsule's slide is a critically damped spring: it starts still, never goes past the tab and has landed once it is up. */
+    @Test
+    public void theCapsulesSlideLandsQuicklyAndNeverGoesPast() {
+        assertEquals(0f, GlassTabBar.slideSpring(0), 0f);
+        assertEquals(0f, GlassTabBar.slideSpring(-5), 0f);
+        assertEquals(1f, GlassTabBar.slideSpring(GlassTabBar.SLIDE_SPRING_MS), 0f);
+        assertEquals(1f, GlassTabBar.slideSpring(GlassTabBar.SLIDE_SPRING_MS * 3), 0f);
+        float last = 0f;
+        for (long t = 1; t < GlassTabBar.SLIDE_SPRING_MS; t++) {
+            float now = GlassTabBar.slideSpring(t);
+            assertTrue("never past the tab at " + t + " ms: " + now, now <= 1f);
+            assertTrue("only ever on its way there at " + t + " ms", now >= last);
+            last = now;
+        }
+        assertTrue("most of the way in 100 ms", GlassTabBar.slideSpring(100) > 0.7f);
+        assertEquals("no step when it lands", 1f, GlassTabBar.slideSpring(GlassTabBar.SLIDE_SPRING_MS - 1), 0.003f);
+    }
+
+    /** A press grows the capsule to 78 over 56 of its size, as the catalog app's does. */
+    @Test
+    public void aPressGrowsTheCapsuleToSeventyEightOverFiftySix() {
+        assertEquals(78f / 56f, 1f + GlassTabBar.BUBBLE_HELD_SWELL, 0.0001f);
+    }
+
     /**
-     * #289: partway through its spring the liquid bubble has gone past the first tab, but it squashes against
-     * the pill's end instead of leaving it. The flat capsule has landed on the tab by then and doesn't go past.
+     * #289: the liquid bubble slides to its tab on a critically damped spring, so it lands there without going past it and
+     * stays inside the pill. The flat capsule has landed on the tab by then as well.
      */
     @Test
     @GraphicsMode(GraphicsMode.Mode.NATIVE)
     @Config(sdk = 29, qualifiers = "en-rUS-w411dp-h891dp-xhdpi")
-    public void theSpringCarriesTheBubblePastItsTabButNotOutOfThePill() {
+    public void theBubbleLandsOnItsTabWithoutGoingPastItOrOutOfThePill() {
         GlassTabBar.animationsOnForTests = true;
         for (boolean liquid : new boolean[]{true, false}) {
             try (GlassHost host = new GlassHost(Color.BLACK, true, GlassHeight.STANDARD, false, false)) {
@@ -2986,7 +3010,7 @@ public class GlassTabBarTest {
                 float target = ReflectionHelpers.getField(pill, "toLeft");
                 float reached = ReflectionHelpers.getField(pill, "nowLeft");
                 if (liquid) {
-                    assertTrue("past the tab: " + reached + " vs " + target, reached < target - 1f);
+                    assertEquals("on the tab, not past it: " + reached + " vs " + target, target, reached, 1f);
                     RectF shape = ReflectionHelpers.getField(pill, "shrunk");
                     assertTrue("inside the pill: " + capsule + " in " + shape,
                             capsule.left >= shape.left + host.dp(GlassTabBar.HIGHLIGHT_INSET_DP) - 0.5f);

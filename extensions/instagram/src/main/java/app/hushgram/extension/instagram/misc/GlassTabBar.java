@@ -963,10 +963,22 @@ public final class GlassTabBar {
     static final long SLIDE_MS = 280;
     /** How long the liquid look's bubble springs to a new tab before it rests there (#289). Never under {@link #SLIDE_MS}. */
     static final long SPRING_MS = 600;
-    /** How fast the bubble's spring swings, in radians a second: one swing in 0.4 s, about what iOS springs use. */
-    static final double SPRING_SPEED = 2 * Math.PI / 0.4;
-    /** How much of each swing the spring loses. This much carries the bubble about 7 percent past its tab. */
-    static final double SPRING_DAMPING = 0.5;
+    /**
+     * How fast the bubble's size spring swings, in radians a second: the square root of a stiffness of 250, as the
+     * bottom tabs of the Backdrop catalog app (the reference since 0.2.0) spring their capsule's scale, one swing in
+     * about 0.4 s.
+     */
+    static final double SPRING_SPEED = Math.sqrt(250d);
+    /** How much of each swing the spring loses: 0.6, as in the catalog app, which takes a press about 9 percent past its size and back. */
+    static final double SPRING_DAMPING = 0.6;
+    /**
+     * How fast the capsule's slide to a new tab swings, in radians a second: the square root of a stiffness of 1000, with
+     * damping 1 (critical), as the catalog app's bottom tabs slide their capsule. It lands on the tab quickly and never
+     * goes past it; the liquid feel comes from the capsule stretching and flattening with its speed.
+     */
+    static final double SLIDE_SPRING_SPEED = Math.sqrt(1000d);
+    /** How long the capsule's critically damped slide takes before it counts as having landed on the tab. */
+    static final long SLIDE_SPRING_MS = 330;
     /** How long a missing shadow or content view stays unsearched before the parent is walked for it again. */
     static final long RESEARCH_MS = 500;
     /**
@@ -3701,8 +3713,9 @@ public final class GlassTabBar {
              * The lighter capsule behind the selected tab, kept inside [within] with corners of [corner] and drawn
              * at [share] of its strength. When the tab changes it slides to the new one over {@link #SLIDE_MS},
              * eased out, timed by the frame clock rather than by counting frames, so a dropped frame doesn't make
-             * it jump and it takes as long at 120 Hz as at 60. The liquid look's bubble springs there instead, over
-             * {@link #SPRING_MS}, a little past the tab and back, and never out of the pill. Below full strength,
+             * it jump and it takes as long at 120 Hz as at 60. The liquid look's bubble slides there instead on a critically damped
+             * spring ({@link #slideSpring}), quick and never past the tab, stretching and flattening with its speed; a finger
+             * holding it swells it by {@link #BUBBLE_HELD_SWELL} on a bouncier one ({@link #springProgress}). Below full strength,
              * on the way to the liquid look's compact row, it stays on the tab as the tab moves.
              */
             private void drawCapsule(Canvas canvas, RectF within, float corner, float share) {
@@ -3763,7 +3776,7 @@ public final class GlassTabBar {
                 boolean bubble = liquidNow() && share > 0f;
                 stepPull(now, pullWant, bubble);
                 long elapsed = now - slideStart;
-                float progress = bubble ? springProgress(elapsed) : slideProgress(elapsed);
+                float progress = bubble ? slideSpring(elapsed) : slideProgress(elapsed);
                 if (Float.isNaN(dragX)) bubbleNow = bubble ? bubbleScale(elapsed, bubbleFrom) : 1f;
                 else if (!bubble) bubbleNow = bubbleFrom = 1f;
                 nowLeft = fromLeft + (toLeft - fromLeft) * progress;
@@ -3825,11 +3838,18 @@ public final class GlassTabBar {
                 fill.setColor(color);
                 if (bubble && bubbleNow != 1f) {
                     float swell = (bubbleNow - 1f) / 2f;
-                    capsule.inset(-capsule.width() * swell, -capsule.height() * swell);
-                    corner *= bubbleNow;
+                    float swellY = swell;
+                    if (swell > 0f && capsule.height() > 0f) {
+                        // Grown across the bar by the whole swell, and up and down by as much as the bar's own height
+                        // leaves room for: what grows past the bar's top or bottom would be cut off flat.
+                        float room = Math.min(capsule.top, bar.getHeight() - capsule.bottom) - density * EDGE_PULL_MARGIN_DP;
+                        swellY = Math.max(0f, Math.min(swell, room / capsule.height()));
+                    }
+                    capsule.inset(-capsule.width() * swell, -capsule.height() * swellY);
+                    corner = Math.min(corner * bubbleNow, capsule.height() / 2f);
                 }
-                // Whatever pulled, swelled and leaned it, the capsule stops a few dp short of the bar's own edge, as drawn.
-                if (bubble && (pullSide != 0 || lean != 0f)) {
+                // Whatever pulled, swelled and leaned it, the capsule stops a few dp short of the bar's own edge, as drawn (a held one is a good deal bigger than at rest, so it too).
+                if (bubble && (pullSide != 0 || lean != 0f || bubbleNow > 1.02f)) {
                     float edge = density * EDGE_PULL_MARGIN_DP;
                     float farRight = unleanedX(bar.getWidth() - edge, lean, rect.left, rect.right);
                     float farLeft = unleanedX(edge, lean, rect.left, rect.right);
@@ -3841,8 +3861,8 @@ public final class GlassTabBar {
                 float lifted = 0f;
                 if (bubble) {
                     float travelPx = (toLeft + toRight - fromLeft - fromRight) / 2f;
-                    float slide = elapsed < SPRING_MS && Math.abs(travelPx) > density * 6f
-                            ? (float) Math.sin(Math.PI * Math.min(1d, elapsed / (SPRING_MS * 0.75d))) : 0f;
+                    float slide = elapsed < SLIDE_SPRING_MS && Math.abs(travelPx) > density * 6f
+                            ? (float) Math.sin(Math.PI * Math.min(1d, elapsed / (SLIDE_SPRING_MS * 0.9d))) : 0f;
                     float moving = Math.max((float) Math.sqrt(Math.min(1f, Math.max(0f, wider - 0.3f) / LENS_MOVE_DP)), slide);
                     float raw = Math.max(held, moving);
                     lifted = raw * raw * (3f - 2f * raw);
@@ -3853,8 +3873,8 @@ public final class GlassTabBar {
                     // How much the lens is on the move, from how far it is stretched and from the slide it is on, so
                     // an ordinary move shows it as well as a fast one.
                     float travelPx = (toLeft + toRight - fromLeft - fromRight) / 2f;
-                    float slide = elapsed < SPRING_MS && Math.abs(travelPx) > density * 6f
-                            ? (float) Math.sin(Math.PI * Math.min(1d, elapsed / (SPRING_MS * 0.75d))) : 0f;
+                    float slide = elapsed < SLIDE_SPRING_MS && Math.abs(travelPx) > density * 6f
+                            ? (float) Math.sin(Math.PI * Math.min(1d, elapsed / (SLIDE_SPRING_MS * 0.9d))) : 0f;
                     float move = Math.max((float) Math.sqrt(Math.min(1f, Math.max(0f, wider - 0.3f) / LENS_MOVE_DP)), 0.85f * slide);
                     float raw = Math.max(held, move);
                     float lift = raw * raw * (3f - 2f * raw);
@@ -4702,10 +4722,32 @@ public final class GlassTabBar {
         return (float) (1d - Math.exp(-fade * t) * (Math.cos(swing * t) + fade / swing * Math.sin(swing * t)));
     }
 
+    /**
+     * How far the liquid look's capsule has got through its slide to a new tab [elapsed] ms after it began: a critically
+     * damped spring from 0 to 1 that never goes past 1, as the catalog app's bottom tabs slide their capsule, and exactly
+     * 1 once {@link #SLIDE_SPRING_MS} has passed.
+     */
+    static float slideSpring(long elapsed) {
+        if (elapsed >= SLIDE_SPRING_MS) return 1f;
+        if (elapsed <= 0) return 0f;
+        double x = SLIDE_SPRING_SPEED * elapsed / 1000d;
+        return (float) (1d - (1d + x) * Math.exp(-x));
+    }
+
     /** How much larger the liquid look's bubble is while it moves between tabs, and under a finger (#289). */
     static final float BUBBLE_SWELL = 0.06f;
-    /** How much bigger the bubble is while a finger holds it, like a lens lifted off the glass. */
-    static final float BUBBLE_HELD_SWELL = 0.18f;
+    /**
+     * How much bigger the bubble is while a finger holds it, like a lens lifted off the glass: 78 over 56, the size the
+     * catalog app's pressed capsule grows to from its resting one. It is grown across the bar, and up and down as far as
+     * the bar's own height leaves room.
+     */
+    static final float BUBBLE_HELD_SWELL = 78f / 56f - 1f;
+    /**
+     * How much of a held capsule's swell the edge pull leaves room for. A capsule grown as far as {@link #BUBBLE_HELD_SWELL}
+     * would leave no room to pull at all, so the pull counts the old, smaller swell and the capsule is held short of the
+     * bar's edge where it is drawn.
+     */
+    static final float PULL_ROOM_SWELL = 0.18f;
     /** How much the lens magnifies the tabs under it when the shader can't (none), and how much of the highlight's colour it keeps. */
     static final float LENS_MAGNIFY = 1f;
     static final float LENS_FILL_SHARE = 0.2f;
@@ -4738,9 +4780,9 @@ public final class GlassTabBar {
     /** How much wider the liquid look's bubble gets for each dp a second it travels, up to {@link #BUBBLE_STRETCH_MAX_DP}. */
     static final float BUBBLE_STRETCH_DP_PER_DPS = 0.03f;
     /** The most the bubble stretches, in dp of width, however fast it goes. */
-    static final float BUBBLE_STRETCH_MAX_DP = 18f;
+    static final float BUBBLE_STRETCH_MAX_DP = 20f;
     /** The share of its height the bubble gives up at the full stretch. */
-    static final float BUBBLE_SQUASH_MAX = 0.08f;
+    static final float BUBBLE_SQUASH_MAX = 0.20f;
     /** The share of the stretch that goes on the edge the bubble leads with; the rest trails behind. */
     static final float BUBBLE_STRETCH_LEAD = 0.65f;
 
@@ -4954,14 +4996,14 @@ public final class GlassTabBar {
 
     /**
      * The most, in px, the capsule can be pulled for one [width] wide that is held by a finger (so swollen by
-     * {@link #BUBBLE_HELD_SWELL}) to still stop {@link #EDGE_PULL_MARGIN_DP} short of the bar's edge, when the pill
+     * {@link #PULL_ROOM_SWELL}) to still stop {@link #EDGE_PULL_MARGIN_DP} short of the bar's edge, when the pill
      * is kept [outer] clear of it, the capsule sits [inset] inside the pill, and the glass leans [lean] px
      * already. At most {@link #EDGE_PULL_MAX_DP}, and at least a little, so a tight bar still gives.
      */
     static float pullLimitPx(float outer, float inset, float width, float density, float lean) {
         float room = outer - density * EDGE_PULL_MARGIN_DP - Math.abs(lean) * LEAN_NEAR;
-        float used = Math.max(0f, BUBBLE_HELD_SWELL / 2f * width - inset);
-        float limit = (room - used) / (EDGE_PULL_CAPSULE * (1f + BUBBLE_HELD_SWELL / 2f));
+        float used = Math.max(0f, PULL_ROOM_SWELL / 2f * width - inset);
+        float limit = (room - used) / (EDGE_PULL_CAPSULE * (1f + PULL_ROOM_SWELL / 2f));
         return Math.max(density * 1.5f, Math.min(density * EDGE_PULL_MAX_DP, limit));
     }
 
