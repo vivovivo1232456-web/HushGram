@@ -6,8 +6,8 @@ Every HushGram release, newest first.
 
 ### Features
 
-* The bundle Morphe Manager shows is named CaramelIN, built on HushGram, and its version is 0.2.0. Instagram's settings still say HushGram.
-* The glass tab bar's capsule moves like the one in the Backdrop catalog app's bottom tabs. It slides to a new tab on a critically damped spring (stiffness 1000), so it lands fast and doesn't go past the tab. It stretches wider and flattens with its speed, up to a quarter wider and a fifth lower, as that one does. A finger holding it grows it to 78 over 56 of its size, across the bar and up and down as far as the bar's height leaves room, on a spring with damping 0.6 and stiffness 250 that overshoots a little and settles when you let go.
+* The bundle Morphe Manager shows is named CaramelIN, built on HushGram, and its version is 0.2.1. Instagram's settings still say HushGram.
+* The glass tab bar's capsule moves like the one in the Backdrop catalog app's bottom tabs. It slides to a new tab on a critically damped spring (stiffness 1000), so it lands fast and doesn't go past the tab. It stretches wider and flattens with its speed, up to a quarter wider and a fifth lower, as that one does. A finger holding it swells it by about a tenth, and sliding to a new tab by a little less, on a spring with damping 0.6 and stiffness 250 that overshoots a little and settles when you let go. As on an iPhone the capsule sits flush against the end of the bar, and swelling never takes it past the bar's ends or its top and bottom: the first and last tab's capsule stays against the end instead of coming out beyond it.
 * `Hide the Like button on reels` and `Hide the Comment button on reels` under Reels, and `Hide the Like button` under Feed, take those buttons and their counts away. Double tap still likes. Asked for in #668.
 * `Ask before a refresh` also asks when you tap Home, Reels or Explore while you're already on it, since that tap scrolls back to the top and reloads too. Cancel leaves the list where it was. Asked for in #655.
 * HushGram's own settings screen uses the font you pick in `Change the font` too, headings and switch labels included. Asked for in #166.

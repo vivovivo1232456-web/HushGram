@@ -2741,7 +2741,7 @@ public class GlassTabBarTest {
             ReflectionHelpers.setField(glass, "dragX", Float.NaN);
             try (Pixels ignored = host.background()) { }
             assertTrue("the lift starts the slide at the size it had", (float) ReflectionHelpers.getField(pill, "bubbleFrom") <= 1f + GlassTabBar.BUBBLE_HELD_SWELL + 0.05f);
-            assertTrue((float) ReflectionHelpers.getField(pill, "bubbleNow") > 1.05f);
+            assertTrue((float) ReflectionHelpers.getField(pill, "bubbleNow") > 1f + GlassTabBar.BUBBLE_HELD_SWELL * 0.1f);
         }
     }
 
@@ -2976,10 +2976,32 @@ public class GlassTabBarTest {
         assertEquals("no step when it lands", 1f, GlassTabBar.slideSpring(GlassTabBar.SLIDE_SPRING_MS - 1), 0.003f);
     }
 
-    /** A press grows the capsule to 78 over 56 of its size, as the catalog app's does. */
+    /** A press swells the capsule only a little, as an iPhone's does, and a slide a little less than that. */
     @Test
-    public void aPressGrowsTheCapsuleToSeventyEightOverFiftySix() {
-        assertEquals(78f / 56f, 1f + GlassTabBar.BUBBLE_HELD_SWELL, 0.0001f);
+    public void aPressSwellsTheCapsuleOnlyALittle() {
+        assertTrue(GlassTabBar.BUBBLE_HELD_SWELL > 0.05f && GlassTabBar.BUBBLE_HELD_SWELL <= 0.12f);
+        assertTrue(GlassTabBar.BUBBLE_SWELL > 0f && GlassTabBar.BUBBLE_SWELL <= GlassTabBar.BUBBLE_HELD_SWELL);
+        assertTrue("the pull leaves room for a held capsule", GlassTabBar.PULL_ROOM_SWELL >= GlassTabBar.BUBBLE_HELD_SWELL);
+    }
+
+    /**
+     * A swollen capsule stays flush with the end of the pill it is in instead of coming out past it, but grows toward
+     * the pill's edge by up to the rim, and an edge that was already outside the pill is left to grow.
+     */
+    @Test
+    public void aSwollenCapsuleStaysInsideThePillAndFlushAtItsEnds() {
+        float rim = 3f;
+        // The first tab's capsule rests 8 in from the pill's left end (at 100) and would swell 14 out past it.
+        assertEquals("stops a rim short of the end", 103f, GlassTabBar.heldLow(94f, 108f, 100f, rim), 0f);
+        assertEquals("stops a rim short of the end", 297f, GlassTabBar.heldHigh(306f, 292f, 300f, rim), 0f);
+        assertEquals("grows freely inside", 110f, GlassTabBar.heldLow(110f, 120f, 100f, rim), 0f);
+        assertEquals("grows freely inside", 280f, GlassTabBar.heldHigh(280f, 270f, 300f, rim), 0f);
+        // Already closer to the end than the rim (a stretch that reached it): it never shrinks away from it.
+        assertEquals(101f, GlassTabBar.heldLow(99f, 101f, 100f, rim), 0f);
+        assertEquals(299f, GlassTabBar.heldHigh(301f, 299f, 300f, rim), 0f);
+        // Out past the pill (pulled by a finger, on its way to Search's circle): left as swollen.
+        assertEquals(92f, GlassTabBar.heldLow(92f, 96f, 100f, rim), 0f);
+        assertEquals(312f, GlassTabBar.heldHigh(312f, 308f, 300f, rim), 0f);
     }
 
     /**

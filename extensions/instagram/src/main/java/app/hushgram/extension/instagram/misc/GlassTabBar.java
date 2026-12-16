@@ -3838,17 +3838,25 @@ public final class GlassTabBar {
                 fill.setColor(color);
                 if (bubble && bubbleNow != 1f) {
                     float swell = (bubbleNow - 1f) / 2f;
-                    float swellY = swell;
-                    if (swell > 0f && capsule.height() > 0f) {
-                        // Grown across the bar by the whole swell, and up and down by as much as the bar's own height
-                        // leaves room for: what grows past the bar's top or bottom would be cut off flat.
-                        float room = Math.min(capsule.top, bar.getHeight() - capsule.bottom) - density * EDGE_PULL_MARGIN_DP;
-                        swellY = Math.max(0f, Math.min(swell, room / capsule.height()));
+                    float wasLeft = capsule.left;
+                    float wasTop = capsule.top;
+                    float wasRight = capsule.right;
+                    float wasBottom = capsule.bottom;
+                    capsule.inset(-capsule.width() * swell, -capsule.height() * swell);
+                    if (swell > 0f) {
+                        // As on an iPhone, a swollen capsule fills the pill it is in out to a hair's breadth of its edge and
+                        // no further: the first and last tab's capsule stays flush with the pill's end rather than coming
+                        // out past it. An edge that was already outside the pill (pulled by a finger, or on its way to
+                        // Search's circle) is left to grow.
+                        float rim = density * SWELL_RIM_DP;
+                        capsule.set(heldLow(capsule.left, wasLeft, within.left, rim),
+                                heldLow(capsule.top, wasTop, within.top, rim),
+                                heldHigh(capsule.right, wasRight, within.right, rim),
+                                heldHigh(capsule.bottom, wasBottom, within.bottom, rim));
                     }
-                    capsule.inset(-capsule.width() * swell, -capsule.height() * swellY);
                     corner = Math.min(corner * bubbleNow, capsule.height() / 2f);
                 }
-                // Whatever pulled, swelled and leaned it, the capsule stops a few dp short of the bar's own edge, as drawn (a held one is a good deal bigger than at rest, so it too).
+                // Whatever pulled, swelled and leaned it, the capsule stops a few dp short of the bar's own edge, as drawn.
                 if (bubble && (pullSide != 0 || lean != 0f || bubbleNow > 1.02f)) {
                     float edge = density * EDGE_PULL_MARGIN_DP;
                     float farRight = unleanedX(bar.getWidth() - edge, lean, rect.left, rect.right);
@@ -4735,17 +4743,35 @@ public final class GlassTabBar {
     }
 
     /** How much larger the liquid look's bubble is while it moves between tabs, and under a finger (#289). */
-    static final float BUBBLE_SWELL = 0.06f;
+    static final float BUBBLE_SWELL = 0.08f;
     /**
-     * How much bigger the bubble is while a finger holds it, like a lens lifted off the glass: 78 over 56, the size the
-     * catalog app's pressed capsule grows to from its resting one. It is grown across the bar, and up and down as far as
-     * the bar's own height leaves room.
+     * How much bigger the bubble is while a finger holds it, like a lens lifted off the glass: a little, as on an iPhone
+     * (about a tenth), where the capsule that sits flush in the bar swells to a hair of the bar's edge and stays inside
+     * it. It grows across and up and down by the same share, never past {@link #SWELL_RIM_DP} short of the pill's edge.
      */
-    static final float BUBBLE_HELD_SWELL = 78f / 56f - 1f;
+    static final float BUBBLE_HELD_SWELL = 0.10f;
+    /** How far short of the pill's own edge, in dp, a swollen capsule stops (a resting one is {@link #HIGHLIGHT_INSET_DP} in). */
+    static final float SWELL_RIM_DP = 1.5f;
+
     /**
-     * How much of a held capsule's swell the edge pull leaves room for. A capsule grown as far as {@link #BUBBLE_HELD_SWELL}
-     * would leave no room to pull at all, so the pull counts the old, smaller swell and the capsule is held short of the
-     * bar's edge where it is drawn.
+     * Where the low edge (left or top) of a capsule swollen out to [swollen] ends up, given that it was at [was] before and
+     * the pill it is in begins at [edge]: no nearer the pill's edge than [rim], and never moved in from [was]. An edge that
+     * was already out past the pill's is left as swollen.
+     */
+    static float heldLow(float swollen, float was, float edge, float rim) {
+        if (was < edge) return swollen;
+        return Math.max(swollen, Math.min(was, edge + rim));
+    }
+
+    /** {@link #heldLow} for the high edge (right or bottom): the pill ends at [edge]. */
+    static float heldHigh(float swollen, float was, float edge, float rim) {
+        if (was > edge) return swollen;
+        return Math.min(swollen, Math.max(was, edge - rim));
+    }
+    /**
+     * How much of a held capsule's swell the edge pull leaves room for: a little more than {@link #BUBBLE_HELD_SWELL}, so
+     * the pull stops short of where the swollen capsule would touch the bar's edge, which it is also held short of where
+     * it is drawn.
      */
     static final float PULL_ROOM_SWELL = 0.18f;
     /** How much the lens magnifies the tabs under it when the shader can't (none), and how much of the highlight's colour it keeps. */
