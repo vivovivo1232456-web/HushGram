@@ -1042,10 +1042,17 @@ public final class GlassTabBar {
      * in the order Instagram lays them out, as the bar on an iPhone has it. Swapped in tests.
      */
     static volatile boolean searchInOwnCircle = false;
+    /**
+     * Whether a scroll down takes the liquid bar to its compact row (the tab you're on in a circle, and Search). Off, the
+     * whole bar scales down a little with every tab kept, as Instagram's bar on an iPhone does. Swapped in tests.
+     */
+    static volatile boolean compactRowOnScroll = false;
     /** How long the liquid bar takes to shrink to its compact row, and to grow back. */
     static final long COMPACT_MS = 260;
     /** How small the standard pill gets as a list scrolls down (#638), against its full size. */
     static final float SHRUNK_SCALE = 0.8f;
+    /** How small the liquid bar gets as a list scrolls down, against its full size: a clip of Instagram's on an iPhone has it at about 0.86. */
+    static final float LIQUID_SHRUNK_SCALE = 0.86f;
 
     /**
      * The activity in front, from its resume to its pause: the window whose screens Instagram pads by
@@ -1939,7 +1946,7 @@ public final class GlassTabBar {
             // or the pill is to keep its full size (#256). Without the look, the pill only shrinks when asked to (#638).
             boolean shrinkOnScroll = !hideOnScroll && (liquid
                     ? !Settings.GLASS_TAB_BAR_KEEP_SIZE.get() : Settings.GLASS_TAB_BAR_SHRINK_ON_SCROLL.get());
-            this.scales = !liquid && shrinkOnScroll;
+            this.scales = shrinkOnScroll && !(liquid && compactRowOnScroll);
             GlassReelsHide hideOnReels = Settings.GLASS_TAB_BAR_REELS_HIDE.get();
             long reelsMillis = hideOnReels == null ? 0L : hideOnReels.millis;
             this.scrollHide = hideOnScroll || shrinkOnScroll || reelsMillis > 0
@@ -2049,7 +2056,11 @@ public final class GlassTabBar {
         @Override public boolean onPill(float x, float y) {
             // The compact row has no tabs to slide across, and a drag on a reel's seek bar strip is the seek bar's.
             // A shrunk standard pill's tabs aren't where the unscaled bounds say until it's full size again.
-            return compact <= 0f && scaling == null && bar.getScaleX() == pill.leanScale && pill.pillBounds(touchArea) && touchArea.contains(x, y) && stripAt(x, y) == null;
+            return compact <= 0f && scaling == null && bar.getScaleX() == pill.leanScale && bar.getScaleY() == pill.leanScaleY && pill.pillBounds(touchArea) && touchArea.contains(x, y) && stripAt(x, y) == null;
+        }
+
+        @Override public float local(float x) {
+            return pill.localX(x);
         }
 
         @Nullable
@@ -2065,7 +2076,7 @@ public final class GlassTabBar {
          * standard pill instead, and only when that was asked for (#638).
          */
         @Override public boolean shrink(boolean on, boolean now) {
-            if (!liquid) return scale(on, now);
+            if (!liquid || !compactRowOnScroll) return scale(on, now);
             if (on) {
                 if (!liquidNow()) return false;
                 View selected = selectedTab();
@@ -2099,7 +2110,7 @@ public final class GlassTabBar {
          */
         private boolean scale(boolean on, boolean now) {
             if (on && (!scales || HushgramPause.isPaused())) return false;
-            float target = on ? SHRUNK_SCALE : 1f;
+            float target = on ? (liquid ? LIQUID_SHRUNK_SCALE : SHRUNK_SCALE) : 1f;
             ValueAnimator running = scaling;
             scaling = null;
             if (running != null) running.cancel();
@@ -3176,6 +3187,10 @@ public final class GlassTabBar {
             /** What the lean has put on the bar itself: how far it moved and how much it stretched. Nothing but this is undone. */
             private float leanShiftPx;
             float leanScale = 1f;
+            /** How much the bar is scaled up and down by what the glass did to it, which is the whole bar's swell under a finger. */
+            float leanScaleY = 1f;
+            /** How far the whole bar has swollen under a finger, 0 to 1 of {@link #BAR_SWELL}. */
+            private float barSwell;
             /**
              * The light under a finger on the pill: how strong it is, 0 to 1, where it sits, in the bar's pixels, when it was
              * last moved, and whether it still is. Its paints, and its gradients, made once for each shade.
@@ -3346,32 +3361,59 @@ public final class GlassTabBar {
                 float shift = 0f;
                 float stretch = 1f;
                 float pivot = 0f;
-                if (pillArea != null && Math.abs(lean) > 0.05f && pillArea.width() > 1f) {
+                boolean wide = pillArea != null && pillArea.width() > 1f;
+                if (wide && Math.abs(lean) > 0.05f) {
                     float dir = lean > 0f ? 1f : -1f;
                     float travel = Math.abs(lean);
                     shift = dir * LEAN_FAR * travel;
                     stretch = 1f + (LEAN_NEAR - LEAN_FAR) * travel / pillArea.width();
                     pivot = dir > 0f ? pillArea.left : pillArea.right;
                 }
-                if (shift == leanShiftPx && stretch == leanScale) return;
+                // The whole bar swells while a finger is on it, about the middle of the pill, and the lean is carried on
+                // top of that: swelling first and leaning after is one stretch about the lean's pivot and one shift.
+                float swell = wide && barSwell > 0.002f ? 1f + BAR_SWELL * barSwell : 1f;
+                float scaleX = stretch * swell;
+                float pivotX = pivot;
+                if (swell != 1f) {
+                    float middle = pillArea.centerX();
+                    if (stretch == 1f && shift == 0f) pivotX = middle;
+                    else shift += (middle - pivot) * stretch * (1f - swell);
+                }
+                if (shift == leanShiftPx && scaleX == leanScale && swell == leanScaleY) return;
                 // Instagram or another patch moved the bar since: it is theirs now, and left as it is.
-                if (bar.getTranslationX() != leanShiftPx || bar.getScaleX() != leanScale) {
+                if (bar.getTranslationX() != leanShiftPx || bar.getScaleX() != leanScale || bar.getScaleY() != leanScaleY) {
                     leanShiftPx = 0f;
                     leanScale = 1f;
+                    leanScaleY = 1f;
                     return;
                 }
-                if (shift == 0f && stretch == 1f) {
+                if (shift == 0f && scaleX == 1f && swell == 1f) {
                     bar.setTranslationX(0f);
                     bar.setScaleX(1f);
+                    bar.setScaleY(1f);
                     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) bar.resetPivot();
-                    else bar.setPivotX(bar.getWidth() / 2f);
+                    else {
+                        bar.setPivotX(bar.getWidth() / 2f);
+                        bar.setPivotY(bar.getHeight() / 2f);
+                    }
                 } else {
-                    bar.setPivotX(pivot);
-                    bar.setScaleX(stretch);
+                    bar.setPivotX(pivotX);
+                    if (swell != 1f) bar.setPivotY(pillArea.centerY());
+                    bar.setScaleX(scaleX);
+                    bar.setScaleY(swell);
                     bar.setTranslationX(shift);
                 }
                 leanShiftPx = shift;
-                leanScale = stretch;
+                leanScale = scaleX;
+                leanScaleY = swell;
+            }
+
+            /**
+             * Where [x], in the bar's pixels as a finger on the screen has them, is on the bar as it is laid out: with the
+             * lean and then the whole bar's swell taken out of it, so it can be matched to the tabs and to the pill.
+             */
+            float localX(float x) {
+                return unswelledX(unleanedX(x, lean, rect.left, rect.right), rect.centerX(), leanScaleY);
             }
 
             /**
@@ -3519,8 +3561,12 @@ public final class GlassTabBar {
                 keepSheen(dark);
                 canvas.drawPath(shapes, sheen);
                 // The finger's light on the glass, in the pill's own coordinates, so the lean carries it along.
-                float fingerX = touchGlow > 0f ? unleanedX(glowX, lean, rect.left, rect.right) : 0f;
-                if (touchGlow > 0f) paintGlow(canvas, shapes, shrunk, fingerX, dark);
+                float fingerX = touchGlow > 0f ? localX(glowX) : 0f;
+                if (touchGlow > 0f) {
+                    // The whole glass lights up under a finger, and the light is brightest where the finger is.
+                    paintWash(canvas, shapes, dark);
+                    paintGlow(canvas, shapes, shrunk, fingerX, dark);
+                }
 
                 View selected = selectedTab();
                 RectF within = apart && selected != null && selected == search ? circle : shrunk;
@@ -3540,10 +3586,12 @@ public final class GlassTabBar {
                 if (touchGlow > 0f) {
                     outline.set(shrunk);
                     outline.inset(half, half);
+                    paintRimWash(canvas, outline, outline.height() / 2f, dark);
                     paintTouchRim(canvas, outline, outline.height() / 2f, fingerX, dark);
                     if (apart) {
                         outline.set(circle);
                         outline.inset(half, half);
+                        paintRimWash(canvas, outline, outline.height() / 2f, dark);
                         paintTouchRim(canvas, outline, outline.height() / 2f, fingerX, dark);
                     }
                 }
@@ -3635,9 +3683,11 @@ public final class GlassTabBar {
                     }
                 }
                 touchGlow = glowStep(touchGlow, touching ? 1f : 0f, gap);
+                barSwell = swellStep(barSwell, touching ? 1f : 0f, gap);
                 glowMoving = touching || touchGlow > 0.002f;
                 if (!glowMoving) {
                     touchGlow = 0f;
+                    barSwell = 0f;
                     glowAt = 0;
                 }
             }
@@ -3662,6 +3712,29 @@ public final class GlassTabBar {
                 glowPaint.setStyle(Paint.Style.FILL);
                 glowPaint.setAlpha(Math.round(255f * touchGlow * (dark ? GLOW_DARK : GLOW_LIGHT)));
                 canvas.drawPath(shape, glowPaint);
+            }
+
+            /**
+             * Lights all of [shape], the glass, a little, whatever the finger's place: the whole bar brightens under a
+             * finger on it, as the glass on an iPhone does, and not only the part the finger is near. Light on dark glass,
+             * a faint shade on light glass.
+             */
+            private void paintWash(Canvas canvas, Path shape, boolean dark) {
+                glowPaint.setShader(null);
+                glowPaint.setStyle(Paint.Style.FILL);
+                glowPaint.setColor(dark ? 0xffffffff : 0xff000000);
+                glowPaint.setAlpha(Math.round(255f * touchGlow * (dark ? WASH_DARK : WASH_LIGHT)));
+                canvas.drawPath(shape, glowPaint);
+            }
+
+            /** Lights the whole edge of the glass, [edge] with corners of [corner], as {@link #paintWash} lights its face. */
+            private void paintRimWash(Canvas canvas, RectF edge, float corner, boolean dark) {
+                glowRim.setShader(null);
+                glowRim.setStyle(Paint.Style.STROKE);
+                glowRim.setStrokeWidth(Math.max(1f, density * RIM_DP));
+                glowRim.setColor(dark ? 0xffffffff : 0xff000000);
+                glowRim.setAlpha(Math.round(255f * touchGlow * (dark ? RIM_WASH_DARK : RIM_WASH_LIGHT)));
+                canvas.drawRoundRect(edge, corner, corner, glowRim);
             }
 
             /**
@@ -3739,7 +3812,7 @@ public final class GlassTabBar {
                     // ticks for each tab it crosses. Once the finger lifts it slides from here to the tab.
                     float width = targetRight - targetLeft;
                     // The glass leans, so where the finger is on the pill is not where it is on the screen.
-                    float finger = unleanedX(dragX, lean, rect.left, rect.right);
+                    float finger = localX(dragX);
                     float goal = followLeft(finger, width, rect.left + inset, rect.right - inset);
                     // Past the end of what the capsule can reach the finger pulls on it, never past the room at the bar's sides.
                     pullLimit = pullLimitPx(outer, inset, width, density, lean);
@@ -3859,8 +3932,8 @@ public final class GlassTabBar {
                 // Whatever pulled, swelled and leaned it, the capsule stops a few dp short of the bar's own edge, as drawn.
                 if (bubble && (pullSide != 0 || lean != 0f || bubbleNow > 1.02f)) {
                     float edge = density * EDGE_PULL_MARGIN_DP;
-                    float farRight = unleanedX(bar.getWidth() - edge, lean, rect.left, rect.right);
-                    float farLeft = unleanedX(edge, lean, rect.left, rect.right);
+                    float farRight = localX(bar.getWidth() - edge);
+                    float farLeft = localX(edge);
                     if (capsule.right > farRight) capsule.right = Math.max(capsule.left + 1f, farRight);
                     if (capsule.left < farLeft) capsule.left = Math.min(capsule.right - 1f, farLeft);
                 }
@@ -4267,20 +4340,26 @@ public final class GlassTabBar {
             private void holdStill(Canvas canvas) {
                 float scale = bar.getScaleX();
                 float shift = bar.getTranslationX();
-                if (!(scale > 0f) || (scale == 1f && shift == 0f)) return;
-                canvas.translate(stillShift(bar.getPivotX(), scale, shift), 0f);
-                canvas.scale(1f / scale, 1f);
+                float scaleY = bar.getScaleY();
+                boolean level = !(scaleY > 0f) || scaleY == 1f;
+                if (!(scale > 0f) || (scale == 1f && shift == 0f && level)) return;
+                canvas.translate(stillShift(bar.getPivotX(), scale, shift), level ? 0f : stillShift(bar.getPivotY(), scaleY, 0f));
+                canvas.scale(1f / scale, level ? 1f : 1f / scaleY);
             }
 
             /** Tells [made] where the bar's lean puts the screen, so it draws the backdrop where it is on the screen. */
             private void holdStill(GlassLens made) {
                 float scale = bar.getScaleX();
                 float shift = bar.getTranslationX();
+                float scaleY = bar.getScaleY();
+                boolean level = !(scaleY > 0f) || scaleY == 1f;
                 if (!(scale > 0f) || (scale == 1f && shift == 0f)) {
                     made.still(0f, 1f);
-                    return;
+                } else {
+                    made.still(stillShift(bar.getPivotX(), scale, shift), 1f / scale);
                 }
-                made.still(stillShift(bar.getPivotX(), scale, shift), 1f / scale);
+                if (level) made.stillY(0f, 1f);
+                else made.stillY(stillShift(bar.getPivotY(), scaleY, 0f), 1f / scaleY);
             }
 
             private long lastRecorded;
@@ -4743,13 +4822,21 @@ public final class GlassTabBar {
     }
 
     /** How much larger the liquid look's bubble is while it moves between tabs, and under a finger (#289). */
-    static final float BUBBLE_SWELL = 0.08f;
+    static final float BUBBLE_SWELL = 0.04f;
     /**
-     * How much bigger the bubble is while a finger holds it, like a lens lifted off the glass: a little, as on an iPhone
-     * (about a tenth), where the capsule that sits flush in the bar swells to a hair of the bar's edge and stays inside
-     * it. It grows across and up and down by the same share, never past {@link #SWELL_RIM_DP} short of the pill's edge.
+     * How much bigger the bubble is than the bar around it while a finger holds it: only a little (the whole bar swells
+     * with it, {@link #BAR_SWELL}), as on an iPhone, where the capsule that sits flush in the bar stays inside it. It
+     * grows across and up and down by the same share, never past {@link #SWELL_RIM_DP} short of the pill's edge.
      */
-    static final float BUBBLE_HELD_SWELL = 0.10f;
+    static final float BUBBLE_HELD_SWELL = 0.05f;
+    /**
+     * How much the whole bar swells while a finger is on it, the glass, its tabs and the capsule together, as the bar on
+     * an iPhone does when it is pressed or slid along (a clip of Instagram's measures a little under a tenth). It comes
+     * up over {@link #BAR_SWELL_ATTACK_MS} and settles back over {@link #BAR_SWELL_RELEASE_MS}.
+     */
+    static final float BAR_SWELL = 0.08f;
+    static final float BAR_SWELL_ATTACK_MS = 70f;
+    static final float BAR_SWELL_RELEASE_MS = 150f;
     /** How far short of the pill's own edge, in dp, a swollen capsule stops (a resting one is {@link #HIGHLIGHT_INSET_DP} in). */
     static final float SWELL_RIM_DP = 1.5f;
 
@@ -4847,7 +4934,7 @@ public final class GlassTabBar {
      * springs back, a touch past, and settles. The most it reaches, in dp, is this, and never more than the
      * room the bar leaves at its sides once the pill's own lean is taken out of it.
      */
-    static final float EDGE_PULL_MAX_DP = 22f;
+    static final float EDGE_PULL_MAX_DP = 10f;
     /** How hard the capsule is to pull: at 0.55 a drag as long as the limit pulls it just over a third of the way there. */
     static final float EDGE_PULL_RUBBER = 0.55f;
     /** The share of the pull the capsule's leading edge reaches out by. */
@@ -4993,6 +5080,18 @@ public final class GlassTabBar {
         return far + (x - far - dir * LEAN_FAR * pull) / scale;
     }
 
+    /** Where on the bar, laid out, the drawn [x] is when the whole bar is swollen by [swell] about [middle]: the swelling the other way. */
+    static float unswelledX(float x, float middle, float swell) {
+        if (!(swell > 0f) || swell == 1f) return x;
+        return middle + (x - middle) / swell;
+    }
+
+    /** The whole bar's swell [step] ms on, from [swell] toward [want] (0 or 1): quick up, quicker down. */
+    static float swellStep(float swell, float want, float gapMs) {
+        float tau = want > swell ? BAR_SWELL_ATTACK_MS : BAR_SWELL_RELEASE_MS;
+        return want + (swell - want) * (float) Math.exp(-Math.max(0f, gapMs) / tau);
+    }
+
     /**
      * How far the capsule is pulled, in the same units as [overdrag] and [limit], by a finger [overdrag] past where
      * the capsule can go: the iOS rubber band, which gives at first almost as far as the finger goes and then
@@ -5042,8 +5141,13 @@ public final class GlassTabBar {
     static final float GLOW_RELEASE_MS = 360f;
     static final float GLOW_FOLLOW_MS = 55f;
     /** How far the light reaches, and how far the rim's light does, in the pill's heights. */
-    static final float GLOW_RADIUS_H = 1.15f;
-    static final float GLOW_RIM_H = 1.7f;
+    static final float GLOW_RADIUS_H = 1.5f;
+    static final float GLOW_RIM_H = 2.4f;
+    /** How much the whole glass, and its whole edge, lights up under a finger wherever it is, on dark glass and on light. */
+    static final float WASH_DARK = 0.10f;
+    static final float WASH_LIGHT = 0.05f;
+    static final float RIM_WASH_DARK = 0.30f;
+    static final float RIM_WASH_LIGHT = 0.12f;
     /** The light's strength at the finger, as a share of full, on dark glass and on light glass, which shows a faint shade. */
     static final float GLOW_DARK = 0.30f;
     static final float GLOW_LIGHT = 0.12f;

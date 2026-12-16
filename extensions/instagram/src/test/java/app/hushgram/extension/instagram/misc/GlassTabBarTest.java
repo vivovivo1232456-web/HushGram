@@ -77,6 +77,7 @@ public class GlassTabBarTest {
     @After public void resetGlassSettings() {
         GlassTabBar.animationsOnForTests = null;
         GlassTabBar.searchInOwnCircle = false;
+        GlassTabBar.compactRowOnScroll = false;
         Settings.GLASS_TAB_BAR.resetToDefault();
         Settings.GLASS_TAB_BAR_BLUR.resetToDefault();
         Settings.GLASS_TAB_BAR_FLOAT.resetToDefault();
@@ -1576,6 +1577,39 @@ public class GlassTabBarTest {
                 ReflectionHelpers.ClassParameter.from(boolean.class, true));
     }
 
+    /**
+     * The whole bar swells under a finger by {@link GlassTabBar#BAR_SWELL}, about the pill's middle, quickly up and
+     * quicker down, and a finger on the screen is mapped back through the swell and then the lean to where it is on the bar.
+     */
+    @Test
+    public void theWholeBarSwellsUnderAFingerAndTheFingerIsMappedBack() {
+        assertEquals("no time, no change", 0.4f, GlassTabBar.swellStep(0.4f, 1f, 0f), 0f);
+        assertTrue("up faster than the glow", GlassTabBar.swellStep(0f, 1f, 90f) > GlassTabBar.glowStep(0f, 1f, 90f));
+        assertTrue("down faster than the glow", GlassTabBar.swellStep(1f, 0f, 90f) < GlassTabBar.glowStep(1f, 0f, 90f));
+        assertTrue("and gets there", GlassTabBar.swellStep(0f, 1f, 1000f) > 0.999f);
+        assertTrue("about a tenth, a little under it", GlassTabBar.BAR_SWELL > 0.05f && GlassTabBar.BAR_SWELL <= 0.12f);
+        assertEquals("no swell, no change", 123f, GlassTabBar.unswelledX(123f, 200f, 1f), 0f);
+        assertEquals("the middle stays", 200f, GlassTabBar.unswelledX(200f, 200f, 1.08f), 0.0001f);
+        float left = 40f;
+        float right = 360f;
+        float middle = (left + right) / 2f;
+        float swell = 1f + GlassTabBar.BAR_SWELL;
+        for (float lean : new float[]{0f, 12f, -7f}) {
+            for (float x : new float[]{left, 100f, middle, 300f, right}) {
+                // Swollen about the middle, then leaned, is what the bar is carried by...
+                float drawn = GlassTabBar.leanedX(middle + (x - middle) * swell, lean, left, right);
+                // ...and one stretch about the lean's pivot and one shift, as carryLean sets on the bar.
+                float stretch = lean == 0f ? 1f : 1f + (GlassTabBar.LEAN_NEAR - GlassTabBar.LEAN_FAR) * Math.abs(lean) / (right - left);
+                float shift = lean == 0f ? 0f : (lean > 0f ? 1f : -1f) * GlassTabBar.LEAN_FAR * Math.abs(lean);
+                float pivot = lean == 0f ? middle : lean > 0f ? left : right;
+                if (lean != 0f) shift += (middle - pivot) * stretch * (1f - swell);
+                assertEquals("carried as set on the bar", drawn, pivot + (x - pivot) * stretch * swell + shift, 0.001f);
+                // And a finger drawn there is mapped back to where it is on the bar.
+                assertEquals("mapped back", x, GlassTabBar.unswelledX(GlassTabBar.unleanedX(drawn, lean, left, right), middle, swell), 0.001f);
+            }
+        }
+    }
+
     /** A finger's light comes on quickly, fades slowly, sits level with the finger but toward the middle, and falls off to nothing. */
     @Test
     public void aFingersLightComesOnFastAndFadesSlowly() {
@@ -2049,6 +2083,7 @@ public class GlassTabBarTest {
     @Config(sdk = 29, qualifiers = "en-rUS-w411dp-h891dp-xhdpi")
     public void theCompactRowKeepsTheOpenTabAndSearchAndGrowsBackWhole() throws Exception {
         GlassTabBar.animationsOnForTests = false;
+        GlassTabBar.compactRowOnScroll = true;
         GlassTabBar.searchInOwnCircle = true;
         for (boolean rtl : new boolean[]{false, true}) {
             try (GlassHost host = new GlassHost(Color.BLACK, true, GlassHeight.STANDARD, rtl, false)) {
@@ -2109,6 +2144,7 @@ public class GlassTabBarTest {
     @Config(sdk = 29, qualifiers = "en-rUS-w411dp-h891dp-xhdpi")
     public void offOrPausedTheLiquidLookLeavesEveryTabWhereItWas() {
         GlassTabBar.animationsOnForTests = false;
+        GlassTabBar.compactRowOnScroll = true;
         GlassTabBar.searchInOwnCircle = true;
         for (boolean on : new boolean[]{false, true}) {
             try (GlassHost host = new GlassHost(Color.BLACK, true, GlassHeight.STANDARD, false, false)) {
@@ -2148,6 +2184,7 @@ public class GlassTabBarTest {
     @Config(sdk = 29, qualifiers = "en-rUS-w411dp-h891dp-xhdpi")
     public void keepThePillFullSizeLeavesTheScrollAlone() {
         GlassTabBar.animationsOnForTests = false;
+        GlassTabBar.compactRowOnScroll = true;
         GlassTabBar.searchInOwnCircle = true;
         for (boolean keep : new boolean[]{false, true}) {
             try (GlassHost host = new GlassHost(Color.BLACK, true, GlassHeight.STANDARD, false, false)) {
@@ -2164,6 +2201,32 @@ public class GlassTabBarTest {
                     assertSame(host.glass(), ReflectionHelpers.getField(hide, "shrinker"));
                 }
             }
+        }
+    }
+
+    /**
+     * The liquid bar's scroll down makes the whole bar smaller toward its bottom edge, with every tab kept, and a scroll
+     * up brings it back, as the bar on an iPhone does. With Keep the pill full size on, nothing shrinks.
+     */
+    @Test
+    @Config(sdk = 29, qualifiers = "en-rUS-w411dp-h891dp-xhdpi")
+    public void theLiquidBarScalesDownAsYouScrollAndKeepsEveryTab() {
+        GlassTabBar.animationsOnForTests = false;
+        try (GlassHost host = new GlassHost(Color.BLACK, true, GlassHeight.STANDARD, false, false)) {
+            Settings.GLASS_TAB_BAR_LIQUID.save(true);
+            GlassTabBar.apply(host.activity);
+            host.frame();
+            GlassScrollHide.Shrinker shrinker = (GlassScrollHide.Shrinker) host.glass();
+            int tabs = host.bar.getChildCount();
+            assertTrue(shrinker.shrink(true, true));
+            assertEquals(GlassTabBar.LIQUID_SHRUNK_SCALE, host.bar.getScaleX(), 0f);
+            assertEquals(GlassTabBar.LIQUID_SHRUNK_SCALE, host.bar.getScaleY(), 0f);
+            assertTrue("toward the bottom", host.bar.getPivotY() > host.bar.getHeight() / 2f);
+            host.frame();
+            for (int i = 0; i < tabs; i++) assertEquals(View.VISIBLE, host.bar.getChildAt(i).getVisibility());
+            assertTrue(shrinker.shrink(false, true));
+            assertEquals(1f, host.bar.getScaleX(), 0f);
+            assertEquals(1f, host.bar.getScaleY(), 0f);
         }
     }
 
@@ -2699,7 +2762,7 @@ public class GlassTabBarTest {
                         float now = ReflectionHelpers.getField(pill, "bubbleNow");
                         if (liquid) {
                             assertEquals(where + ": swollen mid-slide", 1f + GlassTabBar.BUBBLE_SWELL, now, 0.01f);
-                            assertTrue(where + ": taller", capsule.height() > restHeight * 1.05f);
+                            assertTrue(where + ": taller", capsule.height() > restHeight * 1.02f);
                             assertTrue(where + ": the rim and gradient were made", (int) ReflectionHelpers.getField(pill, "bubbleShade") != 0);
                             if (base == Color.BLACK) {
                                 int x = Math.round(capsule.centerX());
@@ -2979,7 +3042,7 @@ public class GlassTabBarTest {
     /** A press swells the capsule only a little, as an iPhone's does, and a slide a little less than that. */
     @Test
     public void aPressSwellsTheCapsuleOnlyALittle() {
-        assertTrue(GlassTabBar.BUBBLE_HELD_SWELL > 0.05f && GlassTabBar.BUBBLE_HELD_SWELL <= 0.12f);
+        assertTrue(GlassTabBar.BUBBLE_HELD_SWELL >= 0.03f && GlassTabBar.BUBBLE_HELD_SWELL <= 0.12f);
         assertTrue(GlassTabBar.BUBBLE_SWELL > 0f && GlassTabBar.BUBBLE_SWELL <= GlassTabBar.BUBBLE_HELD_SWELL);
         assertTrue("the pull leaves room for a held capsule", GlassTabBar.PULL_ROOM_SWELL >= GlassTabBar.BUBBLE_HELD_SWELL);
     }

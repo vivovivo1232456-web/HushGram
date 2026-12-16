@@ -238,8 +238,16 @@ public final class GlassLens {
         stillStretch = stretch;
     }
 
+    /** The same up and down, for a bar that is scaled too (the swell under a finger): [shift] px down and [stretch] times as tall. */
+    void stillY(float shift, float stretch) {
+        stillShiftY = shift;
+        stillStretchY = stretch;
+    }
+
     private float stillShift;
     private float stillStretch = 1f;
+    private float stillShiftY;
+    private float stillStretchY = 1f;
 
     /** How much the lens is moving, from 0 at rest to 1 at speed, which the edge lens bends and smears by. */
     void energy(float moving) {
@@ -306,8 +314,8 @@ public final class GlassLens {
             layer.setRenderEffect(RenderEffect.createRuntimeShaderEffect(lens, "content"));
             Canvas recording = layer.beginRecording(width, height);
             try {
-                recording.translate(stillShift, 0f);
-                recording.scale(stillStretch, 1f);
+                recording.translate(stillShift, stillShiftY);
+                recording.scale(stillStretch, stillStretchY);
                 recording.translate(nodeLeft, nodeTop);
                 recording.scale(downsample, downsample);
                 recording.drawRenderNode(backdrop);

@@ -80,6 +80,14 @@ final class GlassTabSlide {
         /** The finger that was down on the pill is up, or the system took the gesture away: the light fades. */
         default void touchEnd() {
         }
+
+        /**
+         * Where [x], in the bar's pixels as a finger has them on the screen, is on the bar as it is laid out, once
+         * what the glass did to the bar (its lean, the swell under a finger) is taken out. Where its tabs are.
+         */
+        default float local(float x) {
+            return x;
+        }
     }
 
     /** Whether a finger that went down on the pill is still down, so the glass shows its light, and where the bar was then. */
@@ -393,7 +401,7 @@ final class GlassTabSlide {
 
     /** Clicks the tab at [x], in the bar's pixels, unless it's already open. */
     private void open(float x) {
-        View tab = tabAt(x);
+        View tab = tabAt(host.local(x));
         if (tab == null || tab.isSelected()) return;
         if (tab.performClick()) HookStatus.counted(FamilyNames.GLASS_TAB_BAR, COUNT_OPENED);
         else HookStatus.counted(FamilyNames.GLASS_TAB_BAR, COUNT_NO_CLICK);
