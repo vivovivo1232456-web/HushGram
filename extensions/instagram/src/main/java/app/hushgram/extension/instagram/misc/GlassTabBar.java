@@ -3263,7 +3263,7 @@ public final class GlassTabBar {
              * The springs the capsule and the bar move on ({@link #springMotion}), when they were last moved on the frame
              * clock, whether they drive the capsule this frame, and the capsule at rest on the selected tab: its edges.
              */
-            private final GlassSprings.Motion motion = new GlassSprings.Motion();
+            private final GlassSprings.Motion springs = new GlassSprings.Motion();
             private long motionAt;
             private boolean springNow;
             private float restLeft, restRight;
@@ -3503,10 +3503,10 @@ public final class GlassTabBar {
                     // The bar is pushed along by the rubber spring, which a finger past the capsule's reach pulls on.
                     float limit = leanLimitPx(outer, density);
                     leanLimit = limit;
-                    lean = Math.max(-limit, Math.min(limit, motion.rubber.value));
-                    leanSpeed = motion.rubber.velocity;
+                    lean = Math.max(-limit, Math.min(limit, springs.rubber.value));
+                    leanSpeed = springs.rubber.velocity;
                     leanAt = 0;
-                    leanMoving = !motion.rubber.atRest();
+                    leanMoving = !springs.rubber.atRest();
                     return;
                 }
                 boolean held = !Float.isNaN(dragX);
@@ -3555,7 +3555,7 @@ public final class GlassTabBar {
                     return;
                 }
                 springNow = false;
-                motion.reset();
+                springs.reset();
                 motionAt = 0;
                 stepPull(0L, 0f, false);
                 stepLean(0L, false);
@@ -3626,7 +3626,7 @@ public final class GlassTabBar {
                 // finger moving most and the other end least, so it is stretched as well as moved, and the tabs on it
                 // go with it, as the icons on an iPhone's bar do ({@link #carryLean}).
                 stepMotion(now, shrunk, compact <= 0f && !(apart && selectedTab() == search));
-                if (springNow) barSwell = Math.max(0f, motion.hold.value);
+                if (springNow) barSwell = Math.max(0f, springs.hold.value);
                 stepLean(now, compact <= 0f);
                 carryLean(rect);
                 // What is behind the glass is drawn once the bar's lean is known, so it holds still under it.
@@ -3687,7 +3687,7 @@ public final class GlassTabBar {
                         paintTouchRim(canvas, outline, outline.height() / 2f, fingerX, dark);
                     }
                 }
-                if (leanMoving || glowMoving || lumaMoving || mix < 1f || (springNow && motion.busy())) invalidateSelf();
+                if (leanMoving || glowMoving || lumaMoving || mix < 1f || (springNow && springs.busy())) invalidateSelf();
             }
 
             /**
@@ -3703,7 +3703,7 @@ public final class GlassTabBar {
                 View selected = selectedTab();
                 springNow = on && springMotion && selected != null && within.width() > 1f;
                 if (!springNow) {
-                    motion.reset();
+                    springs.reset();
                     motionAt = 0;
                     return;
                 }
@@ -3741,18 +3741,18 @@ public final class GlassTabBar {
                 } else if (stay != null) {
                     aim = GlassSprings.clamp(middleOf(stay), min, max);
                 }
-                motion.aim(aim);
-                motion.grip(held || touching, pushed);
+                springs.aim(aim);
+                springs.grip(held || touching, pushed);
                 float seconds = motionAt == 0 ? 0f : Math.min(0.064f, Math.max(0L, now - motionAt) / 1000f);
                 motionAt = now;
                 if (!animationsOn()) {
-                    motion.settle();
+                    springs.settle();
                 } else {
-                    motion.step(seconds, within.width());
+                    springs.step(seconds, within.width());
                 }
                 if (glideTab != null && !touching && Float.isNaN(dragX)) {
                     float reach = glideReach(glideTab);
-                    if (Math.abs(motion.x.value - motion.x.target) <= reach) {
+                    if (Math.abs(springs.x.value - springs.x.target) <= reach) {
                         // The capsule is there: the tab opens, after this frame, from the view's own queue.
                         bar.post(glideLate);
                     }
@@ -4182,10 +4182,10 @@ public final class GlassTabBar {
                 float inset = dp(HIGHLIGHT_INSET_DP);
                 float restWidth = Math.max(1f, targetRight - targetLeft);
                 float restHeight = Math.max(1f, within.height() - 2f * inset);
-                float stretch = Math.max(1f, motion.width.value);
+                float stretch = Math.max(1f, springs.width.value);
                 float width = Math.min(restWidth * stretch, Math.max(1f, within.width() - 2f * inset));
                 float height = restHeight / (float) Math.sqrt(stretch);
-                float middle = GlassSprings.clamp(motion.x.value, within.left + inset + width / 2f, within.right - inset - width / 2f);
+                float middle = GlassSprings.clamp(springs.x.value, within.left + inset + width / 2f, within.right - inset - width / 2f);
                 float centerY = within.centerY();
                 capsule.set(middle - width / 2f, centerY - height / 2f, middle + width / 2f, centerY + height / 2f);
                 corner = Math.min(corner, height / 2f);
@@ -4204,12 +4204,12 @@ public final class GlassTabBar {
                 pullSpeed = 0f;
                 pullSide = 0;
                 int color = mixColor(highlight(fromBase), highlight(base), shadeMix(now));
-                float held = Math.max(0f, Math.min(1f, motion.hold.value));
+                float held = Math.max(0f, Math.min(1f, springs.hold.value));
                 float widerDp = (stretch - 1f) * restWidth / density;
                 float moving = (float) Math.sqrt(Math.min(1f, Math.max(0f, widerDp - 0.3f) / LENS_MOVE_DP));
                 float raw = Math.max(held, moving);
                 paintCapsule(canvas, corner, color, raw * raw * (3f - 2f * raw));
-                if (motion.busy()) invalidateSelf();
+                if (springs.busy()) invalidateSelf();
             }
 
             /**
