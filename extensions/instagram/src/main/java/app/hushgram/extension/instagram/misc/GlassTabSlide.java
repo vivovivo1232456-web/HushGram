@@ -88,7 +88,31 @@ final class GlassTabSlide {
         default float local(float x) {
             return x;
         }
+
+        /**
+         * A tab [tab] was tapped, and the capsule is to glide to it before it opens. Answers whether the glass took
+         * that on: it then runs [open] once the capsule is there (or soon enough if it never is), and the tap is not
+         * opened here. False leaves the tap to open as it would have.
+         */
+        default boolean glideTo(View tab, Runnable open) {
+            return false;
+        }
+
+        /** A new finger has landed: a tap still gliding to its tab opens now. */
+        default void glideNow() {
+        }
+
+        /** The tab [tab] was clicked by a slide or a tap that waited for the capsule. */
+        default void opened(View tab) {
+        }
     }
+
+    /**
+     * Whether a tap on a tab other than the open one waits for the capsule to glide to it before it opens, as the tab
+     * bar of southstar21's patch does, so Instagram's pause as it builds the page doesn't land on the glide. Swapped in tests.
+     */
+    static volatile boolean switchAfterGlide = true;
+    static final String COUNT_GLIDED = "Tab opened after the glide";
 
     /** Whether a finger that went down on the pill is still down, so the glass shows its light, and where the bar was then. */
     private boolean glowing;
@@ -124,6 +148,8 @@ final class GlassTabSlide {
     private float barLeft;
     /** Whether the tab under the finger as it went down has a long press of its own. */
     private boolean tabHolds;
+    /** The tab the finger went down on. A tap opens it after the capsule's glide only if the finger lifts on it too. */
+    @Nullable private View downTab;
 
     /**
      * @param bar     the tab bar, whose children are the tabs
@@ -227,6 +253,8 @@ final class GlassTabSlide {
         int action = event.getActionMasked();
         light(event, action);
         if (action == MotionEvent.ACTION_DOWN) {
+            // A tap that was still waiting for the capsule opens before this finger does anything.
+            host.glideNow();
             // A slide whose end never came lets the highlight go back first.
             if (state == SLIDING) host.follow(Float.NaN);
             state = IDLE;
@@ -243,7 +271,8 @@ final class GlassTabSlide {
                 return true;
             }
             if (!slides || !host.onPill(x, y)) return false;
-            View tab = tabAt(x);
+            View tab = tabAt(host.local(x));
+            downTab = tab;
             tabHolds = tab != null && tab.isLongClickable();
             barLeft = place[0];
             downX = event.getRawX();
@@ -255,6 +284,10 @@ final class GlassTabSlide {
         switch (state) {
             case WATCHING:
                 if (ends || action == MotionEvent.ACTION_POINTER_DOWN || !running.getAsBoolean()) {
+                    if (action == MotionEvent.ACTION_UP && running.getAsBoolean() && deferTap(event, inner)) {
+                        state = IDLE;
+                        return true;
+                    }
                     state = ends ? IDLE : REFUSED;
                     return false;
                 }
@@ -405,6 +438,36 @@ final class GlassTabSlide {
         if (tab == null || tab.isSelected()) return;
         if (tab.performClick()) HookStatus.counted(FamilyNames.GLASS_TAB_BAR, COUNT_OPENED);
         else HookStatus.counted(FamilyNames.GLASS_TAB_BAR, COUNT_NO_CLICK);
+        host.opened(tab);
+    }
+
+    /**
+     * A finger that went down on a tab and came up on it in a short tap, on a tab that isn't the open one: the glass is
+     * asked to glide the capsule to it first and open it then. Instagram is given a cancel, as for a slide, so the tab
+     * doesn't click on its own as well. Answers whether it did that; if not, the tap is Instagram's as it was.
+     */
+    private boolean deferTap(MotionEvent event, Window.Callback inner) {
+        if (!switchAfterGlide || !slides) return false;
+        if (event.getEventTime() - event.getDownTime() >= ViewConfiguration.getLongPressTimeout()) return false;
+        View tab = tabAt(host.local(event.getRawX() - barLeft));
+        if (tab == null || tab != downTab || tab.isSelected() || !tab.isEnabled() || !tab.hasOnClickListeners()) return false;
+        if (!host.glideTo(tab, () -> openAfterGlide(tab))) return false;
+        MotionEvent cancel = MotionEvent.obtain(event);
+        cancel.setAction(MotionEvent.ACTION_CANCEL);
+        try {
+            inner.dispatchTouchEvent(cancel);
+        } finally {
+            cancel.recycle();
+        }
+        return true;
+    }
+
+    /** Clicks [tab], tapped and waited for, unless it was opened some other way meanwhile or left the bar. */
+    private void openAfterGlide(View tab) {
+        if (tab.getParent() != bar || !tab.isAttachedToWindow() || tab.isSelected()) return;
+        if (tab.performClick()) HookStatus.counted(FamilyNames.GLASS_TAB_BAR, COUNT_GLIDED);
+        else HookStatus.counted(FamilyNames.GLASS_TAB_BAR, COUNT_NO_CLICK);
+        host.opened(tab);
     }
 
     /** The shown tab at [x], in the bar's pixels, or the nearest one when [x] is past the ends, or null with none. */

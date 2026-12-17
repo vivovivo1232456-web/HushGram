@@ -1047,6 +1047,22 @@ public final class GlassTabBar {
      * whole bar scales down a little with every tab kept, as Instagram's bar on an iPhone does. Swapped in tests.
      */
     static volatile boolean compactRowOnScroll = false;
+    /**
+     * Whether the liquid bar's capsule and bar move on springs ({@link GlassSprings}), the way the tab bar of southstar21's
+     * patch bundle moves: the capsule's middle is one spring that runs after a finger, from the moment it lands, or after its
+     * tab, stretching with its speed; the whole bar swells a little on another while a finger holds it and is pushed
+     * sideways like a rubber band by a finger that goes past the capsule's reach; a tab that is tapped opens once the capsule
+     * has glided to it. Off, the capsule slides between tabs on the timed slide it had before. Swapped in tests.
+     */
+    static volatile boolean springMotion = true;
+    /** How many dp wider the whole bar is while a finger holds it out all the way, and taller by the same share. */
+    static final float BAR_SWELL_DP = 10f;
+    /** How long, in ms, a tapped tab waits for the capsule to glide to it before it opens anyway. */
+    static final long GLIDE_MAX_MS = 500L;
+    /** How long, in ms, the capsule stays on a tab that was just opened while Instagram has not marked it selected yet. */
+    static final long GLIDE_STAY_MS = 700L;
+    /** How near the capsule has to be to a tapped tab for it to open, as a share of the gap between two tabs. */
+    static final float GLIDE_ARRIVED = 0.2f;
     /** How long the liquid bar takes to shrink to its compact row, and to grow back. */
     static final long COMPACT_MS = 260;
     /** How small the standard pill gets as a list scrolls down (#638), against its full size. */
@@ -1812,6 +1828,15 @@ public final class GlassTabBar {
         private float touchX, touchY;
         private boolean touching;
         /**
+         * A tapped tab that opens once the capsule has glided to it, and what opens it (Switch after the glide), and the tab
+         * the capsule stays on until Instagram marks it selected, and until when, on the uptime clock.
+         */
+        @Nullable private View glideTab;
+        @Nullable private Runnable glideOpen;
+        @Nullable private View stayTab;
+        private long stayUntil;
+        private final Runnable glideLate = this::openGlide;
+        /**
          * The colour the glass had before it changed shade, and when it began to fade into [base] on the frame clock,
          * 0 when it isn't changing. The glass goes from light to dark and back over {@link #SHADE_FADE_MS}, not at once.
          */
@@ -2313,6 +2338,47 @@ public final class GlassTabBar {
         @Override public void touchEnd() {
             touching = false;
             bar.invalidate();
+        }
+
+        @Override public boolean glideTo(View tab, Runnable open) {
+            if (!springMotion || !liquidNow() || !animationsOn() || !pill.springNow || tab.getParent() != bar) return false;
+            // A tap still gliding opens its tab before this one starts to.
+            openGlide();
+            glideTab = tab;
+            glideOpen = open;
+            bar.removeCallbacks(glideLate);
+            bar.postDelayed(glideLate, GLIDE_MAX_MS);
+            bar.invalidate();
+            return true;
+        }
+
+        @Override public void glideNow() {
+            openGlide();
+        }
+
+        @Override public void opened(View tab) {
+            if (tab == null || tab.isSelected()) return;
+            // Instagram marks a tab selected a moment after its click: the capsule waits on it till then.
+            stayTab = tab;
+            stayUntil = SystemClock.uptimeMillis() + GLIDE_STAY_MS;
+            bar.invalidate();
+        }
+
+        /** Opens the tab that was tapped and waited for the capsule, now, or does nothing with none waiting. */
+        private void openGlide() {
+            Runnable open = glideOpen;
+            glideOpen = null;
+            glideTab = null;
+            bar.removeCallbacks(glideLate);
+            if (open != null) open.run();
+        }
+
+        /** Lets go of a tap that was waiting for the capsule, unopened. */
+        private void dropGlide() {
+            glideOpen = null;
+            glideTab = null;
+            stayTab = null;
+            bar.removeCallbacks(glideLate);
         }
 
         /**
@@ -3107,6 +3173,7 @@ public final class GlassTabBar {
             showAgain();
             bar.getViewTreeObserver().removeOnPreDrawListener(this);
             // A lean in the middle of its spring would be carried to wherever Instagram mounts the bar next.
+            dropGlide();
             pill.dropLean();
             // A catch-up waiting in the queue would hold this bar after it's gone; the next frame
             // after it comes back arranges another.
@@ -3124,6 +3191,7 @@ public final class GlassTabBar {
             scaling = null;
             if (shrinking != null) shrinking.cancel();
             if (!liquid) scaleTo(1f);
+            dropGlide();
             pill.dropLean();
             pill.discard();
         }
@@ -3191,6 +3259,14 @@ public final class GlassTabBar {
             float leanScaleY = 1f;
             /** How far the whole bar has swollen under a finger, 0 to 1 of {@link #BAR_SWELL}. */
             private float barSwell;
+            /**
+             * The springs the capsule and the bar move on ({@link #springMotion}), when they were last moved on the frame
+             * clock, whether they drive the capsule this frame, and the capsule at rest on the selected tab: its edges.
+             */
+            private final GlassSprings.Motion motion = new GlassSprings.Motion();
+            private long motionAt;
+            private boolean springNow;
+            private float restLeft, restRight;
             /**
              * The light under a finger on the pill: how strong it is, 0 to 1, where it sits, in the bar's pixels, when it was
              * last moved, and whether it still is. Its paints, and its gradients, made once for each shade.
@@ -3371,7 +3447,8 @@ public final class GlassTabBar {
                 }
                 // The whole bar swells while a finger is on it, about the middle of the pill, and the lean is carried on
                 // top of that: swelling first and leaning after is one stretch about the lean's pivot and one shift.
-                float swell = wide && barSwell > 0.002f ? 1f + BAR_SWELL * barSwell : 1f;
+                float gain = springNow ? BAR_SWELL_DP * density / Math.max(1f, pillArea == null ? 1f : pillArea.width()) : BAR_SWELL;
+                float swell = wide && barSwell > 0.002f ? 1f + gain * barSwell : 1f;
                 float scaleX = stretch * swell;
                 float pivotX = pivot;
                 if (swell != 1f) {
@@ -3422,6 +3499,16 @@ public final class GlassTabBar {
              * rings a little before it settles. [active] is false where there's no bubble to lean with.
              */
             private void stepLean(long now, boolean active) {
+                if (springNow && active) {
+                    // The bar is pushed along by the rubber spring, which a finger past the capsule's reach pulls on.
+                    float limit = leanLimitPx(outer, density);
+                    leanLimit = limit;
+                    lean = Math.max(-limit, Math.min(limit, motion.rubber.value));
+                    leanSpeed = motion.rubber.velocity;
+                    leanAt = 0;
+                    leanMoving = !motion.rubber.atRest();
+                    return;
+                }
                 boolean held = !Float.isNaN(dragX);
                 float want = 0f;
                 if (active && held) {
@@ -3467,6 +3554,9 @@ public final class GlassTabBar {
                     drawLiquid(canvas);
                     return;
                 }
+                springNow = false;
+                motion.reset();
+                motionAt = 0;
                 stepPull(0L, 0f, false);
                 stepLean(0L, false);
                 carryLean(null);
@@ -3535,6 +3625,8 @@ public final class GlassTabBar {
                 // A finger sliding along the bar pulls the glass toward it: the pill leans that way, its end by the
                 // finger moving most and the other end least, so it is stretched as well as moved, and the tabs on it
                 // go with it, as the icons on an iPhone's bar do ({@link #carryLean}).
+                stepMotion(now, shrunk, compact <= 0f && !(apart && selectedTab() == search));
+                if (springNow) barSwell = Math.max(0f, motion.hold.value);
                 stepLean(now, compact <= 0f);
                 carryLean(rect);
                 // What is behind the glass is drawn once the bar's lean is known, so it holds still under it.
@@ -3595,7 +3687,92 @@ public final class GlassTabBar {
                         paintTouchRim(canvas, outline, outline.height() / 2f, fingerX, dark);
                     }
                 }
-                if (leanMoving || glowMoving || lumaMoving || mix < 1f) invalidateSelf();
+                if (leanMoving || glowMoving || lumaMoving || mix < 1f || (springNow && motion.busy())) invalidateSelf();
+            }
+
+            /**
+             * Moves the springs the capsule and the bar run on ({@link #springMotion}) on to [now] and says where they are
+             * sent: the capsule's middle goes after a finger down on the pill from the moment it lands, kept where the capsule
+             * can reach ({@link GlassSprings#clamp}), or after the tab that was tapped and is about to open, or the one just
+             * opened and not yet marked selected, or the selected tab. The bar is held out while a finger is on it, and pushed
+             * sideways by the part of the way the finger has gone past where the capsule can. [within] is the pill the
+             * capsule is in and [on] says whether the springs drive it at all this frame (not on the way to the compact row,
+             * or with Search in a circle of its own, nor with the springs switched off).
+             */
+            private void stepMotion(long now, RectF within, boolean on) {
+                View selected = selectedTab();
+                springNow = on && springMotion && selected != null && within.width() > 1f;
+                if (!springNow) {
+                    motion.reset();
+                    motionAt = 0;
+                    return;
+                }
+                float inset = dp(HIGHLIGHT_INSET_DP);
+                float grow = dp(HIGHLIGHT_GROW_DP);
+                restLeft = Math.max(within.left + inset, selected.getLeft() + selected.getTranslationX() - grow);
+                restRight = Math.min(within.right - inset, selected.getRight() + selected.getTranslationX() + grow);
+                float restWidth = Math.max(1f, restRight - restLeft);
+                float min = within.left + inset + restWidth / 2f;
+                float max = within.right - inset - restWidth / 2f;
+                float aim = (restLeft + restRight) / 2f;
+                boolean held = false;
+                float pushed = 0f;
+                boolean ours = bar.getScaleX() == leanScale && bar.getScaleY() == leanScaleY;
+                long uptime = SystemClock.uptimeMillis();
+                View stay = stayTab;
+                if (stay != null && (stay.isSelected() || uptime >= stayUntil || stay.getParent() != bar)) {
+                    stayTab = null;
+                    stay = null;
+                }
+                if (!Float.isNaN(dragX)) {
+                    // The finger on the pill is not where it is on the screen, as the bar leans and swells under it.
+                    float finger = localX(dragX);
+                    aim = GlassSprings.clamp(finger, min, max);
+                    held = true;
+                    float over = finger - aim;
+                    float dead = density * EDGE_PULL_DEAD_DP;
+                    over = Math.abs(over) <= dead ? 0f : over - Math.signum(over) * dead;
+                    pushed = GlassSprings.rubberBand(over, leanLimitPx(outer, density), EDGE_PULL_RUBBER);
+                } else if (touching && ours) {
+                    aim = GlassSprings.clamp(localX(touchX), min, max);
+                    held = true;
+                } else if (glideTab != null && glideTab.getParent() == bar) {
+                    aim = GlassSprings.clamp(middleOf(glideTab), min, max);
+                } else if (stay != null) {
+                    aim = GlassSprings.clamp(middleOf(stay), min, max);
+                }
+                motion.aim(aim);
+                motion.grip(held || touching, pushed);
+                float seconds = motionAt == 0 ? 0f : Math.min(0.064f, Math.max(0L, now - motionAt) / 1000f);
+                motionAt = now;
+                if (!animationsOn()) {
+                    motion.settle();
+                } else {
+                    motion.step(seconds, within.width());
+                }
+                if (glideTab != null && !touching && Float.isNaN(dragX)) {
+                    float reach = glideReach(glideTab);
+                    if (Math.abs(motion.x.value - motion.x.target) <= reach) {
+                        // The capsule is there: the tab opens, after this frame, from the view's own queue.
+                        bar.post(glideLate);
+                    }
+                }
+            }
+
+            /** Where [tab]'s middle is, in the bar's pixels as it is laid out. */
+            private float middleOf(View tab) {
+                return tab.getLeft() + tab.getTranslationX() + tab.getWidth() / 2f;
+            }
+
+            /** How near, in px, the capsule has to be to [tab] for it to open: a share of the gap between two tabs. */
+            private float glideReach(View tab) {
+                int shown = 0;
+                for (int i = 0; i < bar.getChildCount(); i++) {
+                    View child = bar.getChildAt(i);
+                    if (child.getVisibility() == View.VISIBLE && child.getWidth() > 0) shown++;
+                }
+                float gap = rect.width() / Math.max(2, shown);
+                return GLIDE_ARRIVED * gap;
             }
 
             /**
@@ -3799,6 +3976,10 @@ public final class GlassTabBar {
                 float targetLeft = Math.max(within.left + inset, selected.getLeft() + selected.getTranslationX() - grow);
                 float targetRight = Math.min(within.right - inset, selected.getRight() + selected.getTranslationX() + grow);
                 long now = AnimationUtils.currentAnimationTimeMillis();
+                if (springNow && share >= 1f) {
+                    drawSpringCapsule(canvas, within, corner, now, targetLeft, targetRight);
+                    return;
+                }
                 float pullWant = 0f;
                 if (Float.isNaN(dragX)) {
                     chaseLeft = Float.NaN;
@@ -3987,6 +4168,48 @@ public final class GlassTabBar {
                 boolean chasing = bubble && !Float.isNaN(chaseLeft) && Math.abs(chaseGoal - chaseLeft) > 0.5f;
                 boolean swelling = bubble && heldAt != 0 && now - heldAt < SPRING_MS;
                 if (stretching || chasing || swelling || layerOn || (bubble && pullSide != 0) || elapsed < (bubble ? SPRING_MS : SLIDE_MS)) invalidateSelf();
+            }
+
+            /**
+             * The capsule on its springs ({@link #springMotion}, {@link #stepMotion}): its middle is where the capsule's
+             * spring is, kept inside the pill so it never comes out of its ends, and it is as wide as the spring that
+             * stretches it with its speed says and as high as that leaves it, so what it gains across it gives up in
+             * height, as a drop of liquid does. The whole bar swelling under a finger carries it, so it needs no swell of
+             * its own. [targetLeft] and [targetRight] are its edges at rest on the selected tab.
+             */
+            private void drawSpringCapsule(Canvas canvas, RectF within, float corner, long now, float targetLeft,
+                    float targetRight) {
+                float inset = dp(HIGHLIGHT_INSET_DP);
+                float restWidth = Math.max(1f, targetRight - targetLeft);
+                float restHeight = Math.max(1f, within.height() - 2f * inset);
+                float stretch = Math.max(1f, motion.width.value);
+                float width = Math.min(restWidth * stretch, Math.max(1f, within.width() - 2f * inset));
+                float height = restHeight / (float) Math.sqrt(stretch);
+                float middle = GlassSprings.clamp(motion.x.value, within.left + inset + width / 2f, within.right - inset - width / 2f);
+                float centerY = within.centerY();
+                capsule.set(middle - width / 2f, centerY - height / 2f, middle + width / 2f, centerY + height / 2f);
+                corner = Math.min(corner, height / 2f);
+                // The tab the capsule is over ticks under a sliding finger, one tick for each tab it passes. Landing on a tab,
+                // and a glide after a tap or a lift, are silent but keep the tab it is over, so the next slide doesn't tick for it.
+                tickedThisSlide = Float.isNaN(dragX);
+                tick(middle);
+                // What the old slide kept is kept level with where the capsule is, in case the springs are handed back to it.
+                fromLeft = nowLeft = toLeft = middle - width / 2f;
+                fromRight = nowRight = toRight = middle + width / 2f;
+                slideStart = now - SPRING_MS;
+                chaseLeft = Float.NaN;
+                heldAt = 0;
+                bubbleNow = bubbleFrom = 1f;
+                pull = 0f;
+                pullSpeed = 0f;
+                pullSide = 0;
+                int color = mixColor(highlight(fromBase), highlight(base), shadeMix(now));
+                float held = Math.max(0f, Math.min(1f, motion.hold.value));
+                float widerDp = (stretch - 1f) * restWidth / density;
+                float moving = (float) Math.sqrt(Math.min(1f, Math.max(0f, widerDp - 0.3f) / LENS_MOVE_DP));
+                float raw = Math.max(held, moving);
+                paintCapsule(canvas, corner, color, raw * raw * (3f - 2f * raw));
+                if (motion.busy()) invalidateSelf();
             }
 
             /**
@@ -4921,7 +5144,8 @@ public final class GlassTabBar {
     static final float LEAN_REACH_DP = 12f;
     /** The share of the lean the pill's end toward the finger moves by, and the end away from it: the rest stretches it. */
     static final float LEAN_NEAR = 1f;
-    static final float LEAN_FAR = 0.3f;
+    /** Both ends move by all of it, so the pill is pushed along as it is and not stretched. */
+    static final float LEAN_FAR = 1f;
     /** The lean's spring: how long one swing takes, in seconds, and how much of the swing a finger holding on damps. */
     static final float LEAN_PERIOD_S = 0.30f;
     static final float LEAN_DAMPING_HELD = 0.5f;

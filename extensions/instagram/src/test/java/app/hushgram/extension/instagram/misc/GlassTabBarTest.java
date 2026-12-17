@@ -78,6 +78,8 @@ public class GlassTabBarTest {
         GlassTabBar.animationsOnForTests = null;
         GlassTabBar.searchInOwnCircle = false;
         GlassTabBar.compactRowOnScroll = false;
+        GlassTabBar.springMotion = true;
+        GlassTabSlide.switchAfterGlide = true;
         Settings.GLASS_TAB_BAR.resetToDefault();
         Settings.GLASS_TAB_BAR_BLUR.resetToDefault();
         Settings.GLASS_TAB_BAR_FLOAT.resetToDefault();
@@ -1484,6 +1486,7 @@ public class GlassTabBarTest {
     @GraphicsMode(GraphicsMode.Mode.NATIVE)
     @Config(sdk = 29, qualifiers = "en-rUS-w411dp-h891dp-xhdpi")
     public void aFingerThatLandsFarFromThePillAndHasNotMovedDoesNotStretchTheBar() throws Exception {
+        GlassTabBar.springMotion = false;
         GlassTabBar.animationsOnForTests = false;
         try (GlassHost host = new GlassHost(Color.BLACK, true, GlassHeight.STANDARD, false, false)) {
             Settings.GLASS_TAB_BAR_LIQUID.save(true);
@@ -1565,6 +1568,57 @@ public class GlassTabBarTest {
                     assertEquals("a point at " + x + " drawn under the lean " + lean[2] + ", " + lean[1], x, onScreen, 0.01f);
                 }
             }
+        }
+    }
+
+    /**
+     * On the springs (southstar21's tab bar's system): a finger that lands on the pill swells the whole bar by
+     * {@link GlassTabBar#BAR_SWELL_DP} and moves the capsule under it; one that goes past the capsule's reach pushes the
+     * bar along without stretching it, the capsule staying inside the pill; and when it lifts the bar is as it was.
+     */
+    @Test
+    @GraphicsMode(GraphicsMode.Mode.NATIVE)
+    @Config(sdk = 29, qualifiers = "en-rUS-w411dp-h891dp-xhdpi")
+    public void aFingerSwellsTheBarAndPastTheEndPushesItAlongWithoutStretchingIt() {
+        GlassTabBar.animationsOnForTests = false;
+        try (GlassHost host = new GlassHost(Color.BLACK, true, GlassHeight.STANDARD, false, false)) {
+            Settings.GLASS_TAB_BAR_LIQUID.save(true);
+            assertTrue(host.bar.getChildAt(0).performClick());
+            GlassTabBar.apply(host.activity);
+            host.frame();
+            host.frame();
+            Object glass = host.glass();
+            Object pill = host.bar.getBackground();
+            try (Pixels ignored = host.background()) { }
+            RectF rect = new RectF(ReflectionHelpers.<RectF>getField(pill, "rect"));
+            RectF capsule = ReflectionHelpers.getField(pill, "capsule");
+            assertEquals("at rest the bar is as Instagram has it", 1f, host.bar.getScaleY(), 0f);
+
+            // A finger lands on the last tab: the bar swells, the capsule goes under it.
+            float landed = rect.right - 4f;
+            ReflectionHelpers.callInstanceMethod(glass, "touch", ReflectionHelpers.ClassParameter.from(float.class, landed),
+                    ReflectionHelpers.ClassParameter.from(float.class, rect.centerY()));
+            try (Pixels ignored = host.background()) { }
+            float swell = 1f + GlassTabBar.BAR_SWELL_DP * host.density / rect.width();
+            assertEquals("the whole bar swells by the dp it should", swell, host.bar.getScaleY(), 0.002f);
+            assertEquals("across and up and down alike", host.bar.getScaleX(), host.bar.getScaleY(), 0f);
+            assertTrue("the capsule went under the finger: " + capsule, capsule.centerX() > rect.centerX());
+
+            // Dragged past the end, the bar is pushed that way, not stretched, and the capsule stays in the pill.
+            follow(glass, rect.right + 60f);
+            try (Pixels ignored = host.background()) { }
+            assertTrue("pushed toward the finger: " + host.bar.getTranslationX(), host.bar.getTranslationX() > 0.5f);
+            assertEquals("and not stretched more than the swell", host.bar.getScaleY(), host.bar.getScaleX(), 0f);
+            assertTrue("the capsule stays inside the pill: " + capsule + " in " + rect,
+                    capsule.right <= rect.right - host.dp(GlassTabBar.HIGHLIGHT_INSET_DP) + 0.5f);
+
+            // Lifted, everything goes back.
+            follow(glass, Float.NaN);
+            ReflectionHelpers.callInstanceMethod(glass, "touchEnd");
+            try (Pixels ignored = host.background()) { }
+            assertEquals(0f, host.bar.getTranslationX(), 0f);
+            assertEquals(1f, host.bar.getScaleX(), 0f);
+            assertEquals(1f, host.bar.getScaleY(), 0f);
         }
     }
 
@@ -2738,6 +2792,7 @@ public class GlassTabBarTest {
     @GraphicsMode(GraphicsMode.Mode.NATIVE)
     @Config(sdk = 29, qualifiers = "en-rUS-w411dp-h891dp-xhdpi")
     public void theLiquidLooksCapsuleIsABubbleThatSwellsWhileItMoves() {
+        GlassTabBar.springMotion = false;
         GlassTabBar.animationsOnForTests = true;
         for (int base : new int[]{Color.BLACK, Color.WHITE}) {
             for (boolean liquid : new boolean[]{true, false}) {
@@ -3075,6 +3130,7 @@ public class GlassTabBarTest {
     @GraphicsMode(GraphicsMode.Mode.NATIVE)
     @Config(sdk = 29, qualifiers = "en-rUS-w411dp-h891dp-xhdpi")
     public void theBubbleLandsOnItsTabWithoutGoingPastItOrOutOfThePill() {
+        GlassTabBar.springMotion = false;
         GlassTabBar.animationsOnForTests = true;
         for (boolean liquid : new boolean[]{true, false}) {
             try (GlassHost host = new GlassHost(Color.BLACK, true, GlassHeight.STANDARD, false, false)) {

@@ -65,6 +65,10 @@ public class GlassTabSlideTest {
         boolean fails;
         /** A reel's seek bar strip over the bar's top 28 pixels, or null on a screen without one. */
         View strip;
+        /** Whether the glass takes a tap to glide to its tab first, the taps it is waiting on, and the tabs opened. */
+        boolean glides;
+        final List<Runnable> waiting = new ArrayList<>();
+        final List<View> opened = new ArrayList<>();
 
         @Override public boolean onPill(float x, float y) {
             return x >= 20 && x < 1060 && y >= 10 && y < 140;
@@ -77,6 +81,22 @@ public class GlassTabSlideTest {
         @Override public void follow(float x) {
             if (fails) throw new IllegalStateException("boom");
             follows.add(x);
+        }
+
+        @Override public boolean glideTo(View tab, Runnable open) {
+            if (!glides) return false;
+            waiting.add(open);
+            return true;
+        }
+
+        @Override public void glideNow() {
+            List<Runnable> run = new ArrayList<>(waiting);
+            waiting.clear();
+            for (Runnable open : run) open.run();
+        }
+
+        @Override public void opened(View tab) {
+            opened.add(tab);
         }
 
         float last() {
@@ -114,6 +134,7 @@ public class GlassTabSlideTest {
     }
 
     @After public void tearDown() {
+        GlassTabSlide.switchAfterGlide = true;
         HookStatus.clear();
         controller.close();
     }
@@ -185,6 +206,62 @@ public class GlassTabSlideTest {
         assertTrue("the highlight was never moved", pill.follows.isEmpty());
         assertTrue("Instagram had no cancel", activity.actions.isEmpty());
         assertTrue(clicked.isEmpty());
+    }
+
+    @Test public void aTapOnAnotherTabWaitsForTheCapsuleToGlideThereAndThenOpensIt() {
+        pill.glides = true;
+        assertFalse(touch(MotionEvent.ACTION_DOWN, middle(2), 75));
+        assertTrue("the lift is kept from Instagram, which would have clicked", touch(MotionEvent.ACTION_UP, middle(2), 75));
+        assertEquals("Instagram's press ends as the system takes a gesture away", Arrays.asList(MotionEvent.ACTION_CANCEL), activity.actions);
+        assertTrue("nothing has opened yet", clicked.isEmpty());
+        assertEquals("the glass was handed the tap", 1, pill.waiting.size());
+        pill.waiting.get(0).run();
+        assertEquals("the capsule is there: the tab opens", Arrays.asList(2), clicked);
+        assertEquals("and the glass hears which", Arrays.asList(bar.getChildAt(2)), pill.opened);
+        assertEquals(GlassTabSlide.IDLE, slide.state());
+    }
+
+    @Test public void aTapOnTheOpenTabOrOneTheGlassWillNotGlideToStaysInstagrams() {
+        pill.glides = true;
+        assertFalse(touch(MotionEvent.ACTION_DOWN, middle(0), 75));
+        assertFalse("the open tab is Instagram's own", touch(MotionEvent.ACTION_UP, middle(0), 75));
+        pill.glides = false;
+        assertFalse(touch(MotionEvent.ACTION_DOWN, middle(3), 75));
+        assertFalse("the glass declined", touch(MotionEvent.ACTION_UP, middle(3), 75));
+        assertTrue(pill.waiting.isEmpty());
+        assertTrue(activity.actions.isEmpty());
+        GlassTabSlide.switchAfterGlide = false;
+        pill.glides = true;
+        assertFalse(touch(MotionEvent.ACTION_DOWN, middle(3), 75));
+        assertFalse("with Switch after the glide off it is Instagram's", touch(MotionEvent.ACTION_UP, middle(3), 75));
+        assertTrue(pill.waiting.isEmpty());
+    }
+
+    @Test public void aHoldPastTheLongPressTimeStaysTheTabsOwn() {
+        pill.glides = true;
+        assertFalse(touch(MotionEvent.ACTION_DOWN, middle(4), 75));
+        clock += ViewConfiguration.getLongPressTimeout();
+        assertFalse(touch(MotionEvent.ACTION_UP, middle(4), 75));
+        assertTrue(pill.waiting.isEmpty());
+    }
+
+    @Test public void aFingerThatLandsWhileATapIsGlidingOpensThatTabFirst() {
+        pill.glides = true;
+        assertFalse(touch(MotionEvent.ACTION_DOWN, middle(1), 75));
+        assertTrue(touch(MotionEvent.ACTION_UP, middle(1), 75));
+        assertTrue(clicked.isEmpty());
+        assertFalse(touch(MotionEvent.ACTION_DOWN, middle(3), 75));
+        assertEquals("the waiting tap opened as the next finger landed", Arrays.asList(1), clicked);
+        assertTrue(pill.waiting.isEmpty());
+    }
+
+    @Test public void aSlideThatOpensATabTellsTheGlass() {
+        assertFalse(touch(MotionEvent.ACTION_DOWN, middle(0), 75));
+        assertTrue(touch(MotionEvent.ACTION_MOVE, middle(0) + 40, 78));
+        assertTrue(touch(MotionEvent.ACTION_MOVE, middle(3), 90));
+        assertTrue(touch(MotionEvent.ACTION_UP, middle(3), 90));
+        assertEquals(Arrays.asList(3), clicked);
+        assertEquals(Arrays.asList(bar.getChildAt(3)), pill.opened);
     }
 
     @Test public void aSidewaysSlideCarriesTheHighlightAndOpensTheTabItEndsOn() {
