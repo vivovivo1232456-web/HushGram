@@ -147,6 +147,9 @@ final class TabBarCategory {
                                 + "the bar moves and stretches with it, and you can slide across the tabs. Frosted glass needs "
                                 + "Android 14 and newer with Blur behind the tab bar on. It takes the place of Liquid glass look. "
                                 + "Restart Instagram after changing it."))));
+                glass.addPreference(toggle(context, Settings.COUI_BUTTONS, L10n.t("ColorOS 17 buttons"),
+                        L10n.t("Round buttons at the top of Home and profiles, and pill buttons for Edit profile, Share "
+                                + "profile and pop-ups. They light up, follow your finger and spring back, as on ColorOS 17.")));
                 glass.addPreference(toggle(context, Settings.GLASS_TAB_BAR_LIQUID, L10n.t("Liquid glass look"),
                         slowsOlderPhones(L10n.t("Rounds the pill and its highlight and puts Search in a glass circle of its own. Scrolling "
                                 + "a list down shrinks the bar to the tab you're on and Search, unless Hide the tab bar as "

@@ -2244,3 +2244,6 @@ With a reel's comments open, tap the reel above them to pause or play it, or hol
 # context: a switch under Glass tab bar that draws the bar as ColorOS 17 does, and its description. Blur behind the tab bar and Liquid glass look are the names of two other switches on the same page
 ColorOS 17 look	ColorOS 17 스타일
 Draws the bar as ColorOS 17's floating bar. A soft light follows your finger, the bar moves and stretches with it, and you can slide across the tabs. Frosted glass needs Android 14 and newer with Blur behind the tab bar on. It takes the place of Liquid glass look. Restart Instagram after changing it.	탭 바를 ColorOS 17의 떠 있는 바로 그립니다. 부드러운 빛이 손가락을 따라가고 바가 함께 움직이며 늘어나고, 손가락을 밀어 탭을 넘나들 수 있습니다. 반투명 유리 효과는 Android 14 이상에서 탭 바 뒤 흐림 효과를 켜야 나타납니다. 리퀴드 글래스 스타일을 대신합니다. 변경한 뒤에는 Instagram을 다시 시작하세요.
+# context: a switch under Glass tab bar and its description. It redraws some of Instagram's buttons as ColorOS 17 does. Edit profile and Share profile are the names of Instagram's own buttons
+ColorOS 17 buttons	ColorOS 17 버튼
+Round buttons at the top of Home and profiles, and pill buttons for Edit profile, Share profile and pop-ups. They light up, follow your finger and spring back, as on ColorOS 17.	홈과 프로필 상단에는 둥근 버튼을, 프로필 편집, 프로필 공유, 팝업에는 알약 모양 버튼을 씁니다. ColorOS 17처럼 빛이 나고, 손가락을 따라 움직이며, 튕기듯 제자리로 돌아옵니다.

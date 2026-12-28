@@ -86,7 +86,7 @@ final class CouiBar {
      * A white point light held 200px above the pill, with the numbers ColorOS uses for it (ambient 0.4, diffuse 0.4,
      * a touch of grain).
      */
-    private static final String LIGHT_AGSL =
+    static final String LIGHT_AGSL =
             "uniform float2 light;\n"
             + "uniform float radius;\n"
             + "uniform float height;\n"

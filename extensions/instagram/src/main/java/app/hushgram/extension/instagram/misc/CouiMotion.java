@@ -7,12 +7,13 @@ package app.hushgram.extension.instagram.misc;
 import android.graphics.RectF;
 import android.os.SystemClock;
 import android.view.View;
+import android.view.animation.PathInterpolator;
 
 /**
- * The ColorOS 17 floating bar's movement, after ColorOS Clock 17.9.14: it shrinks a little when pressed, follows the
- * finger with rubber-band resistance, stretches along the drag and springs back, while a soft light stays under the
- * finger. It works out the numbers only, a frame at a time on the bar's animation clock, and tells {@code onFrame};
- * the glass tab bar puts them on its tabs and draws the pill with them.
+ * ColorOS 17's touch movement, after ColorOS Clock 17.9.14, for the floating bar and for buttons: the piece shrinks a
+ * little when pressed, follows the finger with rubber-band resistance, stretches along the drag and springs back, while
+ * a soft light stays under the finger. It works out the numbers only, a frame at a time on the view's animation clock,
+ * and tells {@code onFrame}; the glass tab bar and {@link CouiButtons} put them on what they draw.
  */
 final class CouiMotion implements Runnable {
     private final View bar;
@@ -64,6 +65,11 @@ final class CouiMotion implements Runnable {
         return down;
     }
 
+    /** Whether a finger is down or the pill is still springing back. */
+    boolean isMoving() {
+        return down || running;
+    }
+
     /** A finger came down at ({@code x}, {@code y}) on the pill {@code on}, in the bar's pixels. */
     void down(float x, float y, RectF on, long time) {
         down = true;
@@ -80,7 +86,7 @@ final class CouiMotion implements Runnable {
         midTime = time;
         float gx = (x - pill.left) / Math.max(1f, pill.width());
         float gy = (y - pill.top) / Math.max(1f, pill.height());
-        press.to(pressScale(), 0.3f, 0f);
+        press.to(pressScale(), wide() ? 0.3f : 0.25f, 0f);
         if (lit.x < 0.01f) {
             spotX.jump(gx);
             spotY.jump(gy);
@@ -142,11 +148,12 @@ final class CouiMotion implements Runnable {
         float speed = seconds > 0f ? Math.max(Math.abs(atX - oldX), Math.abs(atY - oldY)) / seconds : 0f;
         // bouncier after a flick, as in COUI
         float bounce = Math.min(0.85f, Math.max(0.65f, speed / density / 1000f));
-        moveX.to(0f, 0.45f, bounce);
-        moveY.to(0f, 0.45f, bounce);
-        stretchX.to(1f, 0.45f, bounce);
-        stretchY.to(1f, 0.45f, bounce);
-        press.to(1f, 0.5f, 0.5f);
+        float response = releaseResponse();
+        moveX.to(0f, response, bounce);
+        moveY.to(0f, response, bounce);
+        stretchX.to(1f, response, bounce);
+        stretchY.to(1f, response, bounce);
+        press.to(1f, 0.5f, wide() ? 0.5f : 0.6f);
         lit.to(0f, 0.4f, 0f);
         releasing = true;
         start();
@@ -221,7 +228,25 @@ final class CouiMotion implements Runnable {
         return Math.max(1.03f, (1.2f - 1.03f) * (1f - Math.min(1f, t)) + 1.03f);
     }
 
-    /** COUI's shrink on press: about 0.965 for a bar of this shape. */
+    /** More than twice as long as it is high, which COUI presses a little more gently. */
+    private boolean wide() {
+        float width = Math.max(1f, pill.width());
+        float height = Math.max(1f, pill.height());
+        return Math.max(width, height) / Math.min(width, height) > 2f;
+    }
+
+    /** COUI springs back a little quicker from a small piece: 0.42s under 56dp square, 0.45s from 100dp. */
+    private float releaseResponse() {
+        float small = 56f * density;
+        float big = 100f * density;
+        float area = (pill.width() * pill.height() - small * small) / (big * big - small * small);
+        float t = Math.max(0f, Math.min(1f, area));
+        if (t <= 0f) return 0.42f;
+        if (t >= 1f) return 0.45f;
+        return 0.42f + 0.03f * new PathInterpolator(0.55026454f, 0f, 0.8915344f, 0.18783069f).getInterpolation(t);
+    }
+
+    /** COUI's shrink on press: about 0.965 for a bar of this shape, 0.89 for a 40dp button. */
     private float pressScale() {
         float width = Math.max(1f, pill.width());
         float height = Math.max(1f, pill.height());

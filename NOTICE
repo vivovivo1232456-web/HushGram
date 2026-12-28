@@ -75,11 +75,13 @@ ColorOS 17 look (COUI-Kit)
 --------------------------
 
 The ColorOS 17 tab bar (CouiBar, CouiGlass and CouiMotion in the Instagram
-extension) is a Java translation of parts of COUI-Kit by ItosEO, commit a57f766:
+extension) is a Java translation of parts of COUI-Kit by ItosEO, commit a57f766,
+and the ColorOS 17 buttons (CouiButtons) take their sizes, colours and movement
+from it:
 
 https://github.com/ItosEO/COUI-Kit
 
-Those three files are licensed under the Mozilla Public License, v. 2.0. A copy
+Those four files are licensed under the Mozilla Public License, v. 2.0. A copy
 of the license is at https://www.mozilla.org/MPL/2.0/.
 
 The bar's shadow follows Skia, under this notice, carried by COUI-Kit:

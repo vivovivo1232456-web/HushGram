@@ -1820,6 +1820,13 @@ public class Settings extends BaseSettings {
             new BooleanSetting("hushgram_glass_tab_bar_coui", TRUE, true, parent(GLASS_TAB_BAR));
 
     /**
+     * ColorOS 17's round buttons at the top of Home and of profiles, and its pill buttons for a profile's action row
+     * and pop-ups ({@link app.hushgram.extension.instagram.misc.CouiButtons}). Works with or without the glass tab
+     * bar. Off, each button gets Instagram's look back at the next layout. On to start.
+     */
+    public static final BooleanSetting COUI_BUTTONS = new BooleanSetting("hushgram_coui_buttons", TRUE);
+
+    /**
      * Under {@link #GLASS_TAB_BAR_LIQUID}: scrolling a list down leaves the liquid pill full size rather than
      * shrinking it to the tab you're on and Search (#256). Hide the tab bar as you scroll and the Reels wait
      * still work as set. Read as the bar is built, so a change asks for a restart. Off to start.
