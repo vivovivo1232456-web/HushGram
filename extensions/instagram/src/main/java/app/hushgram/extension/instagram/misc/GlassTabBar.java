@@ -1952,6 +1952,21 @@ public final class GlassTabBar {
         private final RectF whole = new RectF();
         private final java.util.ArrayList<View> order = new java.util.ArrayList<>();
         private boolean countedApart;
+        /** The ColorOS 17 look, in place of the liquid one ({@link CouiBar}): read as the bar is built. */
+        private final boolean coui;
+        @Nullable private final CouiBar couiBar;
+        @Nullable private final CouiMotion couiMotion;
+        /** The tabs the ColorOS look moved or scaled, and the icons it dimmed or marked, so only what it did is undone. */
+        private final java.util.Set<View> couiMoved = java.util.Collections.newSetFromMap(new WeakHashMap<>());
+        private final java.util.Set<ImageView> couiDimmed = java.util.Collections.newSetFromMap(new WeakHashMap<>());
+        private final java.util.Set<ImageView> couiMarked = java.util.Collections.newSetFromMap(new WeakHashMap<>());
+        private final java.util.ArrayList<View> couiOrder = new java.util.ArrayList<>();
+        private final RectF couiArea = new RectF();
+        /** The tab a sliding finger is over, or null. */
+        @Nullable private View couiHover;
+        /** The bar's parent, let draw past its children's bounds for the ColorOS pill, and whether it clipped before. */
+        @Nullable private ViewGroup unclipped;
+        private boolean unclippedBefore;
 
         Glass(ViewGroup bar) {
             this.bar = bar;
@@ -1964,12 +1979,13 @@ public final class GlassTabBar {
             this.corners = Settings.GLASS_TAB_BAR_CORNERS.get();
             this.lift = liftPx(Settings.GLASS_TAB_BAR_LIFT.get(), floating, density);
             this.room = lift;
-            this.liquid = Settings.GLASS_TAB_BAR_LIQUID.get();
-            this.refract = Settings.GLASS_TAB_BAR_REFRACT.get();
+            this.coui = Settings.GLASS_TAB_BAR_COUI.get();
+            this.liquid = !coui && Settings.GLASS_TAB_BAR_LIQUID.get();
+            this.refract = !coui && Settings.GLASS_TAB_BAR_REFRACT.get();
             boolean hideOnScroll = Settings.GLASS_TAB_BAR_HIDE_ON_SCROLL.get();
             // The liquid look shrinks the bar as a list scrolls down, unless a scroll is to take it away altogether
             // or the pill is to keep its full size (#256). Without the look, the pill only shrinks when asked to (#638).
-            boolean shrinkOnScroll = !hideOnScroll && (liquid
+            boolean shrinkOnScroll = !coui && !hideOnScroll && (liquid
                     ? !Settings.GLASS_TAB_BAR_KEEP_SIZE.get() : Settings.GLASS_TAB_BAR_SHRINK_ON_SCROLL.get());
             this.scales = shrinkOnScroll && !(liquid && compactRowOnScroll);
             GlassReelsHide hideOnReels = Settings.GLASS_TAB_BAR_REELS_HIDE.get();
@@ -1977,7 +1993,11 @@ public final class GlassTabBar {
             this.scrollHide = hideOnScroll || shrinkOnScroll || reelsMillis > 0
                     ? new GlassScrollHide(bar, () -> !HushgramPause.isPaused(), hideOnScroll || shrinkOnScroll, reelsMillis,
                             shrinkOnScroll ? this : null) : null;
-            this.slide = new GlassTabSlide(bar, this, () -> !HushgramPause.isPaused(), Settings.GLASS_TAB_BAR_SLIDE.get());
+            // Sliding across the tabs is part of how ColorOS's bar moves.
+            this.slide = new GlassTabSlide(bar, this, () -> !HushgramPause.isPaused(),
+                    coui || Settings.GLASS_TAB_BAR_SLIDE.get());
+            this.couiBar = coui ? new CouiBar(bar, density) : null;
+            this.couiMotion = coui ? new CouiMotion(bar, density, this::couiFrame) : null;
             this.base = baseColor(bar.getBackground());
             this.fromBase = base;
             this.originalLeft = bar.getPaddingLeft();
@@ -2019,9 +2039,11 @@ public final class GlassTabBar {
             if (shapedBefore) HookStatus.counted(FamilyNames.GLASS_TAB_BAR, COUNT_SHAPE_KEPT);
             diagnose("glass on: blurWanted=" + blurWanted + " floating=" + floating + " base="
                     + Integer.toHexString(base) + " height=" + bar.getLayoutParams().height
-                    + " density=" + density + " sdk=" + Build.VERSION.SDK_INT, null);
+                    + " density=" + density + " sdk=" + Build.VERSION.SDK_INT + " coui=" + coui, null);
             if (bar instanceof LinearLayout) ((LinearLayout) bar).setGravity(Gravity.CENTER_VERTICAL);
             bar.setClipChildren(false);
+            // The ColorOS look moves the tabs with the pill, into the bar's padding too.
+            if (coui) bar.setClipToPadding(false);
             keep();
             bar.setBackground(pill);
             pill.attachLayer();
@@ -2208,6 +2230,10 @@ public final class GlassTabBar {
          * moved goes back.
          */
         private void arrangeTabs() {
+            if (coui) {
+                couiTabs();
+                return;
+            }
             if (!liquidNow() || !pill.pillBounds(whole)) {
                 if (!shifted.isEmpty() || !faded.isEmpty() || !tucked.isEmpty() || !dropped.isEmpty()) putTabsBack();
                 return;
@@ -2318,6 +2344,179 @@ public final class GlassTabBar {
             tucked.clear();
         }
 
+        /** Whether the ColorOS look shows right now: switched on, and HushGram not paused. */
+        private boolean couiNow() {
+            return coui && !HushgramPause.isPaused();
+        }
+
+        /** The bar's height above the room under it: the ColorOS bar's 56 dp, or what the height setting gives. */
+        private int pillSlot() {
+            return coui ? dp(CouiBar.HEIGHT_DP) + 2 * gap()
+                    : barHeightPx(height, barBasePx(originalBarHeight, floating, density), density);
+        }
+
+        /** The room kept under the pill: the lift setting's, and for the ColorOS bar at least its own 8 dp. */
+        private int underRoom() {
+            return coui ? Math.max(lift, dp(CouiBar.GAP_DP) - gap()) : lift;
+        }
+
+        private int shownTabs() {
+            int shown = 0;
+            for (int i = 0; i < bar.getChildCount(); i++) {
+                if (bar.getChildAt(i).getVisibility() == View.VISIBLE) shown++;
+            }
+            return shown;
+        }
+
+        /** Lets the ColorOS pill draw past the bar's bounds as a finger moves it. */
+        private void letPast(ViewGroup parent) {
+            if (unclipped == parent) return;
+            if (unclipped != null) unclipped.setClipChildren(unclippedBefore);
+            unclipped = parent;
+            unclippedBefore = parent.getClipChildren();
+            parent.setClipChildren(false);
+        }
+
+        /**
+         * Puts the tabs where the ColorOS bar has them, each icon in the middle of the pill and lit as ColorOS lights it
+         * (strong on the tab you're on, which a finger sliding over another tab moves to that one), and carries them
+         * with the pill as a finger moves it. With HushGram paused, whatever this did goes back.
+         */
+        private void couiTabs() {
+            if (!couiNow() || couiMotion == null || !pill.pillBounds(couiArea)) {
+                putCouiBack();
+                return;
+            }
+            couiOrder.clear();
+            for (int i = 0; i < bar.getChildCount(); i++) {
+                View tab = bar.getChildAt(i);
+                if (tab.getVisibility() == View.VISIBLE) couiOrder.add(tab);
+            }
+            int count = couiOrder.size();
+            if (count == 0) return;
+            java.util.Collections.sort(couiOrder, (one, other) -> Integer.compare(one.getLeft(), other.getLeft()));
+            float padding = dp(CouiBar.PADDING_DP);
+            // Items 8 dp apart, closer on a narrow screen, so none gets narrower than 48 dp.
+            float space = count == 1 ? 0f : Math.max(0f, Math.min(dp(CouiBar.SPACE_DP),
+                    (couiArea.width() - 2 * padding - count * dp(CouiBar.MIN_ITEM_DP)) / (count - 1)));
+            float item = (couiArea.width() - 2 * padding - (count - 1) * space) / count;
+            float middleX = couiArea.centerX(), middleY = couiArea.centerY();
+            View lit = litTab();
+            boolean marking = lit != null && !lit.isSelected();
+            CouiMotion moving = couiMotion;
+            for (int k = 0; k < count; k++) {
+                View tab = couiOrder.get(k);
+                float slot = couiArea.left + padding + item / 2f + k * (item + space);
+                float homeX = slot - (tab.getLeft() + tab.getRight()) / 2f;
+                float homeY = iconFit(middleY, tab.getTop(), iconMiddle(tab), density);
+                float down = (tab.getTop() + tab.getBottom()) / 2f + homeY;
+                couiPlace(tab, homeX + moving.tx + (slot - middleX) * (moving.sx - 1f),
+                        homeY + moving.ty + (down - middleY) * (moving.sy - 1f), moving.sx, moving.sy);
+                couiIcon(tab, tab == lit, marking);
+            }
+            couiOrder.clear();
+        }
+
+        private void couiPlace(View tab, float x, float y, float sx, float sy) {
+            if (tab.getTranslationX() != x) tab.setTranslationX(x);
+            if (tab.getTranslationY() != y) tab.setTranslationY(y);
+            if (tab.getScaleX() != sx) tab.setScaleX(sx);
+            if (tab.getScaleY() != sy) tab.setScaleY(sy);
+            couiMoved.add(tab);
+        }
+
+        /** Gives [tab]'s icon its strength, and while a finger is over another tab, its filled or outline picture. */
+        private void couiIcon(View tab, boolean on, boolean marking) {
+            int id = id(tab.getContext(), TabIcons.ICON);
+            View found = id == 0 ? null : tab.findViewById(id);
+            if (!(found instanceof ImageView)) return;
+            ImageView icon = (ImageView) found;
+            int alpha = on ? CouiBar.ON_ALPHA : CouiBar.OFF_ALPHA;
+            if (icon.getImageAlpha() != alpha) icon.setImageAlpha(alpha);
+            couiDimmed.add(icon);
+            // Marking the icon alone leaves the tab itself as Instagram has it.
+            if (icon == tab) return;
+            if (marking) {
+                if (icon.isSelected() != on) icon.setSelected(on);
+                couiMarked.add(icon);
+            } else if (couiMarked.remove(icon) && icon.isSelected() != tab.isSelected()) {
+                icon.setSelected(tab.isSelected());
+            }
+        }
+
+        /**
+         * The tab the ColorOS bar lights: the one a sliding finger is over, else one just opened that Instagram hasn't
+         * marked yet, else the one you're on.
+         */
+        @Nullable
+        private View litTab() {
+            if (couiHover != null && couiHover.getParent() == bar) return couiHover;
+            View selected = selectedTab();
+            if (stayTab != null && stayTab != selected && stayTab.getParent() == bar
+                    && SystemClock.uptimeMillis() < stayUntil) {
+                return stayTab;
+            }
+            return selected;
+        }
+
+        /** Undoes what the ColorOS look did to the tabs and their icons. */
+        private void putCouiBack() {
+            for (View tab : new java.util.ArrayList<>(couiMoved)) {
+                if (tab == null) continue;
+                tab.setTranslationX(0f);
+                tab.setTranslationY(0f);
+                tab.setScaleX(1f);
+                tab.setScaleY(1f);
+            }
+            couiMoved.clear();
+            for (ImageView icon : new java.util.ArrayList<>(couiDimmed)) {
+                if (icon != null) icon.setImageAlpha(255);
+            }
+            couiDimmed.clear();
+            for (ImageView icon : new java.util.ArrayList<>(couiMarked)) {
+                View tab = icon;
+                while (tab != null && tab.getParent() != bar) {
+                    tab = tab.getParent() instanceof View ? (View) tab.getParent() : null;
+                }
+                if (tab != null) icon.setSelected(tab.isSelected());
+            }
+            couiMarked.clear();
+        }
+
+        /** A frame of the ColorOS pill's movement: the tabs go with it, and the pill is drawn where it is now. */
+        private void couiFrame() {
+            try {
+                couiTabs();
+                bar.invalidate();
+            } catch (Throwable failure) {
+                HookStatus.threw(FamilyNames.GLASS_TAB_BAR, "ColorOS motion", failure);
+                if (couiMotion != null) couiMotion.stop();
+            }
+        }
+
+        /** A slide over the ColorOS bar: the tab under the finger takes the light, with a tick. */
+        private void couiOver(float x) {
+            View over = couiHover;
+            if (Float.isNaN(x)) {
+                over = null;
+            } else if (couiNow() && pill.pillBounds(couiArea) && touchY >= couiArea.top && touchY <= couiArea.bottom) {
+                over = slide.tabAt(pill.localX(x));
+            }
+            if (over == couiHover) return;
+            boolean first = couiHover == null && over == selectedTab();
+            couiHover = over;
+            if (over != null && !first) couiTick();
+            couiTabs();
+        }
+
+        /** The tick and click for a tab a slide crosses, as the settings have them; ColorOS's own tick with the system style. */
+        private void couiTick() {
+            if (haptics && (hapticStyle != HapticStyle.SYSTEM || !bar.performHapticFeedback(CouiBar.COLOR_OS_TICK))) {
+                Haptics.tick(bar, hapticStyle, Settings.GLASS_TAB_BAR_HAPTIC_STRENGTH.get());
+            }
+            if (Settings.GLASS_TAB_BAR_TAP_SOUND.get()) TapSound.click(bar, Settings.GLASS_TAB_BAR_TAP_SOUND_VOLUME.get());
+        }
+
         @Override public void follow(float x) {
             // The glass leans with how far the finger goes from where the slide began, not with where it is.
             if (Float.isNaN(x)) dragFrom = Float.NaN;
@@ -2325,6 +2524,7 @@ public final class GlassTabBar {
             dragX = x;
             // A slide is a touch like any other, so the wait to hide the bar on Reels starts over.
             if (scrollHide != null) scrollHide.arm();
+            if (coui) couiOver(x);
             bar.invalidate();
         }
 
@@ -2332,11 +2532,17 @@ public final class GlassTabBar {
             touchX = x;
             touchY = y;
             touching = true;
+            if (couiMotion != null && couiNow() && animationsOn() && pill.pillBounds(couiArea)) {
+                long now = SystemClock.uptimeMillis();
+                if (couiMotion.isDown()) couiMotion.move(x, y, now);
+                else couiMotion.down(x, y, couiArea, now);
+            }
             bar.invalidate();
         }
 
         @Override public void touchEnd() {
             touching = false;
+            if (couiMotion != null) couiMotion.up(SystemClock.uptimeMillis());
             bar.invalidate();
         }
 
@@ -2548,7 +2754,7 @@ public final class GlassTabBar {
 
         /** How far a compact pill is drawn in from the top and bottom, beyond the gap. */
         private int pillInset() {
-            return pillInsetPx(height, bar.getHeight() - room, gap(), density);
+            return coui ? 0 : pillInsetPx(height, bar.getHeight() - room, gap(), density);
         }
 
         /** Makes the ring of each badge on [tab] clear, as {@link #clearRing} does. */
@@ -2578,12 +2784,13 @@ public final class GlassTabBar {
             }
             // Instagram's newer bar marks the selected tab with a dark capsule, that tab's own
             // background. The pill draws its own capsule, and theirs would sit on top of it. A bare
-            // ripple is the tab's touch feedback, not a capsule, and stays.
+            // ripple is the tab's touch feedback, not a capsule, and stays, but not under the ColorOS
+            // look, whose light under the finger is its feedback.
             for (int i = 0; i < bar.getChildCount(); i++) {
                 View tab = bar.getChildAt(i);
                 clearBadgeRings(tab);
                 Drawable own = tab.getBackground();
-                if (own == null || touchFeedbackOnly(own)) continue;
+                if (own == null || (!coui && touchFeedbackOnly(own))) continue;
                 tab.setBackground(null);
                 HookStatus.counted(FamilyNames.GLASS_TAB_BAR, COUNT_TAB_BACKGROUND);
                 diagnose("tab background taken off: " + own.getClass().getName(), null);
@@ -2591,15 +2798,16 @@ public final class GlassTabBar {
             View parent = bar.getParent() instanceof View ? (View) bar.getParent() : null;
             int width = parent != null && parent.getWidth() > 0 ? parent.getWidth()
                     : bar.getResources().getDisplayMetrics().widthPixels;
-            outer = outerPx(width, density);
-            room = lift + navRoom(floating);
+            outer = coui ? CouiBar.outerPx(width, shownTabs(), density) : outerPx(width, density);
+            room = underRoom() + navRoom(floating);
+            if (coui && parent instanceof ViewGroup) letPast((ViewGroup) parent);
 
             // Height: the bar's own, which is what Instagram keeps every screen's own controls above, and
             // the room asked for under a floating pill.
             ViewGroup.LayoutParams params = bar.getLayoutParams();
             if (params != null && params.height > 0) {
                 if (originalBarHeight < 0) originalBarHeight = params.height;
-                int wanted = barHeightPx(height, barBasePx(originalBarHeight, floating, density), density) + room;
+                int wanted = pillSlot() + room;
                 if (params.height != wanted) {
                     params.height = wanted;
                     bar.setLayoutParams(params);
@@ -2635,10 +2843,14 @@ public final class GlassTabBar {
             // own padding goes on top of it (a bar Instagram floats itself pads each side about 24 dp for a pill of
             // its own, more under than over, which sank the icons below the pill's middle). A docked bar goes on from
             // Instagram's padding, up to a point: past it is Instagram's float, or the glass's own padding handed back.
-            int left = (floating ? 0 : paddingKeptPx(originalLeft, density)) + outer + dp(INNER_DP);
-            int right = (floating ? 0 : paddingKeptPx(originalRight, density)) + outer + dp(INNER_DP);
-            int above = (floating ? 0 : originalTop) + gap();
-            int under = (floating ? 0 : originalBottom) + gap() + room;
+            // The ColorOS pill is its own bar, docked or not: its tabs keep to its 12 dp, with no padding of
+            // Instagram's on top.
+            int left = coui ? outer + dp(CouiBar.PADDING_DP)
+                    : (floating ? 0 : paddingKeptPx(originalLeft, density)) + outer + dp(INNER_DP);
+            int right = coui ? outer + dp(CouiBar.PADDING_DP)
+                    : (floating ? 0 : paddingKeptPx(originalRight, density)) + outer + dp(INNER_DP);
+            int above = (coui || floating ? 0 : originalTop) + gap();
+            int under = (coui || floating ? 0 : originalBottom) + gap() + room;
             if (originalLeft != paddingKeptPx(originalLeft, density) || originalRight != paddingKeptPx(originalRight, density)
                     || originalTop != paddingKeptPx(originalTop, density) || originalBottom != paddingKeptPx(originalBottom, density)
                     || originalBarHeight != barBasePx(originalBarHeight, floating, density)) {
@@ -2738,7 +2950,7 @@ public final class GlassTabBar {
         private void keepReelsAboveTheSlot(View holder, long now) {
             if (originalBarHeight <= 0) return;
             boolean keep = reelsKeepTheSlot(bar, id(holder.getContext(), REELS_TAB));
-            int slot = reelsMargin(barHeightPx(height, barBasePx(originalBarHeight, floating, density), density) + lift);
+            int slot = reelsMargin(pillSlot() + underRoom());
             boolean behind = reelsRunBehind(Settings.GLASS_TAB_BAR_REELS_BEHIND.get(),
                     Settings.GLASS_TAB_BAR_REELS_HIDE.get());
             int wanted = reelsViewerMargin(keep, behind, slot);
@@ -3175,6 +3387,8 @@ public final class GlassTabBar {
             // A lean in the middle of its spring would be carried to wherever Instagram mounts the bar next.
             dropGlide();
             pill.dropLean();
+            if (couiMotion != null) couiMotion.stop();
+            couiHover = null;
             // A catch-up waiting in the queue would hold this bar after it's gone; the next frame
             // after it comes back arranges another.
             pill.cancelCatchUp();
@@ -3194,6 +3408,14 @@ public final class GlassTabBar {
             dropGlide();
             pill.dropLean();
             pill.discard();
+            if (couiMotion != null) couiMotion.stop();
+            couiHover = null;
+            putCouiBack();
+            if (unclipped != null) {
+                unclipped.setClipChildren(unclippedBefore);
+                unclipped = null;
+            }
+            if (couiBar != null) couiBar.discard();
         }
 
         /** What shows behind the tabs. */
@@ -3550,6 +3772,10 @@ public final class GlassTabBar {
             private void drawPill(@NonNull Canvas canvas) {
                 layerOn = false;
                 if (!pillBounds(rect)) return;
+                if (couiNow() && couiBar != null) {
+                    drawCoui(canvas, couiBar);
+                    return;
+                }
                 if (liquidNow()) {
                     drawLiquid(canvas);
                     return;
@@ -3773,6 +3999,17 @@ public final class GlassTabBar {
                 }
                 float gap = rect.width() / Math.max(2, shown);
                 return GLIDE_ARRIVED * gap;
+            }
+
+            /** The ColorOS bar: its glass over what's under the bar, or a solid pill without the blur. */
+            private void drawCoui(@NonNull Canvas canvas, CouiBar colorOs) {
+                drawn = true;
+                underlay(canvas);
+                boolean frosted = blurWanted && !tries.resting(SystemClock.uptimeMillis())
+                        && Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE && canvas.isHardwareAccelerated();
+                if (frosted && (contentNode == null || !recorded)) recordBackdrop();
+                colorOs.draw(canvas, rect, isDark(base), base, frosted && recorded ? contentNode : null, nodeLeft,
+                        nodeTop, DOWNSAMPLE, couiMotion);
             }
 
             /**
@@ -4837,6 +5074,9 @@ public final class GlassTabBar {
                     // The blur slider is read each recording, so a move shows on the next frame (#391).
                     int blurDp = Settings.GLASS_TAB_BAR_BLUR_RADIUS.get();
                     float pad = GlassBlur.radiusPx(blurDp, density);
+                    // The ColorOS pill moves and stretches under a finger, so what's further round it is recorded for
+                    // its glass too.
+                    if (coui) pad = Math.max(pad, density * CouiBar.REACH_DP);
                     float radius = cornerPx(corners, false, area.height(), density);
                     // The pill's stretched end reaches past the pill, so the backdrop does too, to the sides: it is
                     // drawn still on the screen while the bar leans, and the end the lean pushes out has glass behind it.
@@ -4930,6 +5170,7 @@ public final class GlassTabBar {
                     recordClear(content, width, height);
                     recorded = true;
                     tries.worked();
+                    if (couiBar != null) couiBar.refresh(content, nodeLeft, nodeTop);
                     if (leftOutDraw != null) HookStatus.threw(FamilyNames.GLASS_TAB_BAR, "blur view", leftOutDraw);
                     // A landed video copy requests a frame, so only successful recordings may ask for one.
                     if (found) askFrames(parent, top, tall);

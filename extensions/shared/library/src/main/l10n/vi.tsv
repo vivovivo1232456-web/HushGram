@@ -2157,3 +2157,6 @@ Time on each post	Thời gian mỗi bài viết
 Control the reel above comments	Điều khiển reel phía trên bình luận
 # context: Summary of Control the reel above comments (#665)
 With a reel's comments open, tap the reel above them to pause or play it, or hold it to play at 2x. The comments stay open.	Khi bình luận của reel đang mở, chạm vào reel phía trên để tạm dừng hoặc phát, hoặc giữ để phát ở tốc độ 2x. Bình luận vẫn mở.
+# context: a switch under Glass tab bar that draws the bar as ColorOS 17 does, and its description. Blur behind the tab bar and Liquid glass look are the names of two other switches on the same page
+ColorOS 17 look	Kiểu ColorOS 17
+Draws the bar as ColorOS 17's floating bar. A soft light follows your finger, the bar moves and stretches with it, and you can slide across the tabs. Frosted glass needs Android 14 and newer with Blur behind the tab bar on. It takes the place of Liquid glass look. Restart Instagram after changing it.	Vẽ thanh tab thành thanh nổi của ColorOS 17. Một vầng sáng dịu đi theo ngón tay, thanh di chuyển và co giãn theo, và bạn có thể trượt qua các tab. Kính mờ cần Android 14 trở lên và bật Làm mờ phía sau thanh tab. Tùy chọn này thay cho Kiểu kính lỏng. Hãy khởi động lại Instagram sau khi thay đổi.

@@ -2239,3 +2239,6 @@ Time on each post	เวลาในแต่ละโพสต์
 Control the reel above comments	ควบคุมรีลส์เหนือความคิดเห็น
 # context: Summary of Control the reel above comments (#665)
 With a reel's comments open, tap the reel above them to pause or play it, or hold it to play at 2x. The comments stay open.	ขณะเปิดความคิดเห็นของรีลส์ แตะรีลส์ด้านบนเพื่อหยุดชั่วคราวหรือเล่น หรือกดค้างไว้เพื่อเล่นที่ 2x ความคิดเห็นจะยังเปิดอยู่
+# context: a switch under Glass tab bar that draws the bar as ColorOS 17 does, and its description. Blur behind the tab bar and Liquid glass look are the names of two other switches on the same page
+ColorOS 17 look	รูปลักษณ์แบบ ColorOS 17
+Draws the bar as ColorOS 17's floating bar. A soft light follows your finger, the bar moves and stretches with it, and you can slide across the tabs. Frosted glass needs Android 14 and newer with Blur behind the tab bar on. It takes the place of Liquid glass look. Restart Instagram after changing it.	แสดงแถบแท็บเป็นแถบลอยแบบ ColorOS 17 มีแสงนุ่มตามนิ้ว แถบจะขยับและยืดตามนิ้ว และลากข้ามแท็บได้ กระจกฝ้าต้องใช้ Android 14 ขึ้นไปและเปิดเบลอด้านหลังแถบแท็บ ใช้แทนรูปลักษณ์กระจกเหลว (Liquid glass) โปรดรีสตาร์ท Instagram หลังเปลี่ยน

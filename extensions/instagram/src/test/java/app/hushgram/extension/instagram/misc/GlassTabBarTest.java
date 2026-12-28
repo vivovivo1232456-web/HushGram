@@ -47,6 +47,7 @@ import java.util.Set;
 import java.util.concurrent.atomic.AtomicInteger;
 
 import org.junit.After;
+import org.junit.Before;
 import org.junit.Rule;
 import org.junit.Test;
 import org.junit.runner.RunWith;
@@ -74,7 +75,13 @@ import app.hushgram.extension.shared.settings.PauseForTests;
 public class GlassTabBarTest {
     @Rule public final SettingsContextRule settings = new SettingsContextRule();
 
+    /** These tests are of the standard and liquid pills. The ColorOS 17 bar, on to start, takes their place. */
+    @Before public void useTheOlderLooks() {
+        Settings.GLASS_TAB_BAR_COUI.save(false);
+    }
+
     @After public void resetGlassSettings() {
+        Settings.GLASS_TAB_BAR_COUI.resetToDefault();
         GlassTabBar.animationsOnForTests = null;
         GlassTabBar.searchInOwnCircle = false;
         GlassTabBar.compactRowOnScroll = false;

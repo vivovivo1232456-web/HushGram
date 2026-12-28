@@ -1812,6 +1812,14 @@ public class Settings extends BaseSettings {
             new BooleanSetting("hushgram_glass_tab_bar_liquid", TRUE, true, parent(GLASS_TAB_BAR));
 
     /**
+     * Under {@link #GLASS_TAB_BAR}: the ColorOS 17 floating bar, in place of the liquid glass look
+     * ({@link app.hushgram.extension.instagram.misc.GlassTabBar}). Off, the liquid glass and standard looks are
+     * as before. Read as the bar is built, so a change asks for a restart. On to start.
+     */
+    public static final BooleanSetting GLASS_TAB_BAR_COUI =
+            new BooleanSetting("hushgram_glass_tab_bar_coui", TRUE, true, parent(GLASS_TAB_BAR));
+
+    /**
      * Under {@link #GLASS_TAB_BAR_LIQUID}: scrolling a list down leaves the liquid pill full size rather than
      * shrinking it to the tab you're on and Search (#256). Hide the tab bar as you scroll and the Reels wait
      * still work as set. Read as the bar is built, so a change asks for a restart. Off to start.

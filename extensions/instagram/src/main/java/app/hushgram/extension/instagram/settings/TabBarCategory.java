@@ -142,6 +142,11 @@ final class TabBarCategory {
                 SliderRow tintRow = glassOpacityRow(context);
                 preview.follow(tintRow, GlassPreview.TINT);
                 glass.addPreference(tintRow);
+                glass.addPreference(toggle(context, Settings.GLASS_TAB_BAR_COUI, L10n.t("ColorOS 17 look"),
+                        slowsOlderPhones(L10n.t("Draws the bar as ColorOS 17's floating bar. A soft light follows your finger, "
+                                + "the bar moves and stretches with it, and you can slide across the tabs. Frosted glass needs "
+                                + "Android 14 and newer with Blur behind the tab bar on. It takes the place of Liquid glass look. "
+                                + "Restart Instagram after changing it."))));
                 glass.addPreference(toggle(context, Settings.GLASS_TAB_BAR_LIQUID, L10n.t("Liquid glass look"),
                         slowsOlderPhones(L10n.t("Rounds the pill and its highlight and puts Search in a glass circle of its own. Scrolling "
                                 + "a list down shrinks the bar to the tab you're on and Search, unless Hide the tab bar as "

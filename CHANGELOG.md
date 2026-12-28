@@ -6,7 +6,8 @@ Every HushGram release, newest first.
 
 ### Features
 
-* The bundle Morphe Manager shows is named CaramelIN, built on HushGram, and its version is 0.2.3. Instagram's settings still say HushGram.
+* `ColorOS 17 look`, a new switch under `Glass tab bar`, draws the bar as ColorOS 17's floating bar: frosted glass on Android 14 and newer with `Blur behind the tab bar` on, a soft light under your finger, and a bar that moves and stretches with it. It takes the place of `Liquid glass look` and starts on. Turn it off to get the liquid glass or standard pill back. Needs a restart.
+* The bundle Morphe Manager shows is named CaramelIN, built on HushGram, and its version is 0.4.0. Instagram's settings still say HushGram.
 * The glass tab bar's capsule moves like the one in the Backdrop catalog app's bottom tabs. It slides to a new tab on a critically damped spring (stiffness 1000), so it lands fast and doesn't go past the tab. It stretches wider and flattens with its speed, up to a quarter wider and a fifth lower, as that one does. The capsule itself swells only a few percent, on a spring with damping 0.6 and stiffness 250 that overshoots a little and settles when you let go. As on an iPhone the capsule sits flush against the end of the bar, and never goes past the bar's ends or its top and bottom when it swells: the first and last tab's capsule stays against the end. Dragged past the end it pulls out at most 10 dp, not 22.
 * The whole glass tab bar swells by about 8% while a finger is on it, a press or a slide: the glass, the icons and the capsule grow together about the middle of the bar, quickly, and settle back when you let go, as the bar on an iPhone does. The blur under it stays still while it swells.
 * Under a finger the whole bar lights up a little, its face and its rim, and the light is brightest where the finger is, instead of only a spot that follows the finger.
