@@ -1268,7 +1268,7 @@ public final class CouiButtons {
         @RequiresApi(Build.VERSION_CODES.TIRAMISU)
         private void spot(Canvas canvas, float radius, CouiMotion motion) {
             if (spot == null) spot = new RuntimeShader(CouiBar.LIGHT_AGSL);
-            spot(spot, glow, canvas, shape, radius, motion, density, night || kind == PRIMARY);
+            CouiButtons.spot(spot, glow, canvas, shape, radius, motion, density, night || kind == PRIMARY);
         }
 
         /** The size Instagram's own background asked for, so dressing a button lays nothing out again. */
