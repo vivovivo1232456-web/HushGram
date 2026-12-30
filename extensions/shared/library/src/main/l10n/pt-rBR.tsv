@@ -2248,3 +2248,8 @@ Draws the bar as ColorOS 17's floating bar. A soft light follows your finger, th
 # context: a switch under Glass tab bar and its description. It redraws some of Instagram's buttons as ColorOS 17 does. Edit profile and Share profile are the names of Instagram's own buttons
 ColorOS 17 buttons	Botões do ColorOS 17
 Round buttons at the top of Home and profiles, and pill buttons for Edit profile, Share profile and pop-ups. They light up, follow your finger and spring back, as on ColorOS 17.	Botões redondos no topo da Página inicial e dos perfis, e botões em formato de pílula para Editar perfil, Compartilhar perfil e pop-ups. Eles acendem, seguem seu dedo e voltam com um salto, como no ColorOS 17.
+# context: two switches under ColorOS 17 buttons and their descriptions. Menus are pop-ups such as a profile's three-dot menu; a bottom sheet is the panel that slides up from the foot of the screen
+ColorOS 17 buttons everywhere	Botões do ColorOS 17 em todo lugar
+The same look on other buttons: round buttons on the top bar of other screens, round or pill shapes for buttons with a background, and the light and spring on small ones. Works with ColorOS 17 buttons on.	O mesmo visual em outros botões: botões redondos na barra superior de outras telas, formas redondas ou de pílula para botões com fundo, e a luz e o salto nos pequenos. Funciona com Botões do ColorOS 17 ativado.
+ColorOS 17 menus and sheets	Menus e painéis do ColorOS 17
+Draws pop-up menus and bottom sheets as ColorOS 17's glass, over a blurred still of what's behind them.	Desenha os menus pop-up e os painéis inferiores como o vidro do ColorOS 17, sobre uma imagem parada e desfocada do que está atrás.

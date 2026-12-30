@@ -150,6 +150,13 @@ final class TabBarCategory {
                 glass.addPreference(toggle(context, Settings.COUI_BUTTONS, L10n.t("ColorOS 17 buttons"),
                         L10n.t("Round buttons at the top of Home and profiles, and pill buttons for Edit profile, Share "
                                 + "profile and pop-ups. They light up, follow your finger and spring back, as on ColorOS 17.")));
+                glass.addPreference(toggle(context, Settings.COUI_BUTTONS_EVERYWHERE, L10n.t("ColorOS 17 buttons everywhere"),
+                        L10n.t("The same look on other buttons: round buttons on the top bar of other screens, round or pill "
+                                + "shapes for buttons with a background, and the light and spring on small ones. Works with "
+                                + "ColorOS 17 buttons on.")));
+                glass.addPreference(toggle(context, Settings.COUI_MENUS, L10n.t("ColorOS 17 menus and sheets"),
+                        slowsOlderPhones(L10n.t("Draws pop-up menus and bottom sheets as ColorOS 17's glass, over a blurred "
+                                + "still of what's behind them."))));
                 glass.addPreference(toggle(context, Settings.GLASS_TAB_BAR_LIQUID, L10n.t("Liquid glass look"),
                         slowsOlderPhones(L10n.t("Rounds the pill and its highlight and puts Search in a glass circle of its own. Scrolling "
                                 + "a list down shrinks the bar to the tab you're on and Search, unless Hide the tab bar as "

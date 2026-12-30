@@ -2251,3 +2251,8 @@ Draws the bar as ColorOS 17's floating bar. A soft light follows your finger, th
 # context: a switch under Glass tab bar and its description. It redraws some of Instagram's buttons as ColorOS 17 does. Edit profile and Share profile are the names of Instagram's own buttons
 ColorOS 17 buttons	ColorOS 17 按鈕
 Round buttons at the top of Home and profiles, and pill buttons for Edit profile, Share profile and pop-ups. They light up, follow your finger and spring back, as on ColorOS 17.	首頁和個人檔案頂端使用圓形按鈕，「編輯個人檔案」、「分享個人檔案」和彈出式視窗使用膠囊形按鈕。按鈕會發光、跟著手指移動，放開後彈回原位，就像 ColorOS 17 一樣。
+# context: two switches under ColorOS 17 buttons and their descriptions. Menus are pop-ups such as a profile's three-dot menu; a bottom sheet is the panel that slides up from the foot of the screen
+ColorOS 17 buttons everywhere	全面使用 ColorOS 17 按鈕
+The same look on other buttons: round buttons on the top bar of other screens, round or pill shapes for buttons with a background, and the light and spring on small ones. Works with ColorOS 17 buttons on.	其他按鈕也採用相同外觀：其他畫面頂端列使用圓形按鈕，有背景的按鈕改為圓形或膠囊形，小按鈕按下時會發光並回彈。需開啟「ColorOS 17 按鈕」才會生效。
+ColorOS 17 menus and sheets	ColorOS 17 選單與底部面板
+Draws pop-up menus and bottom sheets as ColorOS 17's glass, over a blurred still of what's behind them.	將彈出式選單和底部面板畫成 ColorOS 17 的玻璃，並以後方畫面的模糊靜態影像作為底圖。

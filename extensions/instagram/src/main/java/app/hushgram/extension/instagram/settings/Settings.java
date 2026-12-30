@@ -1827,6 +1827,21 @@ public class Settings extends BaseSettings {
     public static final BooleanSetting COUI_BUTTONS = new BooleanSetting("hushgram_coui_buttons", TRUE);
 
     /**
+     * Under {@link #COUI_BUTTONS}: the same look on the other buttons: discs on the top bar of other screens, round
+     * or pill shapes for buttons that paint a background, and the press light and spring on the rest
+     * ({@link app.hushgram.extension.instagram.misc.CouiEverywhere}). On to start.
+     */
+    public static final BooleanSetting COUI_BUTTONS_EVERYWHERE =
+            new BooleanSetting("hushgram_coui_buttons_everywhere", TRUE, parent(COUI_BUTTONS));
+
+    /**
+     * Under {@link #GLASS_TAB_BAR}'s row: ColorOS 17's glass for pop-up menus and bottom sheets
+     * ({@link app.hushgram.extension.instagram.misc.CouiMenus}). Works with or without the glass tab bar.
+     * On to start.
+     */
+    public static final BooleanSetting COUI_MENUS = new BooleanSetting("hushgram_coui_menus", TRUE);
+
+    /**
      * Under {@link #GLASS_TAB_BAR_LIQUID}: scrolling a list down leaves the liquid pill full size rather than
      * shrinking it to the tab you're on and Search (#256). Hide the tab bar as you scroll and the Reels wait
      * still work as set. Read as the bar is built, so a change asks for a restart. Off to start.

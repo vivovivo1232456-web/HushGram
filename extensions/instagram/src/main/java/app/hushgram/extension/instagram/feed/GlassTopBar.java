@@ -269,7 +269,9 @@ public final class GlassTopBar {
                 View at = (View) up;
                 Drawable background = at.getBackground();
                 if (background instanceof Frost && ((Frost) background).glass.header == at) {
-                    return ((Frost) background).glass.drawBehind(canvas, button);
+                    Glass glass = ((Frost) background).glass;
+                    glass.followers.add(button);
+                    return glass.drawBehind(canvas, button);
                 }
                 up = at.getParent();
             }
@@ -379,6 +381,8 @@ public final class GlassTopBar {
         /** The views in the header whose fill was taken off, with that fill. */
         private final Map<View, Drawable> cleared = new HashMap<>();
         private final Set<View> leftOut = new HashSet<>();
+        /** Views that draw the backdrop themselves ({@link #drawBehind}): drawn again when it's placed anew. */
+        private final Set<View> followers = Collections.newSetFromMap(new WeakHashMap<>());
         private final GlassTabBar.BlurTries tries = new GlassTabBar.BlurTries();
         private boolean on;
         private boolean broken;
@@ -637,6 +641,13 @@ public final class GlassTopBar {
             above = 0;
             below = 0;
             hollow = false;
+            redrawFollowers();
+        }
+
+        private void redrawFollowers() {
+            for (View follower : followers) {
+                if (follower != null) follower.invalidate();
+            }
         }
 
         private void forgetBackdrop() {
@@ -731,6 +742,7 @@ public final class GlassTopBar {
                 } finally {
                     backdrop.endRecording();
                 }
+                boolean moved = !recorded || pad != nodePad || up != nodeAbove;
                 nodePad = pad;
                 nodeAbove = up;
                 nodeBelow = down;
@@ -741,6 +753,7 @@ public final class GlassTopBar {
                 lastWidth = width;
                 lastHeight = height;
                 tries.worked();
+                if (moved) redrawFollowers();
             } catch (Throwable failure) {
                 // A recording cut short isn't shown: the bar draws its plain tint until one works.
                 recorded = false;

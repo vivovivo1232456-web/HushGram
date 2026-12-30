@@ -22,6 +22,7 @@ import android.graphics.Color;
 import android.graphics.ColorFilter;
 import android.graphics.LinearGradient;
 import android.graphics.Paint;
+import android.graphics.Path;
 import android.graphics.PixelFormat;
 import android.graphics.Rect;
 import android.graphics.RectF;
@@ -66,6 +67,7 @@ import java.util.Map;
 import java.util.Set;
 import java.util.WeakHashMap;
 
+import app.hushgram.extension.instagram.feed.GlassTopBar;
 import app.hushgram.extension.instagram.settings.FamilyNames;
 import app.hushgram.extension.instagram.settings.Settings;
 import app.hushgram.extension.instagram.settings.SettingsStatus;
@@ -75,7 +77,8 @@ import app.hushgram.extension.shared.diagnostics.HookStatus;
 /**
  * ColorOS 17's buttons in Instagram: round discs behind the buttons at the top of Home and of profiles, and pill
  * buttons for a profile's action row and for the main buttons of sheets and pop-ups. Each shrinks as it's pressed,
- * lights up under the finger, follows it and springs back.
+ * lights up under the finger, follows it and springs back. On a see-through header the discs blur what is behind
+ * them. {@link CouiEverywhere} takes the look to every other button and {@link CouiMenus} to menus and sheets.
  *
  * <p>Nothing in Instagram's code changes. A button is found by the name Instagram gives its view, or where it has
  * none, by its shape, and is given a background of its own; the one it had comes back when the switch goes off.
@@ -130,7 +133,7 @@ public final class CouiButtons {
         }
     }
 
-    private static boolean on() {
+    static boolean on() {
         return Utils.settingsReady() && Settings.COUI_BUTTONS.get();
     }
 
@@ -143,23 +146,25 @@ public final class CouiButtons {
             decor.getViewTreeObserver().addOnGlobalLayoutListener(new Looks(activity, decor));
             decor.getViewTreeObserver().addOnWindowFocusChangeListener(new Focus(activity));
         }
-        watchTouches(window);
+        watchTouches(activity, window);
         look(activity);
     }
 
     /** Dresses the buttons on [activity]'s screen, or undresses them all with the switch off. Never throws. */
     static void look(Activity activity) {
         try {
+            View decor = activity.getWindow().peekDecorView();
             if (!on()) {
                 restoreAll();
-                return;
+            } else if (decor != null) {
+                homeHeader(decor);
+                boolean profile = profileHeader(decor);
+                if (profile) actionRow(decor);
+                sheet(decor);
             }
-            View decor = activity.getWindow().peekDecorView();
             if (decor == null) return;
-            homeHeader(decor);
-            boolean profile = profileHeader(decor);
-            if (profile) actionRow(decor);
-            sheet(decor);
+            CouiEverywhere.look(decor);
+            CouiMenus.look(activity, decor);
         } catch (Throwable failure) {
             HookStatus.threw(FamilyNames.GLASS_TAB_BAR, HOOK, failure);
         }
@@ -176,7 +181,7 @@ public final class CouiButtons {
     }
 
     /** Adds the icon buttons in [at] to [out], leaving the middle of [bar], where its title is, alone. */
-    private static boolean headerButtons(View at, View bar, List<View> out, int depth) {
+    static boolean headerButtons(View at, View bar, List<View> out, int depth) {
         if (at.getVisibility() != View.VISIBLE || depth > 8) return false;
         boolean found = false;
         if (at instanceof ViewGroup) {
@@ -219,7 +224,7 @@ public final class CouiButtons {
         return null;
     }
 
-    private static boolean iconButton(View view) {
+    static boolean iconButton(View view) {
         float density = view.getResources().getDisplayMetrics().density;
         int width = view.getWidth(), height = view.getHeight();
         if (width < 24 * density || height < 24 * density || width > 64 * density || height > 64 * density) {
@@ -231,7 +236,7 @@ public final class CouiButtons {
     }
 
     /** Whether [view] shows words, a title and not a count on a badge. */
-    private static boolean longText(View view, int depth) {
+    static boolean longText(View view, int depth) {
         if (view instanceof TextView) {
             CharSequence text = ((TextView) view).getText();
             return view.getVisibility() == View.VISIBLE && text != null && text.length() > 3;
@@ -255,8 +260,28 @@ public final class CouiButtons {
 
     /** A 40dp disc behind [button]'s icon. */
     private static void disc(View button) {
+        disc(button, DISC_DP);
+    }
+
+    static void disc(View button, float across) {
         float density = button.getResources().getDisplayMetrics().density;
-        float size = DISC_DP * density;
+        float size = across * density;
+        float[] centre = iconCentre(button);
+        float x = centre[0], y = centre[1];
+        RectF insets = new RectF(x - size / 2f, y - size / 2f,
+                button.getWidth() - x - size / 2f, button.getHeight() - y - size / 2f);
+        Skin skin = worn(button);
+        if (skin == null) {
+            skin = wear(button, Skin.DISC, 0, true, false);
+            HookStatus.counted(FamilyNames.GLASS_TAB_BAR, COUNT_DISCS);
+        }
+        skin.shapeInsets(insets);
+        // The header's glass can come on after the disc was drawn, so a disc with no blur in it is drawn again.
+        if (!skin.blurred) skin.invalidateSelf();
+    }
+
+    /** Where [button]'s icon sits in it. */
+    static float[] iconCentre(View button) {
         float x = button.getWidth() / 2f, y = button.getHeight() / 2f;
         View icon = button;
         if (!(button instanceof ImageView) && button instanceof ViewGroup) {
@@ -275,14 +300,7 @@ public final class CouiButtons {
             x = (icon.getPaddingLeft() + icon.getWidth() - icon.getPaddingRight()) / 2f;
             y = (icon.getPaddingTop() + icon.getHeight() - icon.getPaddingBottom()) / 2f;
         }
-        RectF insets = new RectF(x - size / 2f, y - size / 2f,
-                button.getWidth() - x - size / 2f, button.getHeight() - y - size / 2f);
-        Skin skin = worn(button);
-        if (skin == null) {
-            skin = wear(button, Skin.DISC, 0, true, false);
-            HookStatus.counted(FamilyNames.GLASS_TAB_BAR, COUNT_DISCS);
-        }
-        skin.shapeInsets(insets);
+        return new float[] {x, y};
     }
 
     // ---- a profile's action row ----
@@ -350,22 +368,27 @@ public final class CouiButtons {
     }
 
     /** Looks through every other window on the screen for a pop-up's buttons. */
-    private static void popups(Activity activity) {
+    static void popups(Activity activity) {
         try {
-            if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q || !on()) return;
+            if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q || !on() && !CouiMenus.on()) return;
             View decor = activity.getWindow().peekDecorView();
             for (View root : WindowInspector.getGlobalWindowViews()) {
                 if (root == decor || root.getVisibility() != View.VISIBLE || !(root instanceof ViewGroup)
                         || screen(root)) {
                     continue;
                 }
+                CouiMenus.popup(activity, (ViewGroup) root);
                 popup((ViewGroup) root);
                 if (!POPUPS.containsKey(root)) {
                     POPUPS.put(root, Boolean.TRUE);
                     WeakReference<ViewGroup> window = new WeakReference<>((ViewGroup) root);
+                    WeakReference<Activity> screen = new WeakReference<>(activity);
                     root.getViewTreeObserver().addOnGlobalLayoutListener(() -> {
                         ViewGroup again = window.get();
-                        if (again != null) popup(again);
+                        Activity still = screen.get();
+                        if (again == null || still == null) return;
+                        CouiMenus.popup(still, again);
+                        popup(again);
                     });
                     // A pop-up opened over this one takes the focus from it, not from the screen.
                     root.getViewTreeObserver().addOnWindowFocusChangeListener(new Focus(activity));
@@ -386,6 +409,7 @@ public final class CouiButtons {
     private static void popup(ViewGroup root) {
         try {
             if (on()) buttons(root, false);
+            CouiEverywhere.look(root);
         } catch (Throwable failure) {
             HookStatus.threw(FamilyNames.GLASS_TAB_BAR, HOOK, failure);
         }
@@ -584,13 +608,13 @@ public final class CouiButtons {
                 (Color.blue(colour) * alpha + Color.blue(ground) * (255 - alpha)) / 255);
     }
 
-    private static boolean night(View view) {
+    static boolean night(View view) {
         return (view.getResources().getConfiguration().uiMode & Configuration.UI_MODE_NIGHT_MASK)
                 == Configuration.UI_MODE_NIGHT_YES;
     }
 
     /** Whether [colour] is a strong one, as a main button's fill is, not a grey. */
-    private static boolean vivid(int colour) {
+    static boolean vivid(int colour) {
         float[] hsv = new float[3];
         Color.colorToHSV(colour, hsv);
         return hsv[1] > 0.45f && hsv[2] > 0.45f;
@@ -659,7 +683,7 @@ public final class CouiButtons {
 
     /** The one line of text in the middle of [button], or null when it has none or more than a line's worth. */
     @Nullable
-    private static TextView centredText(View button) {
+    static TextView centredText(View button) {
         List<TextView> texts = new ArrayList<>();
         if (!texts(button, texts, 0) || texts.size() != 1) return null;
         TextView text = texts.get(0);
@@ -703,12 +727,13 @@ public final class CouiButtons {
     // ---- dressing and undressing ----
 
     @Nullable
-    private static Skin worn(View view) {
+    static Skin worn(View view) {
         Drawable background = view.getBackground();
         return background instanceof Skin ? (Skin) background : null;
     }
 
     private static Skin wear(View view, int kind, int fill, boolean followsWindow, boolean cancelOnDrag) {
+        CouiEverywhere.undress(view);
         Skin skin = new Skin(view, view.getBackground(), kind, fill, night(view));
         skin.followsWindow = followsWindow;
         skin.cancelOnDrag = cancelOnDrag;
@@ -725,6 +750,13 @@ public final class CouiButtons {
         return skin;
     }
 
+    /** Gives [view] its own background back. */
+    static void takeOff(View view) {
+        Skin skin = worn(view);
+        if (skin != null) skin.takeOff(view);
+        WORN.remove(view);
+    }
+
     /** Lets [view] be drawn past its parents' edges as it moves. */
     private static void unclip(View view) {
         ViewParent parent = view.getParent();
@@ -739,6 +771,7 @@ public final class CouiButtons {
     }
 
     private static void restoreAll() {
+        CouiEverywhere.restoreAll();
         if (WORN.isEmpty() && UNCLIPPED.isEmpty() && HIDDEN.isEmpty()) return;
         for (View view : new ArrayList<>(WORN.keySet())) {
             WeakReference<Skin> held = WORN.get(view);
@@ -759,7 +792,7 @@ public final class CouiButtons {
     }
 
     @Nullable
-    private static View shown(View root, String name) {
+    static View shown(View root, String name) {
         Integer id = IDS.get(name);
         if (id == null) {
             Context context = root.getContext();
@@ -771,27 +804,44 @@ public final class CouiButtons {
 
     // ---- the finger ----
 
+    /** What a finger can move: a button in ColorOS's background, or one only pressed the ColorOS way. */
+    interface Finger {
+        /** The finger came down at ({@code x}, {@code y}) in [view]'s pixels. */
+        void press(View view, float x, float y);
+
+        void move(float x, float y);
+
+        void release();
+
+        /** Whether a drag this far makes it let go, as scrolling the screen does. */
+        boolean letsGo(float dx, float dy, float slop);
+    }
+
     /** Wraps [window]'s callback once, so a button can go on following a finger that has left it. */
-    private static void watchTouches(Window window) {
+    private static void watchTouches(Activity activity, Window window) {
         if (WRAPPED.containsKey(window)) return;
         Window.Callback inner = window.getCallback();
         if (inner == null) return;
         window.setCallback((Window.Callback) Proxy.newProxyInstance(CouiButtons.class.getClassLoader(),
-                new Class<?>[]{Window.Callback.class}, new Touches(inner, window)));
+                new Class<?>[]{Window.Callback.class}, new Touches(inner, activity, window)));
         WRAPPED.put(window, Boolean.TRUE);
     }
 
     /** Passes every call on to the callback it wraps, and moves the button under a finger. */
     private static final class Touches implements InvocationHandler {
         private final Window.Callback inner;
+        private final WeakReference<Activity> activity;
         private final WeakReference<Window> window;
         private WeakReference<View> held = new WeakReference<>(null);
+        @Nullable private Finger finger;
         private float originX, originY, downX, downY;
-        /** The finger came down on a pill beside the view it's drawn for. */
+        /** The finger came down on a pill beside the view it's drawn for, and whether it has moved off since. */
         private boolean beside;
+        private boolean dragged;
 
-        Touches(Window.Callback inner, Window window) {
+        Touches(Window.Callback inner, Activity activity, Window window) {
             this.inner = inner;
+            this.activity = new WeakReference<>(activity);
             this.window = new WeakReference<>(window);
         }
 
@@ -802,6 +852,7 @@ public final class CouiButtons {
                 try {
                     seen((MotionEvent) args[0]);
                 } catch (Throwable failure) {
+                    finger = null;
                     held = new WeakReference<>(null);
                     HookStatus.threw(FamilyNames.GLASS_TAB_BAR, HOOK + " touch", failure);
                 }
@@ -814,54 +865,80 @@ public final class CouiButtons {
         }
 
         private void seen(MotionEvent event) {
-            View view = held.get();
-            Skin skin = view == null ? null : worn(view);
             switch (event.getActionMasked()) {
                 case MotionEvent.ACTION_DOWN: {
-                    if (skin != null) skin.release();
-                    held = new WeakReference<>(null);
+                    letGo();
+                    downX = event.getRawX();
+                    downY = event.getRawY();
+                    dragged = false;
                     Window shown = window.get();
                     View decor = shown == null ? null : shown.peekDecorView();
-                    if (decor == null || WORN.isEmpty() || !on()) return;
-                    View under = under(decor, event.getRawX(), event.getRawY());
-                    if (under == null) return;
+                    if (decor == null) return;
+                    CouiMenus.touched(shown);
+                    View under = on() && !WORN.isEmpty() ? under(decor, downX, downY) : null;
+                    Finger touched = under == null ? null : worn(under);
+                    if (touched == null) {
+                        CouiEverywhere.Press press = CouiEverywhere.pressable(decor, downX, downY);
+                        if (press == null) return;
+                        under = press.view;
+                        touched = press.finger;
+                    }
                     int[] at = new int[2];
                     under.getLocationOnScreen(at);
                     originX = at[0];
                     originY = at[1];
-                    downX = event.getRawX();
-                    downY = event.getRawY();
                     held = new WeakReference<>(under);
-                    beside = !within(under, downX, downY);
-                    worn(under).press(under, downX - originX, downY - originY);
+                    finger = touched;
+                    beside = touched instanceof Skin && !within(under, downX, downY);
+                    touched.press(under, downX - originX, downY - originY);
                     return;
                 }
                 case MotionEvent.ACTION_MOVE: {
-                    if (skin == null) return;
                     float dx = event.getRawX() - downX, dy = event.getRawY() - downY;
-                    int slop = ViewConfiguration.get(view.getContext()).getScaledTouchSlop();
-                    if (skin.cancelOnDrag && Math.abs(dy) > slop && Math.abs(dy) > Math.abs(dx)) {
-                        skin.release();
-                        held = new WeakReference<>(null);
+                    Window shown = window.get();
+                    if (shown == null) return;
+                    float slop = ViewConfiguration.get(shown.getContext()).getScaledTouchSlop();
+                    if (Math.hypot(dx, dy) > slop) dragged = true;
+                    if (finger == null) return;
+                    if (finger.letsGo(dx, dy, slop)) {
+                        letGo();
                         return;
                     }
-                    skin.move(event.getRawX() - originX, event.getRawY() - originY);
+                    finger.move(event.getRawX() - originX, event.getRawY() - originY);
                     return;
                 }
                 case MotionEvent.ACTION_UP:
-                case MotionEvent.ACTION_CANCEL:
-                    if (skin != null) {
-                        skin.release();
-                        if (beside && event.getActionMasked() == MotionEvent.ACTION_UP && view.isEnabled()
-                                && Math.hypot(event.getRawX() - downX, event.getRawY() - downY)
-                                        <= ViewConfiguration.get(view.getContext()).getScaledTouchSlop()) {
-                            view.post(view::performClick);
-                        }
+                case MotionEvent.ACTION_CANCEL: {
+                    View view = held.get();
+                    boolean tap = event.getActionMasked() == MotionEvent.ACTION_UP && !dragged;
+                    if (finger != null && beside && tap && view != null && view.isEnabled()) {
+                        view.post(view::performClick);
                     }
-                    held = new WeakReference<>(null);
+                    letGo();
+                    if (tap) lookForPopups();
                     return;
+                }
                 default:
             }
+        }
+
+        private void letGo() {
+            if (finger != null) finger.release();
+            finger = null;
+            held = new WeakReference<>(null);
+        }
+
+        /** A tap is what opens menus, and one that doesn't take the focus is only found by looking. */
+        private void lookForPopups() {
+            Window shown = window.get();
+            View decor = shown == null ? null : shown.peekDecorView();
+            if (decor == null) return;
+            Runnable look = () -> {
+                Activity still = activity.get();
+                if (still != null) popups(still);
+            };
+            decor.postDelayed(look, 60);
+            decor.postDelayed(look, 250);
         }
 
         /**
@@ -901,7 +978,7 @@ public final class CouiButtons {
     // ---- the drawing ----
 
     /** A button's ColorOS background: a disc or a pill, the light under a finger, and the movement. */
-    static final class Skin extends Drawable {
+    static final class Skin extends Drawable implements Finger {
         static final int DISC = 0;
         static final int PRIMARY = 1;
         static final int SECONDARY = 2;
@@ -921,6 +998,8 @@ public final class CouiButtons {
         boolean cancelOnDrag;
         /** Drawn wider than its view. */
         boolean widened;
+        /** Whether a header's blur was drawn in it last. */
+        private boolean blurred;
         /** The words whose colour was changed, and the colours they had. */
         private final List<TextView> words = new ArrayList<>();
         private final List<ColorStateList> colours = new ArrayList<>();
@@ -937,6 +1016,7 @@ public final class CouiButtons {
         private final Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
         private final Paint rim = new Paint(Paint.ANTI_ALIAS_FLAG);
         private final Paint glow = new Paint(Paint.ANTI_ALIAS_FLAG);
+        private final Path round = new Path();
         @Nullable private RuntimeShader spot;
         private boolean lightBroken;
         private float shadedTop = Float.NaN, shadedBottom = Float.NaN;
@@ -1006,7 +1086,8 @@ public final class CouiButtons {
                     bounds.right - insets.right, bounds.bottom - insets.bottom);
         }
 
-        void press(View view, float x, float y) {
+        @Override
+        public void press(View view, float x, float y) {
             shapeNow();
             if (shape.width() <= 0 || shape.height() <= 0) return;
             if (motion == null) motion = new CouiMotion(view, density, this::frame);
@@ -1020,12 +1101,19 @@ public final class CouiButtons {
             motion.down(x, y, shape, SystemClock.uptimeMillis());
         }
 
-        void move(float x, float y) {
+        @Override
+        public void move(float x, float y) {
             if (motion != null) motion.move(x, y, SystemClock.uptimeMillis());
         }
 
-        void release() {
+        @Override
+        public void release() {
             if (motion != null) motion.up(SystemClock.uptimeMillis());
+        }
+
+        @Override
+        public boolean letsGo(float dx, float dy, float slop) {
+            return cancelOnDrag && Math.abs(dy) > slop && Math.abs(dy) > Math.abs(dx);
         }
 
         private void frame() {
@@ -1082,10 +1170,14 @@ public final class CouiButtons {
             if (shape.width() <= 0 || shape.height() <= 0) return;
             float radius = Math.min(shape.width(), shape.height()) / 2f;
             shade();
-            if (kind == DISC && !night) shadow(canvas, radius);
+            if (kind == DISC) {
+                if (!night) shadow(canvas, radius);
+                behind(canvas, radius);
+            }
             paint.setShader(body);
+            // A disc is glass: see-through, so the header behind it and its blur show.
             paint.setColor(kind == SECONDARY ? (night ? GREY_DARK : GREY_LIGHT)
-                    : kind == PRIMARY ? fill : night ? 0xff1f1d20 : 0xfffafafa);
+                    : kind == PRIMARY ? fill : night ? 0xff000000 : 0xb8f8f8f8);
             canvas.drawRoundRect(shape, radius, radius, paint);
             if (motion != null && motion.light > 0.002f) light(canvas, radius, motion);
             if (kind != SECONDARY) {
@@ -1108,7 +1200,7 @@ public final class CouiButtons {
             float[] stops = {0f, 0.4f, 0.65f, 1f};
             if (kind == DISC && night) {
                 body = new LinearGradient(0f, shape.top, 0f, shape.bottom,
-                        new int[] {0xff1f1d20, 0xff1f1d20, 0xff222023, 0xff2c292d}, stops, Shader.TileMode.CLAMP);
+                        new int[] {0x73454047, 0x73454047, 0x734c474e, 0x73625b64}, stops, Shader.TileMode.CLAMP);
                 edge = new LinearGradient(0f, shape.top, 0f, shape.bottom,
                         new int[] {0x34ffffff, 0x0cffffff, 0x0cffffff, 0x14ffffff}, stops, Shader.TileMode.CLAMP);
             } else if (kind == PRIMARY) {
@@ -1124,8 +1216,27 @@ public final class CouiButtons {
                     Math.min(255, Color.blue(colour) + 10));
         }
 
+        /** On a see-through header, the blur of what's under it, so the disc blurs along with the header. */
+        private void behind(Canvas canvas, float radius) {
+            View view = owner.get();
+            if (view == null) return;
+            round.rewind();
+            round.addRoundRect(shape, radius, radius, Path.Direction.CW);
+            int saved = canvas.save();
+            canvas.clipPath(round);
+            // The button shrinks and stretches under a finger; what's behind it stays where it is.
+            float sx = view.getScaleX(), sy = view.getScaleY();
+            if (sx > 0f && sy > 0f) canvas.scale(1f / sx, 1f / sy, view.getPivotX(), view.getPivotY());
+            blurred = GlassTopBar.drawBehind(view, canvas);
+            canvas.restoreToCount(saved);
+        }
+
         /** A light disc on a white bar needs a soft shadow to stand out. */
         private void shadow(Canvas canvas, float radius) {
+            int saved = canvas.save();
+            round.rewind();
+            round.addRoundRect(shape, radius, radius, Path.Direction.CW);
+            canvas.clipOutPath(round);
             paint.setShader(null);
             paint.setColor(0x05000000);
             for (int i = 5; i >= 1; i--) {
@@ -1133,6 +1244,7 @@ public final class CouiButtons {
                 canvas.drawRoundRect(shape.left - spread, shape.top - spread + density, shape.right + spread,
                         shape.bottom + spread + density, radius + spread, radius + spread, paint);
             }
+            canvas.restoreToCount(saved);
         }
 
         /** ColorOS's light under the finger, spreading out as it fades once the finger lifts. */
@@ -1156,19 +1268,7 @@ public final class CouiButtons {
         @RequiresApi(Build.VERSION_CODES.TIRAMISU)
         private void spot(Canvas canvas, float radius, CouiMotion motion) {
             if (spot == null) spot = new RuntimeShader(CouiBar.LIGHT_AGSL);
-            float unit = density / 3f;
-            float amount = motion.light;
-            float reach = 100f + 400f * amount;
-            if (motion.releasing) reach += (1f - amount) * 1000f;
-            spot.setFloatUniform("light", shape.left + motion.lightX * shape.width(),
-                    shape.top + motion.lightY * shape.height());
-            spot.setFloatUniform("radius", reach * unit);
-            spot.setFloatUniform("height", 200f * unit);
-            boolean dim = night || kind == PRIMARY;
-            spot.setFloatUniform("intensity", (dim ? 0.15f : 1f) * amount);
-            glow.setShader(spot);
-            glow.setBlendMode(dim ? BlendMode.PLUS : BlendMode.OVERLAY);
-            canvas.drawRoundRect(shape, radius, radius, glow);
+            spot(spot, glow, canvas, shape, radius, motion, density, night || kind == PRIMARY);
         }
 
         /** The size Instagram's own background asked for, so dressing a button lays nothing out again. */
@@ -1204,6 +1304,24 @@ public final class CouiButtons {
         public int getOpacity() {
             return PixelFormat.TRANSLUCENT;
         }
+    }
+
+    /** ColorOS's spotlight on [shape], where the finger is: faint on a dark or filled button, bright on a light one. */
+    @RequiresApi(Build.VERSION_CODES.TIRAMISU)
+    static void spot(RuntimeShader shader, Paint paint, Canvas canvas, RectF shape, float radius, CouiMotion motion,
+            float density, boolean dim) {
+        float unit = density / 3f;
+        float amount = motion.light;
+        float reach = 100f + 400f * amount;
+        if (motion.releasing) reach += (1f - amount) * 1000f;
+        shader.setFloatUniform("light", shape.left + motion.lightX * shape.width(),
+                shape.top + motion.lightY * shape.height());
+        shader.setFloatUniform("radius", reach * unit);
+        shader.setFloatUniform("height", 200f * unit);
+        shader.setFloatUniform("intensity", (dim ? 0.15f : 1f) * amount);
+        paint.setShader(shader);
+        paint.setBlendMode(dim ? BlendMode.PLUS : BlendMode.OVERLAY);
+        canvas.drawRoundRect(shape, radius, radius, paint);
     }
 
     // ---- when to look ----

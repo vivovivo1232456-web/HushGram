@@ -2163,3 +2163,8 @@ Draws the bar as ColorOS 17's floating bar. A soft light follows your finger, th
 # context: a switch under Glass tab bar and its description. It redraws some of Instagram's buttons as ColorOS 17 does. Edit profile and Share profile are the names of Instagram's own buttons
 ColorOS 17 buttons	Nút kiểu ColorOS 17
 Round buttons at the top of Home and profiles, and pill buttons for Edit profile, Share profile and pop-ups. They light up, follow your finger and spring back, as on ColorOS 17.	Nút tròn ở đầu trang chủ và trang cá nhân, cùng nút hình viên thuốc cho Chỉnh sửa trang cá nhân, Chia sẻ trang cá nhân và cửa sổ bật lên. Nút sáng lên, đi theo ngón tay và nảy về chỗ cũ, như trên ColorOS 17.
+# context: two switches under ColorOS 17 buttons and their descriptions. Menus are pop-ups such as a profile's three-dot menu; a bottom sheet is the panel that slides up from the foot of the screen
+ColorOS 17 buttons everywhere	Nút kiểu ColorOS 17 ở mọi nơi
+The same look on other buttons: round buttons on the top bar of other screens, round or pill shapes for buttons with a background, and the light and spring on small ones. Works with ColorOS 17 buttons on.	Cùng kiểu dáng cho các nút khác: nút tròn trên thanh đầu của các màn hình khác, nút có nền thành hình tròn hoặc viên thuốc, và nút nhỏ sáng lên rồi nảy khi nhấn. Hoạt động khi bật Nút kiểu ColorOS 17.
+ColorOS 17 menus and sheets	Menu và bảng kiểu ColorOS 17
+Draws pop-up menus and bottom sheets as ColorOS 17's glass, over a blurred still of what's behind them.	Vẽ menu bật lên và bảng trượt từ dưới lên thành kính ColorOS 17, trên ảnh tĩnh đã làm mờ của nội dung phía sau.
