@@ -838,6 +838,8 @@ public final class CouiButtons {
         /** The finger came down on a pill beside the view it's drawn for, and whether it has moved off since. */
         private boolean beside;
         private boolean dragged;
+        /** Takes the picture for a sheet while a still finger is being held, before a long press opens one. */
+        private final Runnable stillCopy = this::picture;
 
         Touches(Window.Callback inner, Activity activity, Window window) {
             this.inner = inner;
@@ -874,7 +876,9 @@ public final class CouiButtons {
                     Window shown = window.get();
                     View decor = shown == null ? null : shown.peekDecorView();
                     if (decor == null) return;
-                    CouiMenus.touched(shown);
+                    // Not as the finger lands: most touches start a scroll, which opens nothing.
+                    decor.removeCallbacks(stillCopy);
+                    decor.postDelayed(stillCopy, 300);
                     View under = on() && !WORN.isEmpty() ? under(decor, downX, downY) : null;
                     Finger touched = under == null ? null : worn(under);
                     if (touched == null) {
@@ -898,7 +902,11 @@ public final class CouiButtons {
                     Window shown = window.get();
                     if (shown == null) return;
                     float slop = ViewConfiguration.get(shown.getContext()).getScaledTouchSlop();
-                    if (Math.hypot(dx, dy) > slop) dragged = true;
+                    if (Math.hypot(dx, dy) > slop && !dragged) {
+                        dragged = true;
+                        View decor = shown.peekDecorView();
+                        if (decor != null) decor.removeCallbacks(stillCopy);
+                    }
                     if (finger == null) return;
                     if (finger.letsGo(dx, dy, slop)) {
                         letGo();
@@ -911,6 +919,11 @@ public final class CouiButtons {
                 case MotionEvent.ACTION_CANCEL: {
                     View view = held.get();
                     boolean tap = event.getActionMasked() == MotionEvent.ACTION_UP && !dragged;
+                    Window shown = window.get();
+                    View decor = shown == null ? null : shown.peekDecorView();
+                    if (decor != null) decor.removeCallbacks(stillCopy);
+                    // Before the tap is acted on, so what it opens isn't in the picture.
+                    if (tap) picture();
                     if (finger != null && beside && tap && view != null && view.isEnabled()) {
                         view.post(view::performClick);
                     }
@@ -920,6 +933,11 @@ public final class CouiButtons {
                 }
                 default:
             }
+        }
+
+        private void picture() {
+            Window shown = window.get();
+            if (shown != null) CouiMenus.touched(shown);
         }
 
         private void letGo() {

@@ -59,8 +59,9 @@ import app.hushgram.extension.shared.diagnostics.HookStatus;
  * behind blurred in it.
  *
  * <p>A pop-up is a window of its own, so the picture behind it is a copy of the screen's pixels, made small and
- * blurred. A bottom sheet is in the screen's window, so its picture is the one copied as the finger came down on what
- * opened it, before the sheet was there; without one, the panel is solid. The picture holds still under the panel.
+ * blurred. A bottom sheet is in the screen's window, so its picture is the one copied as the finger tapped or held
+ * what opened it, before the sheet was there; without one, the panel is solid. The picture holds still under the
+ * panel.
  *
  * <p>Nothing in Instagram's code changes. The box a menu or a sheet draws itself in gets a background of its own and
  * the fills of its colour inside it come off; both go back when the switch goes off. Never throws.
@@ -84,7 +85,7 @@ final class CouiMenus {
 
     /** Each box dressed and its panel, to undress it with the switch off. Neither keeps a view alive. Main thread. */
     private static final WeakHashMap<View, WeakReference<Panel>> DRESSED = new WeakHashMap<>();
-    /** The latest copy of a screen made as a finger came down, when, and of which window. Main thread. */
+    /** The latest copy of a screen made for a tap or a held finger, when, and of which window. Main thread. */
     @Nullable private static Shot shot;
     /** A sheet's background found not to be a rounded fill, so it isn't drawn to look again. */
     private static WeakReference<Drawable> passedOver = new WeakReference<>(null);
@@ -96,7 +97,7 @@ final class CouiMenus {
         return Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && Utils.settingsReady() && Settings.COUI_MENUS.get();
     }
 
-    /** A finger came down on [window]: keeps a picture of the screen for a sheet the tap may open. */
+    /** A finger tapped [window], or is held still on it: keeps a picture of the screen for a sheet that may open. */
     static void touched(Window window) {
         try {
             if (!on()) return;
