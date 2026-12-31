@@ -81,9 +81,12 @@ colours and movement from it:
 
 https://github.com/ItosEO/COUI-Kit
 
-Those five files, and CouiMenus, which draws the ColorOS 17 menus and sheets,
-are licensed under the Mozilla Public License, v. 2.0. A copy of the license is
-at https://www.mozilla.org/MPL/2.0/.
+CouiMenus and CouiMenuRows draw the ColorOS 17 menus and sheets. Their smooth
+corner and glass colours follow COUI-Kit's CouiShape and CouiMaterial, and the
+way a menu opens follows its CouiMenuMotion.
+
+Those seven files are licensed under the Mozilla Public License, v. 2.0. A copy
+of the license is at https://www.mozilla.org/MPL/2.0/.
 
 The bar's shadow follows Skia, under this notice, carried by COUI-Kit:
 

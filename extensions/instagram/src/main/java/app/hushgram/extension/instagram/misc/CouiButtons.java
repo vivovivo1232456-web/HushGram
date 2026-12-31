@@ -849,10 +849,11 @@ public final class CouiButtons {
 
         @Override
         public Object invoke(Object proxy, Method method, Object[] args) throws Throwable {
+            boolean tap = false;
             if (args != null && args.length == 1 && args[0] instanceof MotionEvent
                     && "dispatchTouchEvent".equals(method.getName())) {
                 try {
-                    seen((MotionEvent) args[0]);
+                    tap = seen((MotionEvent) args[0]);
                 } catch (Throwable failure) {
                     finger = null;
                     held = new WeakReference<>(null);
@@ -863,19 +864,24 @@ public final class CouiButtons {
                 return method.invoke(inner, args);
             } catch (InvocationTargetException failure) {
                 throw failure.getCause() == null ? failure : failure.getCause();
+            } finally {
+                // Queued behind the click the tap has just queued, so a menu it opens is met before it's first drawn.
+                if (tap) lookAtOnce();
             }
         }
 
-        private void seen(MotionEvent event) {
+        /** True as a finger lifts from a tap or a hold, which is what opens things. */
+        private boolean seen(MotionEvent event) {
             switch (event.getActionMasked()) {
                 case MotionEvent.ACTION_DOWN: {
                     letGo();
                     downX = event.getRawX();
                     downY = event.getRawY();
                     dragged = false;
+                    CouiMenus.finger(downX, downY);
                     Window shown = window.get();
                     View decor = shown == null ? null : shown.peekDecorView();
-                    if (decor == null) return;
+                    if (decor == null) return false;
                     // Not as the finger lands: most touches start a scroll, which opens nothing.
                     decor.removeCallbacks(stillCopy);
                     decor.postDelayed(stillCopy, 300);
@@ -883,7 +889,7 @@ public final class CouiButtons {
                     Finger touched = under == null ? null : worn(under);
                     if (touched == null) {
                         CouiEverywhere.Press press = CouiEverywhere.pressable(decor, downX, downY);
-                        if (press == null) return;
+                        if (press == null) return false;
                         under = press.view;
                         touched = press.finger;
                     }
@@ -895,25 +901,25 @@ public final class CouiButtons {
                     finger = touched;
                     beside = touched instanceof Skin && !within(under, downX, downY);
                     touched.press(under, downX - originX, downY - originY);
-                    return;
+                    return false;
                 }
                 case MotionEvent.ACTION_MOVE: {
                     float dx = event.getRawX() - downX, dy = event.getRawY() - downY;
                     Window shown = window.get();
-                    if (shown == null) return;
+                    if (shown == null) return false;
                     float slop = ViewConfiguration.get(shown.getContext()).getScaledTouchSlop();
                     if (Math.hypot(dx, dy) > slop && !dragged) {
                         dragged = true;
                         View decor = shown.peekDecorView();
                         if (decor != null) decor.removeCallbacks(stillCopy);
                     }
-                    if (finger == null) return;
+                    if (finger == null) return false;
                     if (finger.letsGo(dx, dy, slop)) {
                         letGo();
-                        return;
+                        return false;
                     }
                     finger.move(event.getRawX() - originX, event.getRawY() - originY);
-                    return;
+                    return false;
                 }
                 case MotionEvent.ACTION_UP:
                 case MotionEvent.ACTION_CANCEL: {
@@ -929,10 +935,21 @@ public final class CouiButtons {
                     }
                     letGo();
                     if (tap) lookForPopups();
-                    return;
+                    return tap;
                 }
                 default:
             }
+            return false;
+        }
+
+        private void lookAtOnce() {
+            Window shown = window.get();
+            View decor = shown == null ? null : shown.peekDecorView();
+            if (decor == null) return;
+            decor.post(() -> {
+                Activity still = activity.get();
+                if (still != null) popups(still);
+            });
         }
 
         private void picture() {
@@ -953,7 +970,10 @@ public final class CouiButtons {
             if (decor == null) return;
             Runnable look = () -> {
                 Activity still = activity.get();
-                if (still != null) popups(still);
+                if (still == null) return;
+                popups(still);
+                // Some menus are drawn in the screen's own window.
+                CouiMenus.inScreen(still);
             };
             decor.postDelayed(look, 60);
             decor.postDelayed(look, 250);
