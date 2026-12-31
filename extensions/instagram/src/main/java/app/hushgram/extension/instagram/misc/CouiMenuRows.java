@@ -123,7 +123,8 @@ final class CouiMenuRows {
      */
     @Nullable
     static View inScreen(ViewGroup decor) {
-        CouiMenuRows menu = new CouiMenuRows(false, decor.getResources().getDisplayMetrics().density, true);
+        DisplayMetrics screen = decor.getResources().getDisplayMetrics();
+        CouiMenuRows menu = new CouiMenuRows(false, screen.density, true);
         List<View> level = Collections.singletonList(decor);
         for (int depth = 0; depth <= 40 && !level.isEmpty(); depth++) {
             List<View> below = new ArrayList<>();
@@ -140,6 +141,11 @@ final class CouiMenuRows {
                 if (here.size() >= 3 && stacked(here)) {
                     View box = holding(here, group);
                     if (box != null && box.getGlobalVisibleRect(new Rect())) return box;
+                    if (box == null && group.getWidth() <= screen.widthPixels * 0.8f) {
+                        View out = group;
+                        for (int step = 0; step < 2 && parent(out) != null; step++) out = parent(out);
+                        CouiMenus.note("rows with no rounded box", out);
+                    }
                 }
             }
             level = below;
@@ -207,7 +213,12 @@ final class CouiMenuRows {
                 || child.getWidth() < parent.getWidth() * 0.8f) {
             return false;
         }
-        if (!child.isClickable() && !child.hasOnClickListeners() && !lists(parent)) return false;
+        // Instagram answers some taps with a touch listener alone, which a view doesn't tell of: a row with an icon that
+        // takes the focus passes for one. A row already laid out as a menu's stays one, its icon gone.
+        if (!child.isClickable() && !child.hasOnClickListeners() && !lists(parent) && !was.containsKey(child)
+                && !(child.isFocusable() && iconed(child))) {
+            return false;
+        }
         TextView words = words(child);
         if (words == null || words instanceof EditText) return false;
         int across = Gravity.getAbsoluteGravity(words.getGravity(), words.getLayoutDirection())

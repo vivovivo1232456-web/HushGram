@@ -351,10 +351,10 @@ final class CouiMenus {
     }
 
     /**
-     * Writes what a menu was built of into the diagnostic report, the first few only: each view's class, id and size in
-     * dp, three deep. Nothing a view shows goes in.
+     * Writes what a menu was built of into the diagnostic report, the first few only: each view's class, id, size in dp,
+     * background's class and whether it takes a tap, three deep. Nothing a view shows goes in.
      */
-    private static void note(String where, View view) {
+    static void note(String where, View view) {
         if (NOTED.size() >= MOST_NOTES) return;
         StringBuilder made = new StringBuilder("menu ").append(where).append(": ");
         describe(view, made, 0);
@@ -375,6 +375,8 @@ final class CouiMenus {
         }
         out.append(' ').append(Math.round(view.getWidth() / density)).append('x')
                 .append(Math.round(view.getHeight() / density));
+        if (view.getBackground() != null) out.append(" on ").append(view.getBackground().getClass().getName());
+        if (view.isClickable()) out.append(" tap");
         if (!(view instanceof ViewGroup) || depth >= 3) return;
         ViewGroup group = (ViewGroup) view;
         if (group.getChildCount() == 0) return;
